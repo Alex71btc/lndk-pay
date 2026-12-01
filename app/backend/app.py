@@ -10,12 +10,14 @@ import shlex
 import subprocess
 import secrets
 import time
+import tempfile
+from contextlib import asynccontextmanager
 import hmac
 import struct
 from html import escape
 from pathlib import Path
 from typing import Any, Literal, Optional
-from urllib.parse import parse_qs, urlparse, quote
+from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit, quote
 
 import dns.exception
 import dns.message
@@ -39,7 +41,8 @@ from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, Field
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, save_config
-from backend import companion_push, lightning_backends
+from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget
+from backend.payment_outcomes import PaymentRejected
 from backend.offer_preview import amount_hint as offer_amount_hint
 from backend.nwc import (
     list_nwc_connections,
@@ -95,6 +98,9 @@ REQUEST_TIMEOUT = max(
 )
 CORS_ORIGINS = os.environ.get("CORS_ORIGINS", "*")
 ALLOW_PAY_OFFER = os.environ.get("ALLOW_PAY_OFFER", "false").lower() in {"1", "true", "yes", "on"}
+LND_ACCESS_MANAGED = os.getenv("BOLT12_PAY_LND_ACCESS_MANAGED") == "true"
+LND_STATIC_MOUNT = os.getenv("BOLT12_PAY_STATIC_LND_MOUNT") == "true"
+MANAGE_LNDK = os.getenv("BOLT12_PAY_MANAGE_LNDK") == "true"
 
 PUBLIC_BIP353_ADDRESS = os.environ.get("PUBLIC_BIP353_ADDRESS", "").strip()
 PUBLIC_LNURL_ADDRESS = os.environ.get("PUBLIC_LNURL_ADDRESS", "").strip()
@@ -269,10 +275,14 @@ def _get_effective_ui_password_hash() -> str:
 
 def get_public_bolt12_address():
     cfg = load_config()
+    if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+        return ""
     return (cfg.get("public_bolt12_address") or "").strip() or PUBLIC_BIP353_ADDRESS
 
 def get_public_lnurl_address():
     cfg = load_config()
+    if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+        return ""
     return (cfg.get("public_lnurl_address") or "").strip() or PUBLIC_LNURL_ADDRESS
 
 
@@ -625,6 +635,10 @@ def init_db():
     conn.commit()
     conn.close()
     companion_push.init_db(DB_PATH)
+    from backend.wallet import init_db as init_wallet_db
+    with _db_conn() as wallet_conn:
+        init_wallet_db(wallet_conn)
+        nwc_budget.init_db(wallet_conn)
 
 def _db_conn():
     conn = sqlite3.connect(DB_PATH)
@@ -815,6 +829,7 @@ def _is_synthetic_bolt12_outgoing(item: dict[str, Any]) -> bool:
     payment_hash = str(item.get("payment_hash") or "")
     return (
         item.get("direction") == "outgoing"
+        and item.get("backend_id", "lnd-default") == "lnd-default"
         and item.get("method") == "bolt12"
         and (
             payment_hash.startswith("bolt12-outgoing-")
@@ -831,24 +846,27 @@ def _collapse_bolt12_outgoing_history(
     LNDK's PayOffer response confirms success but does not expose the payment
     hash. Bolt12 Pay therefore records the BOLT12 context with a synthetic ID,
     while the LND history sync later sees the same payment under its real hash.
-    Pair the closest same-amount records so Lightning Activity renders one
-    BOLT12 payment without hiding unrelated standalone BOLT11 payments.
+    For display only, pair mutually closest settled records. Real BOLT11
+    invoices and unresolved payments are never candidates for this heuristic.
     """
 
     lnd_payments = [
         item
         for item in items
         if item.get("direction") == "outgoing"
-        and item.get("method") == "bolt11"
+        and item.get("method") in {"bolt11", "unknown"}
         and item.get("type") == "payment"
         and item.get("backend_id", "lnd-default") == "lnd-default"
+        and item.get("status") == "settled"
+        and not item.get("identifier")
+        and not (item.get("raw_json") or {}).get("payment_request")
         and not _is_synthetic_bolt12_outgoing(item)
     ]
     matched_payment_hashes: set[str] = set()
     collapsed: list[dict[str, Any]] = []
 
     for original in items:
-        if not _is_synthetic_bolt12_outgoing(original):
+        if not _is_synthetic_bolt12_outgoing(original) or original.get("status") != "settled":
             collapsed.append(original)
             continue
 
@@ -864,9 +882,6 @@ def _collapse_bolt12_outgoing_history(
                 continue
             if payment.get("amount_sat") != original.get("amount_sat"):
                 continue
-            if payment.get("status") != original.get("status"):
-                continue
-
             payment_time = _history_timestamp_seconds(payment.get("created_at"))
             if payment_time is None:
                 continue
@@ -879,7 +894,19 @@ def _collapse_bolt12_outgoing_history(
             collapsed.append(original)
             continue
 
-        _, _, payment = min(candidates, key=lambda candidate: candidate[:2])
+        candidates.sort(key=lambda candidate: candidate[:2])
+        distance, payment_time, payment = candidates[0]
+        if (len(candidates) > 1 and candidates[1][0] == distance) or any(
+            other is not original
+            and _is_synthetic_bolt12_outgoing(other)
+            and other.get("status") == "settled"
+            and other.get("amount_sat") == payment.get("amount_sat")
+            and (other_time := _history_timestamp_seconds(other.get("created_at"))) is not None
+            and abs(other_time - payment_time) <= distance
+            for other in items
+        ):
+            collapsed.append(original)
+            continue
         matched_payment_hashes.add(str(payment.get("payment_hash") or ""))
 
         merged = dict(original)
@@ -887,6 +914,7 @@ def _collapse_bolt12_outgoing_history(
         merged["settled_at"] = payment.get("settled_at") or merged.get("settled_at")
         merged_raw = dict(merged.get("raw_json") or {})
         merged_raw["lnd_payment_hash"] = payment.get("payment_hash")
+        merged_raw["lnd_payment_match"] = "inferred_from_amount_and_time"
         merged_raw["lnd_payment"] = payment.get("raw_json") or {}
         merged["raw_json"] = merged_raw
         collapsed.append(merged)
@@ -897,7 +925,7 @@ def _collapse_bolt12_outgoing_history(
         if not (
             item.get("backend_id", "lnd-default") == "lnd-default"
             and item.get("direction") == "outgoing"
-            and item.get("method") == "bolt11"
+            and item.get("method") in {"bolt11", "unknown"}
             and item.get("type") == "payment"
             and str(item.get("payment_hash") or "") in matched_payment_hashes
         )
@@ -956,9 +984,11 @@ def list_offer_history(limit: int = 50):
     with _db_conn() as conn:
         rows = conn.execute(
             """
-            SELECT id, offer, label, amount_text, created_at
-            FROM offer_history
-            ORDER BY created_at DESC
+            SELECT h.id, h.offer, h.label, h.amount_text, h.created_at,
+                   COALESCE(o.backend_id, 'lnd-default') AS backend_id
+            FROM offer_history h LEFT JOIN backend_objects o
+              ON o.object_type='offer' AND o.identifier=h.offer
+            ORDER BY h.created_at DESC
             LIMIT ?
             """,
             (safe_limit,),
@@ -1280,6 +1310,32 @@ def _offer_backend_id(offer: str) -> str:
     return row[0] if row else lightning_backends.LND_ID
 
 
+def _known_offer_backend_id(offer: str, cfg: dict) -> Optional[str]:
+    """Display stored provenance; an arbitrary DNS offer has no known origin."""
+    if not offer:
+        return None
+    owners = {item.get('backend_id', lightning_backends.LND_ID)
+              for item in [*(cfg.get('aliases') or {}).values(), *cfg.get('bip353_publications', [])]
+              if (item.get('last_offer') or item.get('offer')) == offer}
+    with _db_conn() as conn:
+        row = conn.execute("SELECT backend_id FROM backend_objects WHERE object_type='offer' AND identifier=?",
+                           (offer,)).fetchone()
+        if row:
+            owners.add(row[0])
+        elif conn.execute('SELECT 1 FROM offer_history WHERE offer=?',(offer,)).fetchone():
+            owners.add(lightning_backends.LND_ID)
+    if len(owners) != 1:
+        return None
+    return owners.pop()
+
+
+def _known_offer_backend_name(offer: str, cfg: dict) -> Optional[str]:
+    owner = _known_offer_backend_id(offer, cfg)
+    if not owner:
+        return None
+    return 'LND' if owner == lightning_backends.LND_ID else 'Phoenixd' if owner.startswith('phoenixd-') else None
+
+
 def delete_offer_history_item(item_id: str):
     with _db_conn() as conn:
         conn.execute(
@@ -1570,6 +1626,7 @@ class NwcUnlockRequest(BaseModel):
 
 class OfferRequest(BaseModel):
     backend_id: Optional[str] = None
+    save_history: bool = Field(default=False, strict=True)
     amount: Optional[int] = Field(
         default=None,
         ge=1,
@@ -1658,6 +1715,7 @@ class PublicInfoResponse(BaseModel):
     address: str
     fallback_address: str
     offer: str
+    offer_backend: Optional[Literal['LND','Phoenixd']] = None
 
 
 class LnurlInfoResponse(BaseModel):
@@ -1735,6 +1793,7 @@ class PayLoginRequest(BaseModel):
 
 
 class CompanionPairRequest(BaseModel):
+    client: dict | None = None
     pairing_token: str = Field(min_length=32, max_length=200)
     device_name: str = Field(default="Android Companion", max_length=80)
     endpoint: str = Field(min_length=12, max_length=1000)
@@ -1743,9 +1802,14 @@ class CompanionPairRequest(BaseModel):
 
 
 class CompanionSubscriptionRequest(BaseModel):
+    client: dict | None = None
     endpoint: str = Field(min_length=12, max_length=1000)
     p256dh: str = Field(min_length=40, max_length=200)
     auth: str = Field(min_length=16, max_length=200)
+
+
+class CompanionClientRequest(BaseModel):
+    client: dict
 
 
 class CompanionBrowserActionRequest(BaseModel):
@@ -2100,6 +2164,13 @@ def _base_command() -> list[str]:
 
 
 def _run_command(args: list[str]) -> str:
+    # The worker retains its lease even if the awaiting HTTP request is cancelled.
+    with lightning_backends.lnd_operation():
+        _require_lnd_enabled()
+        return _run_lndk_command(args)
+
+
+def _run_lndk_command(args: list[str]) -> str:
     try:
         result = subprocess.run(
             args,
@@ -2368,9 +2439,56 @@ def _lnd_rest_verify_setting():
         return False
     return LND_TLS_CERT_PATH
 
-async def _lnd_getinfo() -> dict[str, Any]:
-    if not LND_REST_URL:
-        return {}
+def _lnd_is_configured() -> bool:
+    return bool(LND_REST_URL)
+
+
+def _lnd_is_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    return _lnd_is_configured() and lightning_backends.lnd_enabled(
+        load_config() if cfg is None else cfg
+    )
+
+
+def _require_lnd_enabled() -> None:
+    if not lightning_backends.lnd_enabled(load_config()):
+        raise HTTPException(409, "LND is deactivated. Resume the original node in Setup first.")
+
+
+def _lnd_node_id(info: dict[str, Any]) -> str:
+    node_id = str(info.get("identity_pubkey") or info.get("identityPubkey") or "").strip().lower()
+    if not re.fullmatch(r"0[23][0-9a-f]{64}", node_id):
+        raise HTTPException(502, "LND returned an invalid node identity.")
+    return node_id
+
+
+def _lnd_network(info: dict[str, Any]) -> str | None:
+    chains = info.get("chains") or []
+    if not isinstance(chains, list):
+        return None
+    return next((str(chain["network"]).lower() for chain in chains
+                 if isinstance(chain, dict) and chain.get("network")), None)
+
+
+def _lnd_identity_matches(info, lnd):
+    node_id = lnd.get("node_id")
+    network = lnd.get("network")
+    return (not node_id or node_id == _lnd_node_id(info)) and (not network or network == _lnd_network(info))
+
+
+async def _lnd_getinfo(*, allow_disabled: bool = False) -> dict[str, Any]:
+    if allow_disabled:
+        return await _request_lnd_info()
+    with lightning_backends.lnd_operation():
+        _require_lnd_enabled()
+        info = await _request_lnd_info()
+        if not _lnd_identity_matches(info, lightning_backends.lnd_state(load_config())):
+            raise HTTPException(409, "LND node identity changed. Restore the original connection.")
+        return info
+
+
+async def _request_lnd_info() -> dict[str, Any]:
+    if not _lnd_is_configured():
+        raise HTTPException(503, "LND is not configured in this installation.")
 
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
     headers = {
@@ -2388,8 +2506,27 @@ async def _lnd_getinfo() -> dict[str, Any]:
         )
     response.raise_for_status()
     data = response.json()
+    if not isinstance(data, dict):
+        raise HTTPException(502, "LND returned invalid node information.")
+    return data
 
-    return data if isinstance(data, dict) else {}
+
+@asynccontextmanager
+async def _lnd_access():
+    with lightning_backends.lnd_operation():
+        cfg = load_config()
+        _require_lnd_enabled()
+        if lightning_backends.lnd_state(cfg).get("node_id"):
+            await _lnd_getinfo()
+        yield
+
+
+def _guard_lnd(handler):
+    @wraps(handler)
+    async def guarded(*args, **kwargs):
+        async with _lnd_access():
+            return await handler(*args, **kwargs)
+    return guarded
 
 def _encode_lnurl(url: str) -> str:
     if not url.startswith("https://"):
@@ -2585,7 +2722,12 @@ def _resolve_lnurl_alias(username: str, cfg: dict[str, Any] | None = None) -> di
                 'fixed_amount_sat': saved_alias.get('amount_sat'),
                 'backend_id': saved_alias.get('backend_id', lightning_backends.LND_ID)}
 
-    if user in cfg.get('retired_payment_aliases', []):
+    explicitly_assigned = cfg.get("public_receiving_backend_id") not in (None, privacy_cleanup.UNASSIGNED) and user in {
+        str(cfg.get(field) or "").split("@", 1)[0].strip().lower()
+        for field in ("public_bolt12_address", "public_lnurl_address")
+    }
+    if user in cfg.get('retired_payment_aliases', []) or (not explicitly_assigned and privacy_cleanup.purged_alias(
+            cfg, user, CONFIG_DIR / "privacy-alias.key")):
         raise HTTPException(status_code=404, detail=f"LNURL alias not found: {user}")
 
     alias_entry = LNURL_ALIAS_MAP.get(user)
@@ -2812,6 +2954,7 @@ def get_lnurl_base_url():
     cfg = load_config()
     return (cfg.get("lnurl_base_url") or "").strip().rstrip("/") or LNURL_BASE_URL
 
+@_guard_lnd
 async def _create_bolt11_invoice(
     *,
     amount_sat: int,
@@ -2822,7 +2965,6 @@ async def _create_bolt11_invoice(
     method: str = "bolt11",
     counterparty: str = "",
 ) -> dict[str, Any]:
-
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
 
     headers = {
@@ -2912,6 +3054,7 @@ def _normalize_payment_hash(value: Any) -> str:
 
     return raw
 
+@_guard_lnd
 async def _decode_bolt11_invoice(payment_request: str) -> dict[str, Any]:
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
 
@@ -2952,6 +3095,7 @@ async def _decode_bolt11_invoice(payment_request: str) -> dict[str, Any]:
 
     return data
 
+@_guard_lnd
 async def _pay_bolt11_invoice(
     *,
     payment_request: str,
@@ -2976,138 +3120,200 @@ async def _pay_bolt11_invoice(
     if fee_limit_sat is not None and fee_limit_sat > 0:
         payload["fee_limit_sat"] = str(fee_limit_sat)
 
-    verify = False if LND_REST_INSECURE else LND_TLS_CERT_PATH
-
-    def parse_streaming_response(raw_text: str) -> dict[str, Any] | None:
-        last_result = None
-        for line in raw_text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                item = json.loads(line)
-            except Exception:
-                continue
-            if isinstance(item, dict) and isinstance(item.get("result"), dict):
-                last_result = item["result"]
-            elif isinstance(item, dict):
-                last_result = item
-        return last_result
-
-    def is_not_found(response: httpx.Response, data: Any, raw_text: str) -> bool:
-        if response.status_code == 404:
-            return True
-        if isinstance(data, dict):
-            msg = str(data.get("message") or "").lower()
-            if data.get("code") == 5 and "not found" in msg:
-                return True
-        return "not found" in raw_text.lower() and response.status_code >= 400
-
-    async def post_payment(client: httpx.AsyncClient, endpoint: str):
-        request_payload = dict(payload)
-
-        if endpoint == "/v2/router/send":
-            request_payload["fee_limit_sat"] = str(fee_limit_sat or 5000)
-
-        response = await client.post(
-            f"{LND_REST_URL}{endpoint}",
-            headers=headers,
-            json=request_payload,
-        )
-        raw_text = (response.text or "").strip()
-        try:
-            data = response.json()
-        except Exception:
-            data = parse_streaming_response(raw_text)
-        return response, raw_text, data
-
+    from bolt11 import decode
     try:
-        async with httpx.AsyncClient(timeout=LND_REST_TIMEOUT, verify=verify) as client:
-            response, raw_text, data = await post_payment(client, "/v1/channels/transactions")
+        invoice = decode(payment_request)
+        payment_hash = invoice.payment_hash
+    except Exception:
+        raise PaymentRejected(400, "Invalid BOLT11 invoice") from None
+    attempt = {
+        "payment_hash": payment_hash, "direction": "outgoing", "tx_type": "invoice",
+        "method": method, "counterparty": counterparty, "origin": origin,
+        "amount_sat": int(amount_sat_override or int(invoice.amount_msat or 0) // 1000),
+        "memo": memo, "identifier": payment_request,
+    }
 
-            # LND v0.21 no longer exposes the legacy REST payment endpoint.
-            # Fall back to RouterRPC, whose REST response is newline-delimited JSON.
-            if is_not_found(response, data, raw_text):
-                response, raw_text, data = await post_payment(client, "/v2/router/send")
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LND REST payment request failed: {exc}") from exc
-
-    if not isinstance(data, dict):
-        raise HTTPException(status_code=502, detail=f"LND REST payment returned unexpected response: {raw_text[:300]}")
-
-    # RouterRPC REST wraps the payment in {"result": {...}}.
-    payment_data = data.get("result") if isinstance(data.get("result"), dict) else data
-
-    error_obj = data.get("error") if isinstance(data.get("error"), dict) else {}
-    message_text = (
-        payment_data.get("message")
-        or data.get("message")
-        or error_obj.get("message")
-        or ""
+    attempt["memo"] = memo or invoice.description or ""
+    return await _send_lnd_payment(
+        attempt, invoice.payee, headers, payload, legacy=True,
+        router_fee_limit=fee_limit_sat or 5000,
     )
-    payment_error = payment_data.get("payment_error") or payment_data.get("paymentError") or ""
-    failure_reason = payment_data.get("failure_reason") or payment_data.get("failureReason") or ""
 
-    combined_error = f"{message_text} {payment_error} {failure_reason} {raw_text}".strip().lower()
 
-    if "already paid" in combined_error:
-        raise HTTPException(status_code=400, detail="Diese Rechnung wurde bereits bezahlt.")
+def _lnd_preimage_matches(preimage, payment_hash):
+    try:
+        raw = bytes.fromhex(_normalize_payment_hash(preimage))
+        return len(raw) == 32 and hashlib.sha256(raw).hexdigest() == payment_hash
+    except ValueError:
+        return False
 
-    if "self payment" in combined_error or "self-payments not allowed" in combined_error:
-        raise HTTPException(status_code=400, detail="Selbstzahlungen sind nicht erlaubt.")
 
-    reason = str(failure_reason or "")
-    if reason.lower() in {"", "0", "none", "failure_reason_none"}:
-        reason = str(payment_error or message_text)
-    amount_sat = None
-    if _payment_failure_detail(reason):
+def _record_lnd_submission(attempt, *, unique_offer=False, node_id=None, network=None):
+    with _db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if unique_offer:
+            previous = conn.execute("""SELECT 1 FROM tx_history WHERE backend_id=? AND direction='outgoing'
+                AND method='bolt12' AND status='pending' AND identifier=?""",
+                (lightning_backends.LND_ID, attempt["identifier"])).fetchone()
+        else:
+            previous = conn.execute("""SELECT 1 FROM tx_history WHERE backend_id=? AND direction='outgoing'
+                AND status IN ('settled','pending') AND payment_hash=?""",
+                (lightning_backends.LND_ID, attempt["payment_hash"])).fetchone()
+        if previous:
+            raise HTTPException(409, "Payment already submitted. Check Lightning Activity before retrying.")
+        conn.execute("""INSERT INTO tx_history (backend_id, direction, payment_hash, type, method,
+            counterparty, origin, amount_sat, status, memo, identifier, created_at, raw_json)
+            VALUES (?, 'outgoing', ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+            ON CONFLICT(backend_id, direction, payment_hash) DO UPDATE SET
+            type=excluded.type, method=excluded.method, counterparty=excluded.counterparty,
+            origin=excluded.origin, amount_sat=excluded.amount_sat, status=excluded.status,
+            memo=excluded.memo, identifier=excluded.identifier, created_at=excluded.created_at,
+            raw_json=excluded.raw_json, fee_sat=NULL, settled_at=NULL""",
+            (lightning_backends.LND_ID, attempt["payment_hash"], attempt["tx_type"],
+             attempt["method"], attempt["counterparty"], attempt.get("origin", "web"),
+             attempt["amount_sat"], attempt["memo"], attempt["identifier"],
+             attempt.get("created_at") or str(int(time.time())),
+             json.dumps({"lnd_submission": True, "lnd_node_id": node_id, "lnd_network": network})))
+
+
+def _lnd_payment_status(data):
+    status = str(data.get("status") or "").upper()
+    return {"2": "SUCCEEDED", "3": "FAILED", "1": "IN_FLIGHT", "4": "INITIATED"}.get(status, status)
+
+
+def _lnd_payment_response(raw):
+    """Decode unary JSON or RouterRPC's newline-delimited JSON."""
+    try:
+        frames = [json.loads(raw)]
+    except ValueError:
         try:
-            decoded = await _decode_bolt11_invoice(payment_request)
-            amount_sat = int(amount_sat_override or decoded.get("num_satoshis") or decoded.get("numSatoshis") or 0)
-        except Exception:
-            pass
-        detail = await _explain_payment_failure(reason, amount_sat)
-        raise HTTPException(status_code=400, detail=detail)
+            frames = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        except ValueError:
+            return {}
+    if not frames or any(not isinstance(frame, dict) for frame in frames):
+        return {}
+    # Preserve any reported payment state when a stream ends in a transport error.
+    for frame in reversed(frames):
+        data = frame.get("result", frame)
+        if isinstance(data, dict) and data.get("status"):
+            return data
+    return frames[-1]
 
-    if response.status_code >= 400:
-        detail = message_text or payment_error or failure_reason or raw_text or f"LND REST payment failed with HTTP {response.status_code}"
-        raise HTTPException(status_code=502, detail=str(detail))
 
-    status = str(payment_data.get("status") or "").upper()
-    if status in {"FAILED", "FAILURE"}:
-        detail = payment_error or failure_reason or "Zahlung fehlgeschlagen."
-        raise HTTPException(status_code=400, detail=str(detail))
+def _lnd_rpc_error(data):
+    error = data.get("error", data)
+    if not isinstance(error, dict):
+        return "", ""
+    return str(error.get("code", "")), str(error.get("message") or "")
 
-    if payment_error:
-        raise HTTPException(status_code=400, detail=str(payment_error))
 
-    if failure_reason and str(failure_reason).lower() not in {"failure_reason_none", "none", ""}:
-        raise HTTPException(status_code=400, detail=str(failure_reason))
+def _finish_lnd_submission(payment_hash, status, evidence, *, fee_sat=None, amount_sat=None):
+    """Update only the pending outgoing LND row, preserving app metadata."""
+    with _db_conn() as conn:
+        return conn.execute(
+            """UPDATE tx_history SET status=?, raw_json=?, fee_sat=COALESCE(?, fee_sat),
+               amount_sat=COALESCE(?, amount_sat), settled_at=?
+               WHERE backend_id=? AND direction='outgoing' AND payment_hash=? AND status='pending'""",
+            (status, json.dumps(evidence), fee_sat, amount_sat,
+             str(int(time.time())) if status == "settled" else None,
+             lightning_backends.LND_ID, payment_hash),
+        ).rowcount
 
-    if not memo:
+
+def _lnd_amount_field(data, name):
+    try:
+        return max(0, int(data[name]))
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+
+
+async def _send_lnd_payment(attempt, destination, headers, payload, *, legacy=False, router_fee_limit=5000):
+    try:
+        info = await _lnd_getinfo()
+        node_id = _lnd_node_id(info)
+    except (httpx.HTTPError, ValueError, OSError):
+        raise HTTPException(502, "Could not verify the LND node before payment.") from None
+    if not destination:
+        raise PaymentRejected(400, "Payment destination could not be verified.")
+    if destination.lower() == node_id:
+        raise PaymentRejected(400, "Selbstzahlungen sind nicht erlaubt.")
+
+    payment_hash = attempt["payment_hash"]
+    unknown = "LND payment outcome unknown. Check Lightning Activity before retrying."
+    async with httpx.AsyncClient(timeout=LND_REST_TIMEOUT, verify=_lnd_rest_verify_setting()) as client:
+        _record_lnd_submission(attempt, node_id=node_id, network=_lnd_network(info))
         try:
-            decoded_invoice = await _decode_bolt11_invoice(payment_request)
-            memo = str(decoded_invoice.get("description") or "").strip()
-        except Exception:
-            pass
+            if legacy:
+                response = await client.post(f"{LND_REST_URL}/v1/channels/transactions", headers=headers, json=payload)
+                data = _lnd_payment_response(response.text)
+                # The gateway's exact route-not-found response permits the compatibility endpoint.
+                # A payment-specific 404 or an intermediary's generic 404 does not.
+                code, message = _lnd_rpc_error(data)
+                legacy = not (
+                    (response.status_code, code, message) == (404, "5", "Not Found")
+                    and not any(data.get(field) for field in ("payment_hash", "status", "payment_error"))
+                )
+            if not legacy:
+                response = await client.post(
+                    f"{LND_REST_URL}/v2/router/send", headers=headers,
+                    json={**payload, "fee_limit_sat": str(router_fee_limit)},
+                )
+                data = _lnd_payment_response(response.text)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            _finish_lnd_submission(payment_hash, "failed", {"lnd_rejection": type(exc).__name__})
+            raise PaymentRejected(502, "Could not connect to LND to submit the payment.") from None
+        except httpx.HTTPError:
+            raise HTTPException(502, unknown) from None
 
-    _log_tx(
-        payment_hash=payment_data.get("payment_hash", ""),
-        direction="outgoing",
-        tx_type="invoice",
-        method=method,
-        counterparty=counterparty,
-        origin=origin,
-        amount_sat=int(amount_sat_override or payment_data.get("value_sat") or 0),
-        fee_sat=int(payment_data.get("fee_sat") or 0),
-        status="settled",
-        memo=memo,
-        identifier=payment_request,
-        settled_at=str(int(time.time())),
-        raw_json=payment_data,
+    status = _lnd_payment_status(data)
+    returned_hash = _normalize_payment_hash(data.get("payment_hash"))
+    code, message = _lnd_rpc_error(data)
+    payment_error = str(data.get("payment_error") or data.get("paymentError") or "")
+    reason = str(data.get("failure_reason") or data.get("failureReason") or "")
+    if reason.lower() in {"0", "none", "failure_reason_none"}:
+        reason = ""
+    error_text = (payment_error or message).strip().lower()
+    if response.is_success and returned_hash == payment_hash and not (payment_error or reason) and (
+        status == "SUCCEEDED" or legacy and not status
+        and _lnd_preimage_matches(data.get("payment_preimage"), payment_hash)
+    ):
+        _finish_lnd_submission(payment_hash, "settled", data,
+                               fee_sat=_lnd_amount_field(data, "fee_sat") or 0,
+                               amount_sat=_lnd_amount_field(data, "value_sat"))
+        return {**data, "status": "SUCCEEDED"} if status else data
+
+    terminal = response.is_success and returned_hash == payment_hash and status == "FAILED"
+    self_rejected = error_text in {"self-payments not allowed", "self payments not allowed"}
+    already_paid = error_text in {
+        "invoice is already paid", "payment is already paid", "payment already paid", "already paid",
+    }
+    if already_paid and not status and not returned_hash:
+        try:
+            _, tracked = await asyncio.wait_for(_track_lnd_payment(payment_hash), timeout=5)
+            if tracked and _lnd_payment_status(tracked) == "SUCCEEDED":
+                _finish_lnd_submission(payment_hash, "settled", tracked,
+                                       fee_sat=_lnd_amount_field(tracked, "fee_sat"),
+                                       amount_sat=_lnd_amount_field(tracked, "value_sat"))
+        except (HTTPException, httpx.HTTPError, ValueError, OSError, TimeoutError):
+            pass
+        raise HTTPException(400, "Diese Rechnung wurde bereits bezahlt.")
+
+    rejected = not status and not returned_hash and (
+        self_rejected or (bool(message) and (response.status_code, code) in {(400, "3"), (401, "16"), (403, "7")})
+        or legacy and response.is_success and bool(payment_error)
+        and error_text in {"unable to find a path to destination", "no route found", "insufficient balance"}
     )
-    return payment_data
+    if terminal or rejected:
+        _finish_lnd_submission(payment_hash, "failed", data)
+        if self_rejected:
+            raise PaymentRejected(400, "Selbstzahlungen sind nicht erlaubt.")
+        detail = await _explain_payment_failure(reason or payment_error or message, attempt["amount_sat"])
+        raise PaymentRejected(400 if terminal or response.is_success else response.status_code,
+                            detail or reason or payment_error or message or "LND payment failed.")
+    raise HTTPException(409 if response.is_success else 502, unknown)
 
+
+@_guard_lnd
 async def _pay_keysend(
     *,
     node_id: str,
@@ -3152,121 +3358,10 @@ async def _pay_keysend(
         "dest_custom_records": custom_records,
     }
 
-    verify = False if LND_REST_INSECURE else LND_TLS_CERT_PATH
-
-    try:
-        async with httpx.AsyncClient(
-            timeout=LND_REST_TIMEOUT,
-            verify=verify,
-        ) as client:
-            response = await client.post(
-                f"{LND_REST_URL}/v2/router/send",
-                headers=headers,
-                json=payload,
-            )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"LND REST keysend failed: {exc}",
-        ) from exc
-
-    raw_text = (response.text or "").strip()
-
-    payment_data = None
-
-    for line in raw_text.splitlines():
-        line = line.strip()
-
-        if not line:
-            continue
-
-        try:
-            item = json.loads(line)
-        except Exception:
-            continue
-
-        if isinstance(item, dict) and isinstance(item.get("result"), dict):
-            payment_data = item["result"]
-        elif isinstance(item, dict):
-            payment_data = item
-
-    if not isinstance(payment_data, dict):
-        raise HTTPException(
-            status_code=502,
-            detail=f"LND REST keysend returned unexpected response: {raw_text[:300]}",
-        )
-
-    error_obj = (
-        payment_data.get("error")
-        if isinstance(payment_data.get("error"), dict)
-        else {}
-    )
-
-    message_text = (
-        payment_data.get("message")
-        or error_obj.get("message")
-        or ""
-    )
-
-    failure_reason = (
-        payment_data.get("failure_reason")
-        or payment_data.get("failureReason")
-        or ""
-    )
-
-    combined_error = (
-        f"{message_text} {failure_reason} {raw_text}"
-        .strip()
-        .lower()
-    )
-
-    if "self payment" in combined_error or "self-payments not allowed" in combined_error:
-        raise HTTPException(
-            status_code=400,
-            detail="Selbstzahlungen sind nicht erlaubt.",
-        )
-
-    detail = await _explain_payment_failure(str(failure_reason or message_text), amount_sat)
-    if detail:
-        raise HTTPException(status_code=400, detail=detail)
-
-    if response.status_code >= 400:
-        raise HTTPException(
-            status_code=502,
-            detail=message_text or failure_reason or raw_text,
-        )
-
-    status = str(payment_data.get("status") or "").upper()
-
-    if status in {"FAILED", "FAILURE"}:
-        raise HTTPException(
-            status_code=400,
-            detail=failure_reason or "Keysend-Zahlung fehlgeschlagen.",
-        )
-
-    _log_tx(
-        payment_hash=payment_data.get(
-            "payment_hash",
-            payment_hash.hex(),
-        ),
-        direction="outgoing",
-        tx_type="payment",
-        method="keysend",
-        counterparty=node_id,
-        origin=origin,
-        amount_sat=int(
-            payment_data.get("value_sat")
-            or amount_sat
-        ),
-        fee_sat=int(payment_data.get("fee_sat") or 0),
-        status="settled",
-        memo=message,
-        identifier=node_id,
-        settled_at=str(int(time.time())),
-        raw_json=payment_data,
-    )
-
-    return payment_data
+    attempt = {"payment_hash": payment_hash.hex(), "direction": "outgoing", "tx_type": "payment",
+               "method": "keysend", "counterparty": node_id, "origin": origin,
+               "amount_sat": amount_sat, "memo": message, "identifier": node_id}
+    return await _send_lnd_payment(attempt, node_id, headers, payload, router_fee_limit=fee_limit_sat)
 
 async def _resolve_lnurl_invoice(
     *,
@@ -3666,8 +3761,11 @@ def _public_receiving_backend_id(cfg):
     saved = cfg.get('public_receiving_backend_id')
     if saved:
         return saved
+    settings = lightning_backends.state(cfg)
+    if settings.get("lifecycle_version") and settings["lnd"]["removed"]:
+        return settings["active"]
     # A configured LND installation retains its existing receiving wallet.
-    if LND_REST_URL:
+    if LND_REST_URL or not lightning_backends.lnd_enabled(cfg):
         return lightning_backends.LND_ID
     return lightning_backends.state(cfg).get('active', lightning_backends.LND_ID)
 
@@ -3675,7 +3773,12 @@ def _public_receiving_backend_id(cfg):
 async def _create_bound_offer(payload, backend_id, cfg=None):
     instance = lightning_backends.bound(load_config() if cfg is None else cfg, backend_id)
     if instance is None:
-        return await asyncio.to_thread(_create_offer_internal, payload)
+        async with _lnd_access():
+            response = await asyncio.to_thread(_create_offer_internal, payload)
+            with _db_conn() as conn:
+                conn.execute('INSERT OR IGNORE INTO backend_objects VALUES (?, ?, ?)',
+                             ('offer', response.offer, lightning_backends.LND_ID))
+            return response
     if payload.issuer or payload.expiry or payload.quantity is not None:
         raise HTTPException(400, 'Phoenixd offers do not support issuer, expiry or quantity options')
     if len(payload.description) > 128:
@@ -3757,22 +3860,32 @@ async def _cloudflare_lookup_txt_records(
         "Content-Type": "application/json",
     }
 
+    records = []
     async with httpx.AsyncClient(timeout=20) as client:
-        lookup_response = await client.get(
-            f"https://api.cloudflare.com/client/v4/zones/{cf['zone_id']}/dns_records",
-            headers=headers,
-            params={"type": "TXT", "name": name},
-        )
-
-        try:
-            lookup_data = lookup_response.json()
-        except Exception:
-            raise HTTPException(status_code=502, detail="Cloudflare returned invalid lookup response")
-
-        if lookup_response.status_code >= 400 or not lookup_data.get("success", False):
-            raise HTTPException(status_code=502, detail=f"Cloudflare lookup error: {lookup_data}")
-
-    return lookup_data.get("result", []) or []
+        page = 1
+        while True:
+            response = await client.get(
+                f"https://api.cloudflare.com/client/v4/zones/{cf['zone_id']}/dns_records",
+                headers=headers, params={"type":"TXT", "name":name, "page":page, "per_page":100},
+            )
+            if response.status_code >= 400:
+                raise HTTPException(502, f"Cloudflare HTTP {response.status_code}")
+            try:
+                data = response.json()
+                if not isinstance(data,dict) or not isinstance(data.get('result_info') or {},dict):
+                    raise ValueError('Invalid lookup')
+                result = data['result']
+                total_pages = int((data.get('result_info') or {}).get('total_pages', 1))
+                if (response.status_code >= 400 or data.get('success') is not True
+                        or not isinstance(result,list) or not all(isinstance(r,dict) for r in result)
+                        or not 0 <= total_pages <= 100):
+                    raise ValueError('Invalid lookup')
+            except (ValueError,TypeError,KeyError):
+                raise HTTPException(502, 'Cloudflare returned invalid lookup response') from None
+            records.extend(result)
+            if page >= total_pages:
+                return records
+            page += 1
 
 
 async def _cloudflare_upsert_txt_record(
@@ -3829,7 +3942,10 @@ async def _cloudflare_delete_txt_record(
     name: str,
     cloudflare_config: Optional[dict[str, Any]] = None,
     expected_offers: set[str] | None = None,
+    recheck: bool = False,
 ) -> dict[str, Any]:
+    if recheck and expected_offers is None:
+        raise ValueError('Scoped recheck requires expected offers')
     cf = _require_cloudflare_config(cloudflare_config)
     headers = {
         "Authorization": f"Bearer {cf['api_token']}",
@@ -3857,20 +3973,47 @@ async def _cloudflare_delete_txt_record(
                     retained_bolt12 |= bool(_extract_offer_from_txt_record(content))
                     continue
             record_id = record.get("id")
-            if not record_id:
+            if not isinstance(record_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]+',record_id):
+                if expected_contents is not None:
+                    raise HTTPException(502, 'Cloudflare returned an invalid record ID')
                 continue
+            if recheck:
+                response = await client.get(
+                    f"https://api.cloudflare.com/client/v4/zones/{cf['zone_id']}/dns_records/{record_id}", headers=headers)
+                # A previous attempt (or another administrator) may have removed it.
+                if response.status_code == 404:
+                    continue
+                if response.status_code >= 400:
+                    raise HTTPException(502, f"Cloudflare HTTP {response.status_code}")
+                try:
+                    data = response.json()
+                    latest = data['result']
+                    if response.status_code >= 400 or data.get('success') is not True or not isinstance(latest,dict):
+                        raise ValueError('Invalid record')
+                except (ValueError,TypeError,KeyError):
+                    raise HTTPException(502, 'Cloudflare returned invalid record response') from None
+                if (latest.get('id') != record_id or latest.get('type') != 'TXT'
+                    or str(latest.get('name','')).lower().rstrip('.') != name.lower().rstrip('.')
+                    or _normalize_dns_txt_record(str(latest.get('content',''))) not in expected_contents):
+                    retained_bolt12 = True
+                    continue
 
             response = await client.delete(
                 f"https://api.cloudflare.com/client/v4/zones/{cf['zone_id']}/dns_records/{record_id}",
                 headers=headers,
             )
 
+            if response.status_code == 404 and recheck:
+                continue
+            if recheck and response.status_code >= 400:
+                raise HTTPException(502, f"Cloudflare HTTP {response.status_code}")
+
             try:
                 data = response.json()
             except Exception:
                 raise HTTPException(status_code=502, detail="Cloudflare returned invalid delete response")
 
-            if response.status_code >= 400 or not data.get("success", False):
+            if response.status_code >= 400 or not isinstance(data,dict) or data.get("success") is not True:
                 raise HTTPException(status_code=502, detail=f"Cloudflare delete error: {data}")
 
             deleted_ids.append(record_id)
@@ -3892,6 +4035,14 @@ def _saved_cloudflare_config(cfg: dict[str, Any]) -> dict[str, Any]:
         "zone_id": str(cloudflare.get("zone_id", "")).strip(),
         "api_token": str(cloudflare.get("api_token", "")).strip(),
     }
+
+
+def _remember_public_bip353(cfg, name, offer, backend_id, cf):
+    """Retain exact publication evidence, including previous default addresses."""
+    item = {'dns_name':name, 'offer':offer, 'backend_id':backend_id, 'zone_id':cf['zone_id']}
+    publications = cfg.setdefault('bip353_publications', [])
+    if item not in publications:
+        publications.append(item)
 
 
 def _offer_from_cloudflare_records(records: list[dict[str, Any]]) -> Optional[str]:
@@ -3936,6 +4087,8 @@ def _set_public_bip353_runtime_status(
 async def _check_public_bip353_record() -> dict[str, Any]:
     cfg = load_config()
     dns_mode = str(cfg.get("dns_mode", "none")).strip().lower()
+    if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+        return _set_public_bip353_runtime_status("disabled")
     if dns_mode != "cloudflare":
         print(
             f"[BIP353 check] skipped: dns_mode={dns_mode or 'none'}",
@@ -4016,7 +4169,7 @@ async def _check_public_bip353_record() -> dict[str, Any]:
     if status == "missing":
         backend_id = _public_receiving_backend_id(cfg)
         result["receiving_wallet_available"] = lightning_backends.can_issue_public_invoice(cfg, backend_id)
-        result["can_recreate_with_lnd"] = bool(LND_REST_URL and backend_id != lightning_backends.LND_ID)
+        result["can_recreate_with_lnd"] = _lnd_is_enabled(cfg) and backend_id != lightning_backends.LND_ID
     return result
 
 
@@ -4061,8 +4214,8 @@ async def _repair_public_bip353_record(payload: PublicBip353RepairRequest | None
 
         backend_id = _public_receiving_backend_id(cfg)
         if payload and payload.use_lnd:
-            if not LND_REST_URL:
-                raise HTTPException(409, "LND is not configured in this installation.")
+            if not _lnd_is_enabled(cfg):
+                raise HTTPException(409, "LND is not enabled and configured in this installation.")
             backend_id = lightning_backends.LND_ID
 
         offer_response = await _create_bound_offer(
@@ -4105,11 +4258,12 @@ async def _repair_public_bip353_record(payload: PublicBip353RepairRequest | None
             cloudflare_config=cloudflare_config,
             existing_records=latest_records,
         )
+        # A different settings handler may have saved unrelated fields during the DNS call.
+        latest_cfg = load_config()
+        _remember_public_bip353(latest_cfg,dns_name,offer_response.offer,backend_id,cloudflare_config)
         if payload and payload.use_lnd:
-            # A different settings handler may have saved unrelated fields during the DNS call.
-            latest_cfg = load_config()
             latest_cfg["public_receiving_backend_id"] = backend_id
-            save_config(latest_cfg)
+        save_config(latest_cfg)
         current = _set_public_bip353_runtime_status(
             "present",
             address=address,
@@ -4400,6 +4554,8 @@ async def _repair_alias_dns_records(payload: AliasDnsRepairRequest) -> dict[str,
                            payload.replace_records.get(name) == _alias_dns_records_revision(records))
                 if not records or (not matching(records) and replace):
                     current = load_config()
+                    if owner == lightning_backends.LND_ID:
+                        lightning_backends.bound(current, owner)
                     current_alias = (current.get('aliases') or {}).get(name, {})
                     if (current_alias.get('last_offer') != entry['expected_offer'] or
                         current_alias.get('backend_id', lightning_backends.LND_ID) != owner or
@@ -4454,13 +4610,14 @@ def public_info() -> PublicInfoResponse:
     address = get_public_bolt12_address().strip()
     fallback_address = get_public_lnurl_address().strip()
 
-    offer = _resolve_bip353_address(address)
+    offer = _resolve_bip353_address(address) if address else ""
 
     return PublicInfoResponse(
         version=APP_VERSION,
         address=address,
         fallback_address=fallback_address,
         offer=offer,
+        offer_backend=_known_offer_backend_name(offer,load_config()),
     )
 
 @app.get("/api/lnurl/address/{address:path}", response_model=LnurlInfoResponse)
@@ -4674,7 +4831,7 @@ async def setup_status(request: StarletteRequest):
     native_onion_messaging = False
 
     try:
-        info = await _lnd_getinfo() if LND_REST_URL else {}
+        info = await _lnd_getinfo() if _lnd_is_enabled(cfg) else {}
         lnd_version = str(info.get("version") or "")
 
         # Native Onion Messaging is available from LND 0.21 onward.
@@ -4693,6 +4850,7 @@ async def setup_status(request: StarletteRequest):
         "lnd_version": lnd_version,
         "native_onion_messaging": native_onion_messaging,
         "lnd_configured": bool(LND_REST_URL),
+        "lnd_enabled": _lnd_is_enabled(cfg),
     }
 
 @app.middleware("http")
@@ -4740,9 +4898,572 @@ def _queue_wallet_payment_notification(item, previous, push_start_ms):
 @app.get("/api/lightning-backend")
 async def get_lightning_backend(request: StarletteRequest):
     require_pay_auth(request)
-    settings = lightning_backends.public_state(load_config())
-    settings["lnd_configured"] = bool(LND_REST_URL)
+    cfg = load_config()
+    settings = _backend_setup_state(cfg)
+    instance = lightning_backends.connected_phoenixd(cfg)
+
+    async def reachable(probe):
+        try:
+            await asyncio.wait_for(probe, timeout=2)
+            return True
+        except (HTTPException, httpx.HTTPError, OSError, ValueError, asyncio.TimeoutError):
+            return False
+
+    async def probe_lnd():
+        _lnd_node_id(await _lnd_getinfo())
+
+    async def probe_phoenix():
+        if instance:
+            return await reachable(lightning_backends.checked_client(instance))
+        return False
+
+    async def lnd_reachable():
+        if settings["lnd_enabled"]:
+            return await reachable(probe_lnd())
+        return False
+
+    lnd_online, phoenix_online = await asyncio.gather(lnd_reachable(), probe_phoenix())
+    latest = load_config()
+    if lightning_backends.state(latest) != lightning_backends.state(cfg):
+        return JSONResponse(_backend_setup_state(latest), headers=_no_store_headers())
+    settings["lnd_reachable"] = lnd_online
+    settings["phoenixd_reachable"] = phoenix_online
     return JSONResponse(settings, headers=_no_store_headers())
+
+
+def _backend_setup_state(cfg):
+    settings = lightning_backends.public_state(cfg)
+    settings["lnd_configured"] = _lnd_is_configured()
+    settings["lnd_access_managed"] = LND_ACCESS_MANAGED
+    settings["lnd_static_mount"] = LND_STATIC_MOUNT
+    settings["lnd_installed"] = not settings["lnd"]["removed"] and (
+        settings["lnd_configured"] or bool(settings["lnd"].get("node_id"))
+    )
+    settings["lnd_add_pending"] = bool(
+        settings["lnd"].get("removed") and settings["lnd"].get("access_requested")
+    )
+    settings["lnd_enabled"] = _lnd_is_enabled(cfg)
+    settings["privacy_retained"] = privacy_cleanup.retained_backends(cfg)
+    try:
+        job = _privacy_store().read_job()
+        settings["privacy_cleanup"] = job.get('state','idle')
+        settings["privacy_manual_dns_count"] = job.get('manual_dns_count',0)
+    except (OSError, ValueError, privacy_cleanup.CleanupBlocked):
+        settings["privacy_cleanup"] = "blocked"
+    settings["privacy_public_unassigned"] = cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED
+    return settings
+
+
+def _privacy_store():
+    from backend import config, nwc
+    return privacy_cleanup.CleanupStore(APP_DATA_DIR, config.CONFIG_PATH, DB_PATH,
+                                        nwc.NWC_CONNECTIONS_PATH, managed_lndk=MANAGE_LNDK)
+
+
+async def _apply_privacy_cleanup_at_startup():
+    store = _privacy_store()
+    if not store.begin_at_startup():
+        return
+    if not store.read_job().get('dns_complete'):
+        cfg, records = store.dns_plan()
+        manual = set()
+        if records and cfg.get('dns_mode') == 'cloudflare':
+            try:
+                cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+                for name, offers in sorted(records.items()):
+                    if not name.endswith('.' + cf['zone_name']):
+                        manual.add(name)
+                        continue
+                    result = await _cloudflare_delete_txt_record(
+                        name=name, cloudflare_config=cf, expected_offers=offers, recheck=True)
+                    if result.get('retained_bolt12'):
+                        manual.add(name)
+            except (HTTPException,httpx.HTTPError) as error:
+                # Keep every local ownership record and the applying journal.
+                # Do not include credentials, DNS names or remote responses in logs.
+                if isinstance(error, httpx.HTTPStatusError):
+                    reason = f"HTTP {error.response.status_code}"
+                elif isinstance(error, HTTPException):
+                    reason = (error.detail if isinstance(error.detail, str)
+                              and re.fullmatch(r"Cloudflare HTTP [1-5][0-9]{2}", error.detail)
+                              else f"HTTP {error.status_code}")
+                elif isinstance(error, httpx.TimeoutException):
+                    reason = "request timed out"
+                else:
+                    reason = "connection or TLS failure"
+                raise privacy_cleanup.CleanupBlocked(
+                    f'Cloudflare cleanup failed ({reason}); local data retained. '
+                    'Check the Cloudflare token, zone and network connection in the saved app config. '
+                    'Restart the app to retry. Keep the cleanup journal intact.') from None
+        else:
+            manual.update(records)
+        store.finish_dns(len(manual))
+    store.apply_at_startup()
+
+
+def _assert_no_pending_privacy_cleanup():
+    if _privacy_store().pending():
+        raise HTTPException(409, {"code":"privacy_pending", "message":"Restart the app or cancel the pending privacy cleanup before changing backends."})
+
+
+class PrivacyCleanupAction(BaseModel):
+    action: Literal["schedule", "cancel"]
+    backend_id: str = Field(default="", max_length=100)
+    password: str = Field(default="", max_length=4096)
+    confirmed: bool = False
+
+
+@app.post("/api/setup/lightning-backend/privacy")
+async def schedule_privacy_cleanup(payload: PrivacyCleanupAction, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    async with lightning_backends.CONFIG_LOCK, lightning_backends.PAYMENT_LOCK, NOSTR_SECRET_STORE_LOCK:
+        store = _privacy_store()
+        try:
+            if payload.action == "cancel":
+                store.cancel()
+            else:
+                if not payload.confirmed:
+                    raise HTTPException(400, "Explicit deletion confirmation is required.")
+                _require_current_ui_password(request, payload.password)
+                # A second runtime config path may contain stale backend data.
+                from backend import config
+                if CONFIG_JSON_PATH.resolve() != Path(config.CONFIG_PATH).resolve():
+                    raise privacy_cleanup.CleanupBlocked("Configuration paths differ")
+                store.schedule(payload.backend_id)
+        except (privacy_cleanup.CleanupBlocked, OSError, ValueError, sqlite3.Error, KeyError):
+            raise HTTPException(409, {"code":"privacy_blocked", "message":"Privacy cleanup is blocked. Review pending operations, app backups and storage before retrying."}) from None
+    return JSONResponse(_backend_setup_state(load_config()), headers=_no_store_headers())
+
+
+def _lnd_binding_summary(cfg):
+    return _lightning_binding_summary(cfg, lightning_backends.LND_ID)
+
+
+def _lightning_binding_summary(cfg, backend_id):
+    from backend.nwc import load_connection_metadata
+
+    aliases = sorted(name for name, alias in (cfg.get("aliases") or {}).items()
+                     if alias.get("backend_id", lightning_backends.LND_ID) == backend_id)
+    with _db_conn() as conn:
+        offers = conn.execute("""SELECT COUNT(*) FROM (
+            SELECT h.offer FROM offer_history h LEFT JOIN backend_objects o
+                ON o.object_type='offer' AND o.identifier=h.offer
+            WHERE COALESCE(o.backend_id, ?) = ?
+            UNION SELECT identifier FROM backend_objects WHERE object_type='offer' AND backend_id=?
+        )""", (lightning_backends.LND_ID, backend_id, backend_id)).fetchone()[0]
+        dns = [row[0] for row in conn.execute("""SELECT DISTINCT h.address FROM history_bip353 h
+            JOIN offer_history offers ON offers.id=h.history_id
+            LEFT JOIN backend_objects o ON o.object_type='offer' AND o.identifier=offers.offer
+            WHERE COALESCE(o.backend_id, ?) = ? ORDER BY h.address""",
+            (lightning_backends.LND_ID, backend_id))]
+    return {
+        "offers": offers,
+        "aliases": aliases,
+        "addresses": sorted(set(dns + ([
+            get_public_bolt12_address(), get_public_lnurl_address(),
+        ] if _public_receiving_backend_id(cfg) == backend_id else [])) - {""}),
+        "nwc": sorted(str(c.get("name") or "NWC") for c in load_connection_metadata()
+                      if c.get("backend_id", lightning_backends.LND_ID) == backend_id),
+    }
+
+
+class LndConnectionAction(BaseModel):
+    action: Literal["add", "pause", "resume", "remove"]
+    revision: str | None = None
+    expected_backend_id: str | None = None
+    phoenixd_revision: str | None = None
+    bindings: dict | None = None
+    hide_alias_pages: bool | None = None
+
+
+def _lnd_setup_error(code, message, status=409, *, message_key=None):
+    detail = {"code": f"lnd_error_{code}", "message": message}
+    if message_key:
+        detail["message_key"] = message_key
+    return HTTPException(status, detail)
+
+
+@app.get("/api/setup/lightning-backend/lnd")
+async def lnd_deactivation_preview(request: StarletteRequest):
+    require_pay_auth(request)
+    try:
+        bindings = _lnd_binding_summary(load_config())
+    except (OSError, RuntimeError, ValueError):
+        raise _lnd_setup_error("keys", "LND bindings could not be verified. Restore the original Nostr and NWC keys from backup.") from None
+    return JSONResponse(bindings, headers=_no_store_headers())
+
+
+def _assert_lnd_idle():
+    if nwc_budget.BudgetStore(_db_conn).pending(lightning_backends.LND_ID):
+        raise _lnd_setup_error("payments", "Resolve reserved NWC payments on the original LND node before deactivation.")
+    now = int(time.time())
+    with _db_conn() as conn:
+        for table in ("wallet_intents", "wallet_accelerations"):
+            if conn.execute(f"""SELECT 1 FROM {table} WHERE backend_id=? AND
+                (status IN ('sending','unknown') OR (status='prepared' AND expires_at>?)) LIMIT 1""",
+                (lightning_backends.LND_ID, now)).fetchone():
+                raise _lnd_setup_error("onchain", "Finish, cancel or resolve LND on-chain transactions in Wallet before deactivation.")
+        for row in conn.execute("""SELECT data FROM wallet_intents
+            WHERE backend_id=? AND status='prepared' AND expires_at<=? AND expires_at>?""",
+            (lightning_backends.LND_ID, now, now - 60)):
+            if json.loads(row["data"]).get("leases"):
+                raise _lnd_setup_error("locks", "Wait for the expired LND quote’s temporary coin locks to clear, then retry.")
+
+
+def _has_lnd_history():
+    with _db_conn() as conn:
+        return any(conn.execute(f"SELECT 1 FROM {table} WHERE backend_id=? LIMIT 1",
+                                (lightning_backends.LND_ID,)).fetchone()
+                   for table in ("tx_history", "wallet_intents", "wallet_accelerations"))
+
+
+def _pending_lnd_payments(payment_hash=None):
+    query = """SELECT * FROM tx_history WHERE backend_id=? AND direction='outgoing' AND status='pending'"""
+    params = [lightning_backends.LND_ID]
+    if payment_hash is not None:
+        query += " AND payment_hash=?"
+        params.append(payment_hash)
+    with _db_conn() as conn:
+        return [dict(row) for row in conn.execute(query, params)]
+
+
+async def _track_lnd_payment(payment_hash):
+    """Read the first current state; an in-flight stream must not hold Setup open."""
+    encoded = base64.urlsafe_b64encode(bytes.fromhex(payment_hash)).decode("ascii")
+    headers = {"Grpc-Metadata-macaroon": _read_macaroon_hex(LND_MACAROON_PATH)}
+    async with httpx.AsyncClient(timeout=5, verify=_lnd_rest_verify_setting()) as client:
+        async with client.stream("GET", f"{LND_REST_URL}/v2/router/track/{encoded}",
+                                 headers=headers, params={"no_inflight_updates": False}) as response:
+            async for line in response.aiter_lines():
+                if not line.strip():
+                    continue
+                data = _lnd_payment_response(line)
+                code, message = _lnd_rpc_error(data)
+                if response.status_code in {200, 404} and code == "5" and message == "payment isn't initiated":
+                    return True, None
+                if response.is_success and _normalize_payment_hash(data.get("payment_hash")) == payment_hash:
+                    return False, data
+                break
+    return False, None
+
+
+def _verified_local_bolt11(row, node_id):
+    from bolt11 import decode
+
+    invoice = row.get("identifier") or ""
+    if row["type"] not in {"invoice", "payment"} or not invoice.lower().startswith("ln"):
+        return False
+    try:
+        decoded = decode(invoice)
+        return decoded.payment_hash == row["payment_hash"] and decoded.payee == node_id
+    except Exception:
+        return False
+
+
+async def _check_pending_lnd_payment(row, info, lnd, listed=None):
+    payment_hash = row["payment_hash"]
+    if not re.fullmatch(r"[0-9a-f]{64}", payment_hash):
+        return "lnd_reconcile_no_hash"
+    node_id = _lnd_node_id(info)
+    try:
+        raw = json.loads(row.get("raw_json") or "{}")
+        recorded_node = raw.get("lnd_node_id")
+        if recorded_node and (recorded_node != node_id or
+                              raw.get("lnd_network") not in (None, _lnd_network(info))):
+            return "lnd_reconcile_identity"
+    except (ValueError, AttributeError):
+        return "lnd_reconcile_unknown"
+    local_invoice = _verified_local_bolt11(row, node_id)
+    if not (recorded_node or lnd.get("node_id") or local_invoice):
+        return "lnd_reconcile_identity"
+    try:
+        absent, payment = (False, listed) if listed else await _track_lnd_payment(payment_hash)
+        if payment:
+            status = _lnd_payment_status(payment)
+            if status in {"FAILED", "SUCCEEDED"}:
+                if status == "FAILED":
+                    _finish_lnd_submission(payment_hash, "failed", payment)
+                    return "lnd_reconcile_failed"
+                _finish_lnd_submission(payment_hash, "settled", payment,
+                                       fee_sat=_lnd_amount_field(payment, "fee_sat"),
+                                       amount_sat=_lnd_amount_field(payment, "value_sat"))
+                return "lnd_reconcile_settled"
+            if status in {"IN_FLIGHT", "INITIATED"}:
+                return "lnd_reconcile_inflight"
+        if absent and local_invoice:
+            # This is the receiving invoice of a self-payment. A canceled,
+            # unsettled invoice cannot have paid out, even if old payment
+            # records are missing. An incoming settlement is never used as
+            # proof of outgoing settlement.
+            invoice = await _lookup_lnd_invoice_unlocked(payment_hash)
+            if (_normalize_payment_hash(invoice.get("r_hash")) == payment_hash
+                    and str(invoice.get("state")) in {"CANCELED", "2"}
+                    and invoice.get("settled") is False
+                    and invoice.get("payment_request", "").lower() == row["identifier"].lower()):
+                _finish_lnd_submission(payment_hash, "failed", {
+                    "lnd_reconciliation": "canceled_self_invoice", "invoice_state": "CANCELED",
+                    "tracking_code": 5,
+                })
+                return "lnd_reconcile_failed"
+    except (HTTPException, httpx.HTTPError, OSError, ValueError, TypeError, AttributeError):
+        return "lnd_reconcile_unknown"
+    return "lnd_reconcile_absent" if absent else "lnd_reconcile_unknown"
+
+
+async def _verify_lnd_connection(lnd, *, require_binding=False):
+    try:
+        info = await _lnd_getinfo(allow_disabled=True)
+        _lnd_node_id(info)
+    except (HTTPException, httpx.HTTPError, ValueError, OSError):
+        raise _lnd_setup_error("node", "The original LND node could not be verified. Check its connection and credentials.") from None
+    if (require_binding and not lnd.get("node_id")) or not _lnd_identity_matches(info, lnd):
+        raise _lnd_setup_error("node", "LND node identity changed. Reconnect the original node. Existing bindings were preserved.")
+    return info
+
+
+class LndPaymentCheck(BaseModel):
+    payment_hash: str = Field(pattern=r"^(?:[0-9a-f]{64}|(?:bip353|bolt12)-outgoing-(?:[0-9]{1,12}|[0-9a-f]{32}))$")
+
+
+@app.post("/api/lightning/lnd/reconcile")
+async def reconcile_lnd_payment(payload: LndPaymentCheck, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    async with lightning_backends.CONFIG_LOCK:
+        with lightning_backends.lnd_maintenance():
+            _require_lnd_enabled()
+            rows = _pending_lnd_payments(payload.payment_hash)
+            if not rows:
+                code = "lnd_reconcile_changed"
+            else:
+                lnd = lightning_backends.lnd_state(load_config())
+                try:
+                    async with asyncio.timeout(12):
+                        info = await _verify_lnd_connection(lnd)
+                        code = await _check_pending_lnd_payment(rows[0], info, lnd)
+                except TimeoutError:
+                    code = "lnd_reconcile_unknown"
+    return JSONResponse({"code": code}, headers=_no_store_headers())
+
+
+async def _assert_no_lnd_payments_in_flight(pending_hashes=()):
+    matches = {}
+    offset = 0
+    try:
+        channel_info = await app.state.wallet_service._request_lnd("GET", "/v1/channels")
+        channels = channel_info["channels"]
+        if not isinstance(channels, list):
+            raise ValueError("Invalid LND channel list")
+        if any(channel.get("pending_htlcs") for channel in channels):
+            raise _lnd_setup_error("payments", "Resolve the pending incoming or outgoing HTLCs on the original LND node first.",
+                                   message_key="lnd_error_htlcs")
+        while True:
+            page = await _request_lnd_payments(include_incomplete=True, index_offset=offset)
+            payments = page["payments"]
+            if not isinstance(payments, list):
+                raise ValueError("Invalid payment list")
+            for payment in payments:
+                if _lnd_payment_status(payment) not in {"SUCCEEDED", "FAILED"}:
+                    raise _lnd_setup_error("payments", "Resolve in-flight or unconfirmed payments on the original LND node first.",
+                                           message_key="lnd_error_inflight")
+                payment_hash = _normalize_payment_hash(payment.get("payment_hash") or payment.get("payment_hash_hex"))
+                if payment_hash in pending_hashes:
+                    matches[payment_hash] = payment
+            if len(payments) < 200:
+                return matches
+            next_offset = int(page["last_index_offset"])
+            if next_offset <= offset:
+                raise ValueError("Invalid payment cursor")
+            offset = next_offset
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, httpx.HTTPError):
+        pass
+    raise _lnd_setup_error("payments", "Could not verify that the original LND node has no in-flight payments.",
+                           message_key="lnd_error_payment_check")
+
+
+async def _assert_lnd_coins_unlocked():
+    # A cancelled funding request may have leased inputs before our SQLite
+    # quote was written. Inspect LND's leases while the operation gate is closed.
+    try:
+        result = await app.state.wallet_service._request_lnd("POST", "/v2/wallet/utxos/leases", {})
+        leases = result.get("locked_utxos", [])
+        if not isinstance(leases, list):
+            raise ValueError("Invalid LND lease list")
+        locked = any(int(lease["expiration"]) > time.time() for lease in leases)
+    except (OSError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+        raise _lnd_setup_error("locks", "Could not verify LND coin locks. Check WalletKit access before deactivating.") from None
+    if locked:
+        raise _lnd_setup_error("locks", "LND has temporarily locked coins. Finish or cancel the wallet operation, or wait for its lock to expire.")
+
+
+@app.post("/api/setup/lightning-backend/lnd")
+async def manage_lnd_connection(payload: LndConnectionAction, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    async with lightning_backends.CONFIG_LOCK, NOSTR_SECRET_STORE_LOCK:
+        _assert_no_pending_privacy_cleanup()
+        cfg = load_config()
+        settings = lightning_backends.state(cfg)
+        lnd = settings["lnd"]
+        if payload.revision != lnd.get("revision") or payload.expected_backend_id != settings["active"]:
+            raise _lnd_setup_error("stale", "The backend settings changed. Reload Setup and try again.")
+        adding = payload.action == "add"
+        resuming = payload.action == "resume"
+        removing = payload.action == "remove"
+        deactivating = payload.action in {"pause", "remove"}
+        if adding and not lnd.get("removed"):
+            raise _lnd_setup_error("stale", "LND is already attached. Reload Setup and try again.")
+        if resuming and (lnd.get("removed") or lnd["enabled"]):
+            raise _lnd_setup_error("stale", "The LND state changed. Reload Setup and try again.")
+        if payload.action == "pause" and not lnd["enabled"]:
+            raise _lnd_setup_error("stale", "The LND state changed. Reload Setup and try again.")
+        if removing and lnd.get("removed") and not lightning_backends.lnd_access_requested(cfg):
+            raise _lnd_setup_error("stale", "The LND integration is already removed.")
+
+        if adding:
+            bindings = _confirm_lnd_bindings(payload.bindings)
+            if not lnd.get("node_id") and (any(bindings.values()) or _has_lnd_history()):
+                raise _lnd_setup_error("node", "Restore the original LND binding from backup before reattaching.")
+        if adding and not _lnd_is_configured():
+            if not LND_ACCESS_MANAGED:
+                raise _lnd_setup_error("access", "Configure LND access in your deployment first.")
+            if lightning_backends.lnd_access_requested(cfg):
+                raise _lnd_setup_error("access", "The platform has not provided LND access yet.")
+            # The app cannot grant itself dependency credentials. Persist the
+            # explicit request so a capable platform can rebuild the container
+            # with the LND mount; the user still confirms Add after restart.
+            lnd.update({
+                "enabled": False,
+                "removed": True,
+                "access_requested": True,
+                "revision": secrets.token_hex(16),
+            })
+            settings["lnd"] = lnd
+            cfg["lightning_backend"] = settings
+            save_config(cfg, expected_lnd_revision=payload.revision)
+            result = _backend_setup_state(load_config())
+            result["lnd_provisioning_required"] = True
+            return JSONResponse(result, status_code=202, headers=_no_store_headers())
+
+        offline_removal = removing and not lnd["enabled"]
+        if not offline_removal and not _lnd_is_configured():
+            raise _lnd_setup_error("node", "Connect the original LND node and restore its configuration first.")
+        with lightning_backends.lnd_maintenance():
+            if deactivating and not offline_removal:
+                phoenix = lightning_backends.connected_phoenixd(cfg)
+                if phoenix:
+                    if settings["active"] != phoenix["id"]:
+                        raise HTTPException(409, {"code": "lnd_select_phoenix", "message": "Select and save Phoenixd as the active backend before deactivating LND."})
+                    if payload.phoenixd_revision != phoenix.get("revision"):
+                        raise _lnd_setup_error("stale", "The Phoenixd connection changed. Reload Setup and try again.")
+                    try:
+                        await lightning_backends.checked_client(phoenix)
+                    except HTTPException:
+                        raise _lnd_setup_error("phoenix", "The active Phoenixd wallet could not be verified.") from None
+                _assert_lnd_idle()
+            if not adding and (payload.bindings is not None or deactivating):
+                _confirm_lnd_bindings(payload.bindings)
+            if offline_removal:
+                _assert_lnd_idle()
+                if _pending_lnd_payments():
+                    raise _lnd_setup_error("payments", "Resolve pending LND payments before removal.")
+                if not lnd["removed"]:
+                    try:
+                        _verify_local_nostr_store()
+                    except (OSError, ValueError, RuntimeError, KeyError):
+                        raise _lnd_setup_error("keys", "The migrated local key store could not be verified.") from None
+                identity = {key: lnd[key] for key in ("node_id", "network") if key in lnd}
+            else:
+                info = await _verify_lnd_connection(lnd, require_binding=resuming)
+                identity = {"node_id": _lnd_node_id(info), "network": _lnd_network(info)}
+                if adding and not identity["network"]:
+                    raise _lnd_setup_error("node", "LND did not report its network.")
+            if deactivating and not offline_removal:
+                try:
+                    async with asyncio.timeout(30):
+                        pending = _pending_lnd_payments()
+                        matches = await _assert_no_lnd_payments_in_flight({row["payment_hash"] for row in pending})
+                        for row in pending:
+                            await _check_pending_lnd_payment(row, info, lnd, matches.get(row["payment_hash"]))
+                except TimeoutError:
+                    raise _lnd_setup_error("payments", "LND payment verification timed out. Retry when the node is responsive.",
+                                           message_key="lnd_error_payment_check") from None
+                if _pending_lnd_payments():
+                    raise _lnd_setup_error("payments", "Resolve pending or unconfirmed LND payments in Activity before deactivation.")
+                await _assert_lnd_coins_unlocked()
+                try:
+                    _confirm_lnd_bindings(payload.bindings)
+                    await _rewrap_nostr_store_for_lnd_deactivation()
+                except HTTPException:
+                    raise
+                except (OSError, ValueError, RuntimeError, KeyError, httpx.HTTPError):
+                    raise _lnd_setup_error("keys", "LND remains enabled. The original Nostr or NWC keys could not be verified or migrated. Restore the original node, keys and app backup before trying again.") from None
+                _confirm_lnd_bindings(payload.bindings)
+            cfg = load_config()
+            if not cfg.get("public_receiving_backend_id"):
+                if not lnd["removed"]:
+                    cfg["public_receiving_backend_id"] = _public_receiving_backend_id(cfg)
+                elif adding:
+                    cfg["public_receiving_backend_id"] = (
+                        _public_receiving_backend_id(cfg) or lightning_backends.LND_ID
+                    )
+            settings["lnd"] = {
+                "enabled": adding or resuming,
+                "removed": removing,
+                "access_requested": not removing,
+                **identity,
+                "revision": secrets.token_hex(16),
+            }
+            if lnd.get("local_key_required", bool(lnd.get("node_id") and lnd.get("revision"))) or (
+                deactivating and not lnd["removed"]
+            ):
+                settings["lnd"]["local_key_required"] = True
+            else:
+                settings["lnd"]["local_key_required"] = False
+            settings["lnd"]["alias_pages_hidden"] = (
+                bool(lnd.get("alias_pages_hidden", True))
+                if adding or resuming or payload.hide_alias_pages is None else payload.hide_alias_pages
+            )
+            if adding or resuming:
+                settings["lnd"]["resumed_at"] = int(time.time())
+                phoenix = lightning_backends.connected_phoenixd(cfg)
+                active = settings.get("active")
+                if active != lightning_backends.LND_ID and not (
+                    phoenix and active == phoenix["id"]
+                ):
+                    settings["active"] = lightning_backends.LND_ID
+            elif settings.get("active") == lightning_backends.LND_ID:
+                phoenix = lightning_backends.connected_phoenixd(cfg)
+                settings["active"] = phoenix["id"] if phoenix else None
+            if removing:
+                settings["lnd"]["removed_at"] = int(time.time())
+            cfg["lightning_backend"] = settings
+            try:
+                save_config(cfg, expected_lnd_revision=payload.revision)
+            except OSError:
+                raise HTTPException(503, "Could not confirm that the LND setting was saved. Reload Setup before retrying.") from None
+    if adding or resuming:
+        _start_wallet_workers()
+        app.state.lnd_history_sync_completed = 0
+    if supervisor := getattr(app.state, "lndk_supervisor", None):
+        await asyncio.shield(supervisor.reconcile())
+    await asyncio.shield(reload_nwc_runtime())
+    NOSTR_ZAP_WAKE_EVENT.set()
+    return JSONResponse(_backend_setup_state(load_config()), headers=_no_store_headers())
+
+
+def _confirm_lnd_bindings(expected):
+    try:
+        bindings = _lnd_binding_summary(load_config())
+    except (OSError, RuntimeError, ValueError):
+        raise _lnd_setup_error("keys", "LND bindings could not be verified. Restore the original keys from backup.") from None
+    if expected != bindings:
+        raise _lnd_setup_error("stale", "LND bindings changed. Review them and confirm again.")
+    return bindings
 
 
 class PhoenixLnurlAction(BaseModel):
@@ -4800,7 +5521,8 @@ async def phoenix_lnurl_action(payload: PhoenixLnurlAction, request: StarletteRe
         from backend import lnurl_actions
         import sys
         try:
-            return {'result': await lnurl_actions.execute(sys.modules[__name__], payload.lnurl, payload.action)}
+            async with _lnd_access():
+                return {'result': await lnurl_actions.execute(sys.modules[__name__], payload.lnurl, payload.action)}
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             raise lnurl_actions.action_error(exc, 'LND', payload.action) from None
     client, _ = await lightning_backends.checked_client(instance)
@@ -4839,11 +5561,17 @@ async def test_lightning_backend(payload: dict, request: StarletteRequest):
 async def save_lightning_backend(payload: dict, request: StarletteRequest):
     require_pay_auth(request)
     _require_csrf(request)
-    async with lightning_backends.CONFIG_LOCK:
+    async with lightning_backends.CONFIG_LOCK, lightning_backends.PAYMENT_LOCK:
+        _assert_no_pending_privacy_cleanup()
         cfg = load_config()
-        had_wallet = bool(LND_REST_URL or lightning_backends.connected_phoenixd(cfg))
-        expected = payload.get("expected_backend_id")
-        if expected is not None and expected != lightning_backends.state(cfg).get("active", "lnd-default"):
+        had_wallet = bool(_lnd_is_enabled(cfg) or lightning_backends.connected_phoenixd(cfg))
+        current = lightning_backends.state(cfg)
+        expected = {
+            "expected_backend_id": current["active"],
+            "expected_lnd_revision": current["lnd"].get("revision"),
+            "expected_phoenixd_revision": (current["phoenixd"] or {}).get("revision"),
+        }
+        if any(field in payload and payload[field] != value for field, value in expected.items()):
             raise HTTPException(409, "Lightning backend changed. Reload before switching.")
         if payload.get("active") == "lnd-default" and not payload.get("url") and not payload.get("password"):
             settings = lightning_backends.state(cfg)
@@ -4851,9 +5579,17 @@ async def save_lightning_backend(payload: dict, request: StarletteRequest):
         else:
             updated = await lightning_backends.configure(cfg, payload)
             settings = updated["lightning_backend"]
-        if settings["active"] == "lnd-default" and not LND_REST_URL:
-            raise HTTPException(400, "LND is not configured in this installation")
+        if settings["active"] == "lnd-default":
+            if not _lnd_is_enabled(cfg):
+                raise HTTPException(409, "LND is missing or deactivated. Resume the original node before selecting it.")
+            if settings["lnd"].get("node_id"):
+                await _lnd_getinfo()
         cfg = load_config()
+        if not cfg.get("public_receiving_backend_id"):
+            if _lnd_is_enabled(cfg) or had_wallet:
+                cfg["public_receiving_backend_id"] = _public_receiving_backend_id(cfg)
+            elif settings.get("phoenixd"):
+                cfg["public_receiving_backend_id"] = settings["phoenixd"]["id"]
         cfg["lightning_backend"] = settings
         phoenixd = lightning_backends.connected_phoenixd(cfg)
         if phoenixd:
@@ -4861,7 +5597,7 @@ async def save_lightning_backend(payload: dict, request: StarletteRequest):
         save_config(cfg)
         if not had_wallet and phoenixd:
             _start_wallet_workers()
-    return JSONResponse(lightning_backends.public_state(cfg), headers=_no_store_headers())
+    return JSONResponse(_backend_setup_state(cfg), headers=_no_store_headers())
 
 
 class PhoenixConnectionAction(BaseModel):
@@ -4871,6 +5607,22 @@ class PhoenixConnectionAction(BaseModel):
     delete_history: bool = False
     hide_alias_pages: bool | None = None
     delete_publications: bool = False
+    bindings: dict | None = None
+
+
+@app.get("/api/setup/lightning-backend/phoenixd")
+async def phoenix_connection_preview(request: StarletteRequest):
+    require_pay_auth(request)
+    cfg = load_config()
+    instance = lightning_backends.state(cfg)["phoenixd"]
+    if not instance:
+        raise HTTPException(409, "The Phoenixd connection has changed.")
+    try:
+        bindings = _lightning_binding_summary(cfg, instance["id"])
+    except (OSError, RuntimeError, ValueError):
+        raise _lnd_setup_error("keys", "Phoenixd bindings could not be verified. Restore the original keys from backup.") from None
+    return JSONResponse({"bindings": bindings, "backend_id": instance["id"], "revision": instance.get("revision")},
+                        headers=_no_store_headers())
 
 
 async def _delete_phoenixd_publications(cfg, backend_id):
@@ -4955,12 +5707,15 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
 
     manual_dns = []
     async with lightning_backends.CONFIG_LOCK, lightning_backends.PAYMENT_LOCK:
+        _assert_no_pending_privacy_cleanup()
         cfg = load_config()
         settings = lightning_backends.state(cfg)
         instance = settings.get('phoenixd')
         if not instance or (instance['id'], instance.get('revision')) != (payload.backend_id, payload.revision):
             raise HTTPException(409, 'The Phoenixd connection has changed.')
         backend_id = instance['id']
+        if payload.bindings is not None and payload.bindings != _lightning_binding_summary(cfg, backend_id):
+            raise _lnd_setup_error("stale", "Phoenixd bindings changed. Review them and confirm again.")
 
         if payload.action == 'resume':
             if instance.get('paused'):
@@ -4969,14 +5724,20 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
                 instance['revision'] = secrets.token_hex(16)
                 companion_push.stop_phoenixd_deliveries(DB_PATH, backend_id)
                 companion_push.phoenixd_push_start(DB_PATH, backend_id)
-                if not LND_REST_URL:
-                    settings['active'] = backend_id
+                active = settings.get("active")
+                if active != backend_id and not (
+                    active == lightning_backends.LND_ID
+                    and _lnd_is_enabled(cfg)
+                ):
+                    settings["active"] = backend_id
                 cfg = load_config()
                 cfg['lightning_backend'] = settings
                 save_config(cfg)
                 _start_wallet_workers()
         else:
             if payload.delete_history:
+                if nwc_budget.BudgetStore(_db_conn).pending(backend_id):
+                    raise HTTPException(409, 'Resolve reserved NWC payments before deleting their history.')
                 with _db_conn() as conn:
                     pending = conn.execute(
                         "SELECT 1 FROM tx_history WHERE backend_id=? AND direction='outgoing' AND status='pending' LIMIT 1",
@@ -4995,7 +5756,7 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
                     hidden.discard(backend_id)
                 settings['hidden_phoenixd_aliases'] = sorted(hidden)
             if settings['active'] == backend_id:
-                settings['active'] = lightning_backends.LND_ID
+                settings['active'] = lightning_backends.LND_ID if _lnd_is_enabled(cfg) else None
             cfg['lightning_backend'] = settings
             save_config(cfg)
             # Persist the paused state first so an interrupted removal can be
@@ -5010,8 +5771,7 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
                 settings['phoenixd'] = None
                 save_config(cfg)
 
-    result = lightning_backends.public_state(cfg)
-    result['lnd_configured'] = bool(LND_REST_URL)
+    result = _backend_setup_state(cfg)
     if manual_dns:
         result['manual_dns_names'] = manual_dns
     return JSONResponse(result, headers=_no_store_headers())
@@ -5025,6 +5785,9 @@ def get_setup_config(request: StarletteRequest):
     cfg = load_config()
     # The browser never needs the password hash; keep it out of script reach.
     cfg.pop("ui_password_hash", None)
+    cfg.pop("purged_payment_alias_digests", None)
+    for field in NOSTR_SECRET_FIELDS:
+        cfg.pop(field, None)
     cfg['bip353_base_domain'] = get_bip353_base_domain()
     cfg["lightning_backend"] = lightning_backends.public_state(cfg)
     return cfg
@@ -5097,6 +5860,14 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
         _require_current_ui_password(request, current_password)
 
     cfg = load_config()
+    assigning_public = cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED
+    if assigning_public:
+        if safe_payload.pop("reassign_public_receiving", False) is not True:
+            raise HTTPException(409, "Explicitly confirm the new public receiving addresses in Setup.")
+        new_owner = lightning_backends.state(cfg).get("active")
+        if not new_owner or not lightning_backends.can_issue_public_invoice(cfg, new_owner):
+            raise HTTPException(409, "Select an available receiving backend first.")
+        cfg["public_receiving_backend_id"] = new_owner
     delete_previous_bip353_record = (
         safe_payload.pop("delete_previous_bip353_record", False) is True
     )
@@ -5161,6 +5932,8 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
         )
 
         published = False
+        if assigning_public and existing_offer:
+            raise HTTPException(409, "The public address already has a DNS offer. Choose a new address or remove the old DNS record explicitly.")
         if not existing_offer:
             offer_response = await _create_bound_offer(
                 OfferRequest(amount=None, description=public_bolt12_address),
@@ -5173,6 +5946,8 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
                 existing_records=existing_records,
             )
             published = True
+            _remember_public_bip353(cfg,dns_name,offer_response.offer,
+                                    _public_receiving_backend_id(cfg),cloudflare_config)
 
         public_bip353 = {
             "address": public_bolt12_address,
@@ -5215,6 +5990,9 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
     previous_hash = str(current_cfg.get("ui_password_hash", "")).strip()
     cfg["ui_password_hash"] = _hash_password(password) if password else previous_hash
     cfg["lightning_backend"] = lightning_backends.state(current_cfg)
+    if assigning_public and (current_cfg.get("public_receiving_backend_id") != privacy_cleanup.UNASSIGNED or
+                             cfg["lightning_backend"].get("active") != new_owner):
+        raise HTTPException(409, "Receiving backend changed. Reload Setup before saving.")
     cfg.setdefault('public_receiving_backend_id', _public_receiving_backend_id(cfg))
     save_config(cfg)
     if password and cfg["ui_password_hash"] != previous_hash:
@@ -5225,12 +6003,21 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
 
     return {"ok": True, "public_bip353": public_bip353}
 @app.post("/api/create-offer", response_model=OfferResponse)
+@_serialize_offer_publication
 async def create_offer(payload: OfferRequest, request: StarletteRequest) -> OfferResponse:
     _require_csrf(request)
     cfg = load_config()
     lightning_backends.selected(cfg, payload.backend_id)
     require_pay_auth(request)
-    return await _create_bound_offer(payload, lightning_backends.state(cfg).get('active', lightning_backends.LND_ID), cfg)
+    result = await _create_bound_offer(payload, lightning_backends.state(cfg).get('active', lightning_backends.LND_ID), cfg)
+    if payload.save_history:
+        # The existing Generated Offers store also survives a closed dialog or
+        # a lost browser response. This never publishes an address or DNS record.
+        save_offer_history_item({'id': secrets.token_hex(16), 'offer': result.offer,
+            'label': payload.description,
+            'amount_text': f'{payload.amount} sats min' if payload.amount else 'Amountless offer',
+            'created_at': datetime.now(timezone.utc).isoformat()})
+    return result
 
 @app.post("/api/decode-offer", response_model=DecodeResponse)
 async def decode_offer(payload: DecodeRequest, request: StarletteRequest) -> DecodeResponse:
@@ -5246,7 +6033,8 @@ async def decode_offer(payload: DecodeRequest, request: StarletteRequest) -> Dec
         return DecodeResponse(raw_output=json.dumps(result, ensure_ascii=False))
     normalized_offer = await asyncio.to_thread(_normalize_offer_or_hrn, payload.offer)
     args = _base_command() + ["decode-offer", normalized_offer]
-    raw_output = await asyncio.to_thread(_run_command, args)
+    async with _lnd_access():
+        raw_output = await asyncio.to_thread(_run_command, args)
     return DecodeResponse(raw_output=raw_output)
 
 
@@ -5271,7 +6059,41 @@ def _pay_offer_command(
     return args
 
 
+@_guard_lnd
+async def _submit_lnd_offer(offer, amount_sat, payer_note=None, target=None):
+    attempt = {
+        "payment_hash": ("bip353" if target else "bolt12") + "-outgoing-" + secrets.token_hex(16),
+        "direction": "outgoing", "tx_type": "offer", "method": "bolt12",
+        "counterparty": target or "", "amount_sat": amount_sat,
+        "memo": payer_note or "", "identifier": offer, "created_at": str(int(time.time())),
+    }
+    args = _pay_offer_command(offer, amount_sat, payer_note)
+    _record_lnd_submission(attempt, unique_offer=True)
+    try:
+        raw = await asyncio.to_thread(_run_command, args)
+    except HTTPException as exc:
+        # These LNDK errors occur before an invoice can be submitted to LND.
+        preflight = re.match(
+            r"ERROR \((INVOICE_TIMEOUT|INVALID_AMOUNT|INVALID_CURRENCY|PARSE_OFFER_FAILURE|"
+            r"BUILD_UIR_FAILURE|SIGN_ERROR|DERIVE_KEY_FAILURE)\):", str(exc.detail)
+        )
+        if not preflight:
+            raise HTTPException(409, "LND payment outcome unknown. Check Activity before retrying.") from None
+        _finish_lnd_submission(attempt["payment_hash"], "failed", {"lndk_rejection": preflight[1]})
+        raise
+
+    if "Successfully paid for offer!" not in raw.splitlines():
+        raise HTTPException(409, "LNDK did not confirm settlement. Check Activity before retrying.")
+    _log_tx(
+        **attempt, status="settled", settled_at=str(int(time.time())),
+        raw_json={"mode": "bip353" if target else "bolt12", "offer": offer,
+                  "target": target, "raw_output": raw},
+    )
+    return raw
+
+
 @app.post("/api/pay-offer", response_model=PayOfferResponse)
+@_serialize_offer_publication
 async def pay_offer(payload: PayOfferRequest, request: StarletteRequest) -> PayOfferResponse:
     require_pay_auth(request)
     _require_csrf(request)
@@ -5286,38 +6108,13 @@ async def pay_offer(payload: PayOfferRequest, request: StarletteRequest) -> PayO
         raise HTTPException(status_code=403, detail="pay-offer endpoint is disabled")
 
     normalized_offer = await asyncio.to_thread(_normalize_offer_or_hrn, payload.offer)
-    args = _pay_offer_command(
-        normalized_offer,
-        payload.amount_sat,
-        payload.payer_note,
-    )
-
     try:
-        raw_output = await asyncio.to_thread(_run_command, args)
+        raw_output = await _submit_lnd_offer(normalized_offer, payload.amount_sat, payload.payer_note)
     except HTTPException as exc:
         detail = _payment_failure_detail(str(exc.detail))
         if detail:
             raise HTTPException(status_code=400, detail=detail) from exc
         raise
-
-    _log_tx(
-        payment_hash=f"bolt12-outgoing-{int(time.time())}",
-        direction="outgoing",
-        tx_type="offer",
-        method="bolt12",
-        counterparty="",
-        amount_sat=payload.amount_sat,
-        fee_sat=None,
-        status="settled",
-        memo=payload.payer_note or "",
-        identifier=normalized_offer,
-        settled_at=str(int(time.time())),
-        raw_json={
-            "mode": "bolt12",
-            "offer": normalized_offer,
-            "raw_output": raw_output,
-        },
-    )
 
     return PayOfferResponse(resolved_offer=normalized_offer, raw_output=raw_output)
 
@@ -5443,6 +6240,7 @@ async def _pay_address_via_lnurl(payload: PayAddressRequest) -> PayOfferResponse
 
 
 @app.post("/api/pay-address", response_model=PayOfferResponse)
+@_serialize_offer_publication
 async def pay_address(payload: PayAddressRequest, request: StarletteRequest) -> PayOfferResponse:
     require_pay_auth(request)
     _require_csrf(request)
@@ -5469,53 +6267,6 @@ async def pay_address(payload: PayAddressRequest, request: StarletteRequest) -> 
 
     try:
         normalized_offer = await asyncio.to_thread(_normalize_offer_or_hrn, target)
-        args = _pay_offer_command(
-            normalized_offer,
-            payload.amount_sat,
-            payload.payer_note,
-        )
-
-        try:
-            raw_cli_output = await asyncio.to_thread(_run_command, args)
-        except HTTPException as exc:
-            detail = await _explain_payment_failure(str(exc.detail), payload.amount_sat)
-            if detail:
-                raise HTTPException(status_code=400, detail=detail) from exc
-            raise
-
-        _log_tx(
-            payment_hash=f"bip353-outgoing-{int(time.time())}",
-            direction="outgoing",
-            tx_type="offer",
-            method="bolt12",
-            counterparty=target,
-            amount_sat=payload.amount_sat,
-            fee_sat=None,
-            status="settled",
-            memo=payload.payer_note or "",
-            identifier=target,
-            settled_at=str(int(time.time())),
-            raw_json={
-                "mode": "bip353",
-                "target": target,
-                "resolved_offer": normalized_offer,
-                "raw_output": raw_cli_output,
-            },
-        )
-
-        raw_output = json.dumps(
-            {
-                "mode": "bip353",
-                "target": target,
-                "resolved_offer": normalized_offer,
-                "raw_output": raw_cli_output,
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-
-        return PayOfferResponse(resolved_offer=normalized_offer, raw_output=raw_output)
-
     except HTTPException as exc:
         if payload.payment_method == "bolt12":
             raise
@@ -5528,8 +6279,22 @@ async def pay_address(payload: PayAddressRequest, request: StarletteRequest) -> 
             raise
         return await _pay_address_via_lnurl(payload)
 
+    # Resolution failures may use LNURL. A submitted BOLT12 payment never does.
+    try:
+        raw_cli_output = await _submit_lnd_offer(normalized_offer, payload.amount_sat, payload.payer_note, target)
+    except HTTPException as exc:
+        detail = _payment_failure_detail(str(exc.detail))
+        if detail and exc.status_code != 409:
+            raise HTTPException(400, detail) from exc
+        raise
+    return PayOfferResponse(resolved_offer=normalized_offer, raw_output=json.dumps({
+        "mode": "bip353", "target": target, "resolved_offer": normalized_offer,
+        "raw_output": raw_cli_output,
+    }, indent=2, ensure_ascii=False))
+
 
 @app.post("/api/pay-bolt11", response_model=PayOfferResponse)
+@_serialize_offer_publication
 async def pay_bolt11(payload: PayBolt11Request, request: StarletteRequest) -> PayOfferResponse:
     require_pay_auth(request)
     _require_csrf(request)
@@ -5560,12 +6325,15 @@ async def pay_bolt11(payload: PayBolt11Request, request: StarletteRequest) -> Pa
     )
 
 @app.post("/api/pay-keysend", response_model=PayOfferResponse)
+@_serialize_offer_publication
 async def pay_keysend(
     payload: PayKeysendRequest,
     request: StarletteRequest,
 ) -> PayOfferResponse:
     require_pay_auth(request)
     _require_csrf(request)
+    if lightning_backends.state(load_config())["active"] != lightning_backends.LND_ID:
+        raise HTTPException(409, "Select LND before sending a Keysend payment.")
 
     node_id = payload.node_id.strip().lower()
     message = (payload.message or "").strip()
@@ -5634,23 +6402,7 @@ async def preview_pay_target(
                     "amount_sat": int(decoded.amount_msat or 0) // 1000,
                     "description": decoded.description or "", "destination": decoded.payee or "",
                     "image_data_url": "", "comment_allowed": 0, "min_sat": "", "max_sat": ""}
-        macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
-        headers = {"Grpc-Metadata-macaroon": macaroon_hex}
-        verify = False if LND_REST_INSECURE else LND_TLS_CERT_PATH
-
-        try:
-            async with httpx.AsyncClient(timeout=LND_REST_TIMEOUT, verify=verify) as client:
-                response = await client.get(f"{LND_REST_URL}/v1/payreq/{target}", headers=headers)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"LND REST decodepayreq failed: {exc}") from exc
-
-        try:
-            data = response.json()
-        except Exception:
-            raise HTTPException(status_code=502, detail="LND REST decodepayreq returned invalid JSON")
-
-        if response.status_code >= 400:
-            raise HTTPException(status_code=502, detail=f"LND REST decodepayreq error: {data}")
+        data = await _decode_bolt11_invoice(target)
 
         return {
             "kind": "bolt11",
@@ -5709,6 +6461,7 @@ async def preview_pay_target(
     }
 
 @app.post("/api/pay-lnurl", response_model=PayOfferResponse)
+@_serialize_offer_publication
 async def pay_lnurl(payload: PayLnurlRequest, request: StarletteRequest) -> PayOfferResponse:
     require_pay_auth(request)
     _require_csrf(request)
@@ -5810,6 +6563,12 @@ async def qr_code(value: str):
     )
 
 @app.post("/api/alias", response_model=AliasResponse)
+async def create_alias_http(payload: AliasCreateRequest, request: StarletteRequest):
+    _require_csrf(request)
+    async with lightning_backends.CONFIG_LOCK:
+        return create_alias(payload, request)
+
+
 def create_alias(payload: AliasCreateRequest, request: StarletteRequest):
     require_pay_auth(request)
     cfg = load_config()
@@ -6068,7 +6827,7 @@ def _public_amount_html(amount_sat: int | None) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 @app.get("/links", response_class=HTMLResponse)
-async def public_index_page():
+async def public_index_page(request: StarletteRequest):
     cfg = load_config()
     aliases = cfg.get("aliases", {}) or {}
 
@@ -6081,7 +6840,7 @@ async def public_index_page():
         amount_sat = alias.get("amount_sat")
         amount_html = _public_amount_html(amount_sat)
 
-        bolt12_domain = get_public_bolt12_address().split("@", 1)[1]
+        bolt12_domain = get_bip353_base_domain()
         bip353_address = f"{alias_name}@{bolt12_domain}"
 
         items_html += f"""
@@ -6104,12 +6863,119 @@ async def public_index_page():
     </div>
         """
 
+
+    configured = _is_pay_ui_configured()
+    authenticated = configured and _is_pay_session_valid(request)
+
+    if authenticated:
+        header_actions = """
+          <button type="button" class="secondary headerIconAction"
+                  id="landingNavToggle" aria-expanded="false"
+                  aria-controls="landingNavPanel"
+                  data-i18n-title="nav.menu"
+                  data-i18n-aria-label="nav.menu"
+                  aria-label="Navigation">
+            <svg viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16"/>
+            </svg>
+          </button>
+          <button type="button"
+                  class="secondary headerIconAction headerLogout"
+                  id="landingLogoutBtn"
+                  data-i18n-title="nav.logout"
+                  data-i18n-aria-label="nav.logout"
+                  aria-label="Logout">
+            <svg viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round" stroke-linejoin="round"
+                 aria-hidden="true">
+              <path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/>
+            </svg>
+          </button>
+        """
+
+        nav_panel = """
+          <nav id="landingNavPanel" class="headerNavPanel"
+               data-i18n-aria-label="nav.menu" hidden>
+            <a href="/pay">
+              <img src="/assets/icons/bolt.svg" alt="" aria-hidden="true">
+              <span data-i18n="action.pay">Open Pay</span>
+            </a>
+            <a href="/app">
+              <svg viewBox="0 0 24 24" fill="none"
+                   stroke="currentColor" stroke-width="1.7"
+                   stroke-linecap="round" stroke-linejoin="round"
+                   aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"/>
+                <path d="m7 9 3 3-3 3m6 0h4"/>
+              </svg>
+              <span data-i18n="nav.console">Open Console</span>
+            </a>
+            <a href="/app?setup=1">
+              <svg viewBox="0 0 24 24" fill="none"
+                   stroke="currentColor" stroke-width="1.7"
+                   aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16"/>
+                <circle cx="8" cy="6" r="2" fill="currentColor"/>
+                <circle cx="16" cy="12" r="2" fill="currentColor"/>
+                <circle cx="10" cy="18" r="2" fill="currentColor"/>
+              </svg>
+              <span data-i18n="action.setup">Setup wizard</span>
+            </a>
+          </nav>
+        """
+
+        owner_actions = """
+          <div class="landingOwnerActions">
+            <a class="landingAction" id="landingOpenPay" href="/pay">
+              <span data-i18n="action.pay">Open Pay</span>
+            </a>
+            <a class="landingAction secondary"
+               id="landingOpenApp" href="/app">
+              <span data-i18n="nav.console">Open Console</span>
+            </a>
+          </div>
+        """
+
+    elif configured:
+        header_actions = """
+          <a class="landingAction secondary landingLogin"
+             id="landingLoginBtn" href="/pay-login?next=/pay">
+            <svg viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round" stroke-linejoin="round"
+                 aria-hidden="true">
+              <path d="m10 17 5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/>
+            </svg>
+            <span data-i18n="action.login">Login</span>
+          </a>
+        """
+        nav_panel = ""
+        owner_actions = ""
+
+    else:
+        header_actions = ""
+        nav_panel = ""
+        owner_actions = """
+          <div class="landingOwnerActions">
+            <a class="landingAction" id="landingSetup"
+               href="/app?setup=1">
+              <span data-i18n="action.setup">Setup wizard</span>
+            </a>
+          </div>
+        """
+
     html = f"""
 <!doctype html>
 <html lang="en">
 <head>
 <script src="/assets/i18n/runtime.js?v={escape(APP_VERSION)}"></script>
-<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}"></script>
+<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=1"></script>
+<script src="/assets/csrf-fetch.js"></script>
+<link rel="stylesheet" href="/assets/header-nav.css?v=1">
+<script defer src="/assets/header-nav.js?v=1"></script>
 <script>window.Bolt12I18n.use("landing");</script>
 
   <meta charset="UTF-8" />
@@ -6135,12 +7001,15 @@ async def public_index_page():
       color: #eef2ff;
       min-height: 100vh;
       display: grid;
-      place-items: center;
+      align-items: start;
+      justify-items: center;
+      box-sizing: border-box;
       padding: 18px;
     }}
     .card {{
       width: 100%;
       max-width: 760px;
+      box-sizing: border-box;
       background: rgba(18, 26, 43, 0.96);
       border: 1px solid #26324a;
       border-radius: 24px;
@@ -6149,13 +7018,13 @@ async def public_index_page():
     }}
     h1 {{
       margin: 0 0 10px;
-      font-size: 2rem;
-      text-align: center;
+      font-size: clamp(1.35rem, 4.5vw, 2rem);
+      text-align: left;
     }}
     .sub {{
       color: #a7b0c3;
       margin-bottom: 20px;
-      text-align: center;
+      text-align: left;
       line-height: 1.5;
     }}
     .mono {{
@@ -6226,21 +7095,125 @@ async def public_index_page():
   background: rgba(255,123,114,.10);
   color: #ff7b72;
 }}
+
+    :root {{
+      --border: #26324a;
+      --text: #eef2ff;
+      --panel2: #151d2c;
+    }}
+    .pageHeaderTools {{
+      margin-bottom: 18px;
+    }}
+    .pageHeaderTools .pill {{
+      font-size: 12px;
+      color: #a7b0c3;
+      border: 1px solid var(--border);
+      padding: 5px 9px;
+      border-radius: 999px;
+    }}
+    .pageHeaderTools .langSwitch {{
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: auto;
+    }}
+    .pageHeaderTools select {{
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #131c2e;
+      color: var(--text);
+    }}
+    .landingBrand {{
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 14px;
+    }}
+    .landingBrand img {{
+      flex: none;
+      width: 64px;
+      height: 64px;
+      object-fit: contain;
+    }}
+    .landingOwnerActions {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 22px;
+    }}
+    .landingAction {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      box-sizing: border-box;
+      min-height: 44px;
+      padding: 12px 16px;
+      border: 1px solid #f7931a;
+      border-radius: 12px;
+      background: #f7931a;
+      color: #091120;
+      font-weight: 700;
+      text-decoration: none;
+    }}
+    .landingOwnerActions .landingAction {{
+      flex: 1 1 140px;
+    }}
+    .landingAction.secondary {{
+      background: transparent;
+      border-color: var(--border);
+      color: var(--text);
+    }}
+    .landingAction:focus-visible {{
+      outline: 2px solid #f7931a;
+      outline-offset: 3px;
+    }}
+    .landingLogin {{
+      min-height: 36px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }}
+    .landingLogin svg {{
+      width: 18px;
+      height: 18px;
+    }}
+    .aliasCard .row {{
+      justify-content: flex-start;
+    }}
+    @media (max-width: 560px) {{
+      body {{ padding: 10px; }}
+      .card {{ padding: 16px; border-radius: 18px; }}
+      .landingBrand img {{ width: 54px; height: 54px; }}
+    }}
+    @media (pointer: coarse) {{
+      .landingLogin, .pageHeaderTools select {{
+        min-height: 44px;
+      }}
+    }}
   </style>
 </head>
 <body>
 <main class="card">
 <div id="landingToast" class="landingToast"></div>
-  <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
-    <select data-i18n-language data-i18n-aria-label="nav.language" aria-label="Language"
-      style="padding:6px 10px;border-radius:10px;border:1px solid #26324a;background:#131c2e;color:#eef2ff"></select>
+
+  <div class="pageHeaderTools" data-header-nav>
+    <div class="pill">BOLT12 Pay Server</div>
+    <div class="langSwitch">
+      {header_actions}
+      <select data-i18n-language
+              data-i18n-aria-label="nav.language"
+              aria-label="Language"></select>
+    </div>
+    {nav_panel}
   </div>
-<div style="display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:14px;">
+<div class="landingBrand">
   <a href="{HOME_URL}" data-i18n-aria-label="nav.home" aria-label="Back to homepage" data-i18n-title="nav.home" title="Back to homepage" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;">
     <img
       src="/assets/icon.png"
       data-i18n-alt="brand.logo" alt="BOLT12 Pay Server logo"
-      style="width:72px;height:72px;object-fit:contain;display:block;cursor:pointer;filter:drop-shadow(0 0 3px rgba(255,200,0,0.35));"
+      style="display:block;cursor:pointer;filter:drop-shadow(0 0 3px rgba(255,200,0,0.35));"
     >
   </a>
 <h1 id="landingTitle" data-i18n="page.heading" style="margin:0;">⚡ Lightning Payments</h1>
@@ -6249,11 +7222,7 @@ async def public_index_page():
   <span id="landingSubtitle" data-i18n="page.subtitle">Public payment pages on</span> <span class="mono">{escape(get_lnurl_base_domain())}</span><br />
   <span id="landingSubline" data-i18n="page.subline" style="font-size:.92rem;">BOLT12 • Lightning Address • BOLT11 fallback</span>
 </div>
-    <div class="row" style="margin-bottom: 18px;">
-<button id="landingOpenApp" data-i18n="action.app" class="secondary" onclick="window.location.href='/app'">Open App</button>
-<button id="landingOpenPay" data-i18n="action.pay" class="secondary" onclick="window.location.href='/pay'">Open Pay</button>
-<button id="landingSetup" data-i18n="action.setup" class="secondary" onclick="window.location.href='/app?setup=1'">Setup Wizard</button>
-    </div>
+    {owner_actions}
     <div class="aliasList">
       {items_html}
     </div>
@@ -6301,6 +7270,28 @@ async def public_index_page():
         showLandingToast("error.copy", "error");
     }}
   }}
+  document.getElementById("landingLogoutBtn")?.addEventListener(
+    "click", async function () {{
+      this.disabled = true;
+      try {{
+        const response = await fetch("/api/auth/logout", {{
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store"
+        }});
+        if (!response.ok) throw new Error("logout failed");
+        window.location.reload();
+      }} catch (_) {{
+        this.disabled = false;
+        showLandingToast("error.logout", "error");
+      }}
+    }}
+  );
+
+  window.addEventListener("pageshow", event => {{
+    if (event.persisted) window.location.reload();
+  }});
+
   window.addEventListener("load", function () {{
     document.querySelectorAll("[data-copy-address]").forEach((btn) => {{
       btn.onclick = function () {{
@@ -6314,7 +7305,7 @@ async def public_index_page():
 </body>
 </html>
 """
-    return HTMLResponse(html)
+    return HTMLResponse(html, headers=_no_store_headers({"Vary": "Cookie"}))
 
 
 
@@ -6501,6 +7492,7 @@ PUBLIC_API_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # Companion app: authenticated by a one-time pairing token or its bearer token.
     ("POST", "/api/companion/pair"),
     ("PUT", "/api/companion/subscription"),
+    ("PUT", "/api/companion/client"),
     ("DELETE", "/api/companion/subscription"),
 })
 
@@ -6527,10 +7519,14 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 def _matched_route_template(scope) -> Optional[str]:
     from starlette.routing import Match
 
-    for route in app.router.routes:
+    # Recent FastAPI versions retain included routers as branches rather than
+    # flattening their APIRoutes. Keep the explicit wallet routes in this
+    # authentication inventory on both representations.
+    for route in [*app.router.routes, *_wallet_api_router.routes]:
         match, _ = route.matches(scope)
         if match == Match.FULL:
-            return getattr(route, "path", None)
+            if template := getattr(route, "path", None):
+                return template
     return None
 
 
@@ -6796,7 +7792,7 @@ async def app_shell(request: StarletteRequest):
         if request.url.query:
             next_url += f"?{request.url.query}"
         return RedirectResponse(
-            url=f"/pay-login?next={quote(next_url, safe='/?=&')}",
+            url=f"/pay-login?next={quote(next_url, safe='/')}",
             status_code=307,
         )
 
@@ -6817,8 +7813,15 @@ def pay_page(request: StarletteRequest):
         if request.url.query:
             next_url += f"?{request.url.query}"
         return RedirectResponse(
-            url=f"/pay-login?next={quote(next_url, safe='/?=&')}",
+            url=f"/pay-login?next={quote(next_url, safe='/')}",
             status_code=307,
+        )
+
+    if _is_initial_setup_required():
+        return RedirectResponse(
+            url="/app?setup=1",
+            status_code=307,
+            headers=_no_store_headers(),
         )
 
     index_file = ADMIN_DIR / "index.html"
@@ -6833,13 +7836,60 @@ def admin_legacy_redirect() -> RedirectResponse:
     return RedirectResponse(url="/pay", status_code=307)
 
 
+def _is_initial_setup_required(cfg=None) -> bool:
+    from backend.config import initial_backend_setup_required
+
+    cfg = load_config() if cfg is None else cfg
+
+    if initial_backend_setup_required(cfg):
+        return True
+
+    settings = lightning_backends.state(cfg)
+    lnd = settings["lnd"]
+
+    # A paused or temporarily unavailable Phoenixd remains configured.
+    if settings.get("phoenixd"):
+        return False
+
+    # A retained LND binding remains configured even while paused.
+    if not lnd.get("removed") and lnd.get("node_id"):
+        return False
+
+    # Preserve legacy installations without a recorded node identity.
+    if "lifecycle_version" not in settings:
+        if not lnd.get("removed") and _lnd_is_configured():
+            return False
+        if not lnd.get("removed") and not settings.get("detached_phoenixd"):
+            return False
+
+    # No retained backend: return to Setup.
+    return True
+
+
+def _pay_login_target(target: str) -> str:
+    if target.startswith("//") or "\\" in target or any(ord(char) < 32 for char in target):
+        return "/pay"
+    try:
+        parsed = urlsplit(target)
+    except ValueError:
+        return "/pay"
+    if parsed.scheme or parsed.netloc or parsed.path not in {"/pay", "/app"}:
+        return "/pay"
+    return urlunsplit(("", "", parsed.path, parsed.query, parsed.fragment))
+
+
 @app.get("/pay-login")
 def pay_login_page(request: StarletteRequest):
     if not _is_pay_ui_configured():
         return RedirectResponse(url="/app?setup=1", status_code=307)
 
     if _is_pay_session_valid(request):
-        return RedirectResponse(url="/pay", status_code=307)
+        target = (
+            "/app?setup=1"
+            if _is_initial_setup_required()
+            else _pay_login_target(request.query_params.get("next", "/pay"))
+        )
+        return RedirectResponse(url=target, status_code=307, headers=_no_store_headers())
 
     file = ADMIN_DIR / "pay-login.html"
     if not file.exists():
@@ -6916,7 +7966,7 @@ def api_auth_session(request: StarletteRequest):
             "ok": ok,
             "enabled": True,
             "configured": True,
-            "setup_required": False,
+            "setup_required": _is_initial_setup_required(),
         },
         headers=_no_store_headers(),
     )
@@ -6941,6 +7991,7 @@ def api_admin_companion_devices(request: StarletteRequest):
         {
             "devices": companion_push.list_devices(DB_PATH),
             "vapid_ready": bool(private_key),
+            "requirements": {"onchain_min_version": companion_push.ONCHAIN_COMPANION_VERSION},
         },
         headers=_no_store_headers(),
     )
@@ -6966,6 +8017,7 @@ def api_admin_companion_pairing_token(request: StarletteRequest):
             "pairing_token": token,
             "expires_at": expires_at,
             "vapid_public_key": public_key,
+            "client_info_supported": True,
         },
         headers=_no_store_headers(),
     )
@@ -7033,6 +8085,7 @@ async def api_admin_companion_browser_action(
                 p256dh=action["p256dh"],
                 auth=action["auth"],
                 include_rollback=True,
+                client=action.get("client"),
             )
             previous = device.pop("_rollback")
             try:
@@ -7060,6 +8113,7 @@ async def api_admin_companion_browser_action(
                 p256dh=action["p256dh"],
                 auth=action["auth"],
                 include_rollback=True,
+                client=action.get("client"),
             )
             previous = device.pop("_rollback")
             try:
@@ -7142,6 +8196,7 @@ def api_companion_pair(payload: CompanionPairRequest):
             endpoint=payload.endpoint,
             p256dh=payload.p256dh,
             auth=payload.auth,
+            client=payload.client,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -7165,6 +8220,7 @@ def api_companion_subscription_update(
             endpoint=payload.endpoint,
             p256dh=payload.p256dh,
             auth=payload.auth,
+            client=payload.client,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -7174,6 +8230,17 @@ def api_companion_subscription_update(
         {"ok": True, "device": device},
         headers=_no_store_headers(),
     )
+
+
+@app.put("/api/companion/client")
+def api_companion_client(payload: CompanionClientRequest,request: StarletteRequest):
+    try:
+        result=companion_push.report_client(DB_PATH,_companion_bearer_token(request),payload.client)
+    except PermissionError as error:
+        raise HTTPException(status_code=401,detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400,detail=str(error)) from error
+    return JSONResponse({"ok":True,**result},headers=_no_store_headers())
 
 
 @app.delete("/api/companion/subscription")
@@ -8491,6 +9558,7 @@ def _payment_failure_detail(reason: str, amount_sat: int | None = None,
     return None
 
 
+@_guard_lnd
 async def _active_channel_liquidity(*, include_peer_aliases: bool = False) -> list[dict]:
     headers = {"Grpc-Metadata-macaroon": _read_macaroon_hex(LND_MACAROON_PATH)}
     verify = False if LND_REST_INSECURE else LND_TLS_CERT_PATH
@@ -8572,6 +9640,15 @@ async def _lookup_invoice(payment_hash, backend_id='lnd-default'):
                 'r_preimage': raw.get('preimage') or '',
                 'payment_request': raw.get('invoice', ''),
                 'settle_date': int(raw.get('completedAt') or 0) // 1000}
+    return await _lookup_lnd_invoice(payment_hash)
+
+
+@_guard_lnd
+async def _lookup_lnd_invoice(payment_hash):
+    return await _lookup_lnd_invoice_unlocked(payment_hash)
+
+
+async def _lookup_lnd_invoice_unlocked(payment_hash):
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
     headers = {"Grpc-Metadata-macaroon": macaroon_hex}
     payment_hash_hex = _normalize_payment_hash(payment_hash)
@@ -8585,6 +9662,7 @@ async def _lookup_invoice(payment_hash, backend_id='lnd-default'):
         r.raise_for_status()
         return r.json()
 
+@_guard_lnd
 async def _list_invoices():
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
     headers = {"Grpc-Metadata-macaroon": macaroon_hex}
@@ -8601,7 +9679,13 @@ async def _list_invoices():
     data = r.json()
     return data if isinstance(data, dict) else {}
 
+@_guard_lnd
 async def _list_payments() -> dict[str, Any]:
+    return await _request_lnd_payments(include_incomplete=True)
+
+
+async def _request_lnd_payments(*, include_incomplete=False, index_offset=None) -> dict[str, Any]:
+    _require_lnd_enabled()
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
 
     headers = {
@@ -8620,7 +9704,9 @@ async def _list_payments() -> dict[str, Any]:
             headers=headers,
             params={
                 "max_payments": 200,
-                "reversed": True,
+                "reversed": index_offset is None,
+                **({"include_incomplete": True} if include_incomplete else {}),
+                **({"index_offset": index_offset} if index_offset is not None else {}),
             },
         )
 
@@ -8715,23 +9801,23 @@ def _invoice_to_tx_history(
         "counterparty": counterparty,
         "amount_sat": int(inv.get("value") or 0),
         "fee_sat": None,
-        "status": "settled" if settled else "pending",
+        "status": "settled" if settled else ("failed" if state == "CANCELED" else "pending"),
         "memo": memo,
         "payer_note": payer_note,
         "identifier": memo,
         "created_at": inv.get("creation_date"),
-        "settled_at": inv.get("settle_date"),
+        "settled_at": inv.get("settle_date") if settled else None,
         "raw_json": inv,
     }
 
 async def _payment_to_tx_history(payment: dict, existing: dict | None = None):
     payment_request = str(payment.get("payment_request") or "")
     memo = ""
-    method = "bolt11"
+    method = "bolt11" if payment_request else "unknown"
     tx_type = "payment"
     counterparty = ""
 
-    status_raw = str(payment.get("status") or "").upper()
+    status_raw = _lnd_payment_status(payment)
 
     if status_raw == "SUCCEEDED":
         status = "settled"
@@ -8783,8 +9869,13 @@ async def _payment_to_tx_history(payment: dict, existing: dict | None = None):
         if existing.get("counterparty"):
             counterparty = existing["counterparty"]
 
-        if existing.get("method"):
-            method = existing["method"]
+        existing_method = existing.get("method")
+        if existing_method and not (
+            existing_method == "bolt11" and method == "unknown"
+            and existing["type"] == "payment" and not existing.get("identifier")
+        ):
+            method = existing_method
+        tx_type = existing["type"]
 
     needs_decode = bool(payment_request and existing is None)
 
@@ -8815,7 +9906,7 @@ async def _payment_to_tx_history(payment: dict, existing: dict | None = None):
 
     return {
         "payment_hash": _normalize_payment_hash(
-            payment.get("payment_hash")
+            payment.get("payment_hash") or payment.get("payment_hash_hex")
         ),
         "direction": "outgoing",
         "type": tx_type,
@@ -8956,6 +10047,7 @@ def _upsert_invoice_history(
     return True
 
 
+@_guard_lnd
 async def _sync_lnd_tx_history_once():
     invoices = await _list_invoices()
     invoice_items = invoices.get("invoices", [])
@@ -8991,9 +10083,18 @@ async def _sync_lnd_tx_history_once():
             if row:
                 existing = dict(row)
 
+        # A history scan is a snapshot and may overlap a send or an explicit
+        # retry of a failed hash. Only the fenced status check resolves local
+        # submissions. For older app-created rows the pending payload was {}.
+        if existing and existing["status"] == "pending":
+            raw = json.loads(existing.get("raw_json") or "{}")
+            if not raw or raw.get("lnd_submission"):
+                continue
         item = await _payment_to_tx_history(payment, existing)
 
         if existing:
+            if existing.get("status") == "settled" and item["status"] != "settled":
+                continue
             if existing.get("method") in {
                 "lnurl",
                 "lightning_address",
@@ -9090,7 +10191,7 @@ async def _sync_lnd_tx_history_once():
 async def _sync_tx_history_once():
     count = 0
     failures = []
-    if LND_REST_URL:
+    if _lnd_is_enabled():
         try:
             count += await _sync_lnd_tx_history_once()
             app.state.lnd_history_sync_completed = time.monotonic()
@@ -9110,6 +10211,7 @@ async def _sync_tx_history_once():
 async def sync_lnd_tx_history():
     """Pinned legacy NWC synchronization must not depend on Phoenixd availability."""
     async with TX_HISTORY_SYNC_LOCK:
+        _require_lnd_enabled()
         last = getattr(app.state, "lnd_history_sync_completed", 0)
         if last and time.monotonic() - last < TX_HISTORY_SYNC_MIN_INTERVAL:
             return 0
@@ -9153,6 +10255,11 @@ async def _tx_history_sync_loop():
                 flush=True,
             )
 
+        try:
+            async with asyncio.timeout(10):
+                await reconcile_nwc_budgets()
+        except (OSError, sqlite3.Error, ValueError, TimeoutError):
+            print("[NWC] Budget reconciliation deferred; reservations retained", flush=True)
         await asyncio.sleep(retry_delay)
 
 
@@ -9464,6 +10571,9 @@ async def _process_pending_zaps_once():
     now_monotonic = time.monotonic()
 
     for payment_hash, original_item in list(pending.items()):
+        if (original_item.get('backend_id', lightning_backends.LND_ID) == lightning_backends.LND_ID
+                and not lightning_backends.lnd_enabled(load_config())):
+            continue
         if original_item.get("published") or original_item.get("processing_finished"):
             NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.pop(payment_hash, None)
             continue
@@ -9529,8 +10639,11 @@ async def _zap_publisher_loop():
 
 def _companion_delivery_allowed(payment_hash):
     backend_id, separator, _ = payment_hash.partition(':')
+    if separator and payment_hash.startswith(backend_id+':onchain:'):
+        event_id=payment_hash.split(':',2)[2]
+        return app.state.wallet_service.notification_allowed(event_id)
     if not separator:
-        return True
+        return lightning_backends.lnd_enabled(load_config())
     instance = lightning_backends.connected_phoenixd(load_config())
     return bool(instance and instance['id'] == backend_id)
 
@@ -9575,8 +10688,17 @@ def _start_wallet_workers():
 @app.on_event("startup")
 async def startup_background_tasks():
     init_db()
+    nwc_budget.BudgetStore(_db_conn).ensure()
+    nwc_budget.BudgetStore(_db_conn).recover_at_startup()
+    # No background worker or request is running during this lifecycle phase.
+    await _apply_privacy_cleanup_at_startup()
     companion_push.discard_legacy_phoenixd_deliveries(DB_PATH)
     cfg = load_config()
+    if MANAGE_LNDK:
+        from backend.lndk_supervisor import LndkSupervisor
+
+        app.state.lndk_supervisor = LndkSupervisor(_lnd_is_enabled, _lndk_verify_node)
+        app.state.lndk_supervisor_task = asyncio.create_task(app.state.lndk_supervisor.run())
     phoenixd = lightning_backends.connected_phoenixd(cfg)
     if phoenixd:
         companion_push.phoenixd_push_start(DB_PATH, phoenixd['id'])
@@ -9587,7 +10709,7 @@ async def startup_background_tasks():
     # LND may still be starting after a host reboot. Do not delay the web app;
     # the background loop performs an immediate first sync and then retries.
     app.state.tx_sync_task = asyncio.create_task(_tx_history_sync_loop())
-    if LND_REST_URL or phoenixd:
+    if _lnd_is_enabled(cfg) or phoenixd:
         _start_wallet_workers()
     app.state.public_bip353_status = {
         "status": "checking",
@@ -9600,11 +10722,28 @@ async def startup_background_tasks():
         _check_public_bip353_record()
     )
 
-    if LND_REST_URL or phoenixd:
+    if _lnd_is_enabled(cfg) or phoenixd:
         print("[Lightning] Nostr unlock, zap, companion push and NWC workers scheduled", flush=True)
     else:
         print("[Lightning] No wallet configured; wallet workers disabled", flush=True)
     print("[BIP353 check] startup check scheduled", flush=True)
+
+
+async def _lndk_verify_node():
+    try:
+        async with asyncio.timeout(2):
+            _lnd_node_id(await _lnd_getinfo())
+        return True
+    except (HTTPException, httpx.HTTPError, TimeoutError, OSError, ValueError):
+        return False
+
+
+@app.on_event("shutdown")
+async def shutdown_lndk_supervisor():
+    if supervisor := getattr(app.state, "lndk_supervisor", None):
+        await supervisor.close()
+        app.state.lndk_supervisor_task.cancel()
+        app.state.lndk_supervisor = None
 
 @app.get("/api/debug/invoices")
 async def api_debug_invoices(request: StarletteRequest):
@@ -9621,7 +10760,282 @@ async def api_debug_payments(request: StarletteRequest):
     require_pay_auth(request)
     return await _list_payments()
 
+def _activity_sort_key(item):
+    date = (
+        _activity_datetime(item.get("created_at"))
+        or _activity_datetime(item.get("settled_at"))
+    )
+    return (
+        date.timestamp() if date else 0,
+        item.get("backend_id") or "",
+        item.get("onchain_txid") or item.get("payment_hash") or "",
+        item.get("direction") or "",
+    )
+
+
+_COMBINED_ACTIVITY_CACHE_TTL = 20
+_COMBINED_ACTIVITY_FAILURE_TTL = 15
+_COMBINED_ACTIVITY_FAST_WAIT = 1
+_COMBINED_ACTIVITY_EXPORT_WAIT = 5
+
+
+def _combined_activity_identity(instance):
+    return (
+        str(instance.get("id") or ""),
+        str(instance.get("node_id") or ""),
+        str(instance.get("revision") or ""),
+        str(instance.get("url") or ""),
+    )
+
+
+async def _refresh_combined_activity(entry, instance, service):
+    try:
+        result = await asyncio.wait_for(
+            service.activity(instance["id"], limit=None),
+            timeout=45,
+        )
+        current = lightning_backends.connected_phoenixd(load_config())
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("items"), list)
+            or result.get("backend_id") != instance["id"]
+            or current != instance
+        ):
+            raise ValueError("Phoenixd activity identity changed")
+        entry.update(
+            result=result,
+            checked_at=time.monotonic(),
+            unavailable=False,
+        )
+        entry.pop("failed_at", None)
+    except (
+        HTTPException, httpx.HTTPError, ValueError,
+        KeyError, OSError, asyncio.TimeoutError,
+    ):
+        entry.pop("result", None)
+        entry.update(
+            failed_at=time.monotonic(),
+            unavailable=True,
+        )
+    finally:
+        if entry.get("task") is asyncio.current_task():
+            entry["task"] = None
+
+
+async def _combined_activity_snapshot(instance, *, wait_for_refresh=False):
+    """Reuse and coalesce the expensive, complete Phoenixd splice snapshot."""
+    service = app.state.wallet_service
+    cache = service.combined_activity_cache
+    identity = _combined_activity_identity(instance)
+    now = time.monotonic()
+    entry = cache.setdefault(identity, {})
+    result = entry.get("result")
+    if (
+        result is not None
+        and result.get("explorer") is not None
+        and service.deposits.preferences(result["network"]) != result["explorer"]
+    ):
+        # A changed or disabled explorer must not inherit the old snapshot.
+        entry.pop("result")
+        result = None
+
+    while len(cache) > 4:
+        cache.pop(next(iter(cache)))
+
+    if result is not None and now - entry.get("checked_at", 0) < _COMBINED_ACTIVITY_CACHE_TTL:
+        return result, bool(entry.get("unavailable"))
+
+    task = entry.get("task")
+    failed_at = entry.get("failed_at")
+    if task is None and (
+        failed_at is None
+        or now - failed_at >= _COMBINED_ACTIVITY_FAILURE_TTL
+    ):
+        task = asyncio.create_task(
+            _refresh_combined_activity(entry, dict(instance), service)
+        )
+        entry["task"] = task
+
+    # A stale snapshot keeps pagination coherent while one background refresh
+    # runs. An explicit CSV export may wait for that refresh; the five-second
+    # UI poll never blocks normal Lightning history on a slow Phoenixd node.
+    if result is not None and not wait_for_refresh:
+        return result, bool(entry.get("unavailable"))
+
+    if task is not None:
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(task),
+                timeout=(_COMBINED_ACTIVITY_EXPORT_WAIT if wait_for_refresh
+                         else _COMBINED_ACTIVITY_FAST_WAIT),
+            )
+        except asyncio.TimeoutError:
+            return result, True
+
+    return entry.get("result"), bool(entry.get("unavailable", True))
+
+
+async def _combined_activity_items(
+    search="", wallet=None, *, wait_for_transfers=False,
+):
+    """Merge known wallet transfers without modifying payment records."""
+    payments = sorted(
+        _read_tx_history(search=search, wallet=wallet),
+        key=_activity_sort_key,
+        reverse=True,
+    )
+
+    if wallet == "lnd":
+        return payments, False, False
+
+    cfg = load_config()
+    instance = lightning_backends.connected_phoenixd(cfg)
+    if not instance:
+        paused = bool((cfg.get("lightning_backend") or {}).get("phoenixd"))
+        return payments, paused, paused
+
+    instance = dict(instance)
+    backend_id = instance["id"]
+    result, unavailable = await _combined_activity_snapshot(
+        instance,
+        wait_for_refresh=wait_for_transfers,
+    )
+    if result is None or lightning_backends.connected_phoenixd(load_config()) != instance:
+        return payments, True, True
+
+    watch = result.get("watch") or {}
+    partial = bool(
+        unavailable
+        or result.get("native_history_error")
+        or result.get("incoming_detail_available") is False
+        or watch.get("partial")
+        or watch.get("error")
+    )
+
+    query = str(search or "").strip().lower()
+    transfers = []
+    seen = set()
+
+    for item in result.get("items", []):
+        splice = item.get("splice") or {}
+
+        incoming = (
+            item.get("kind") == "swapin_deposit"
+            and not splice.get("stale")
+            and splice.get("stage") in {"pending", "confirmed"}
+        )
+
+        if not incoming and item.get("kind") != "splice_out":
+            continue
+
+        txid = str(item.get("txid") or "").lower()
+
+        if not re.fullmatch(r"[a-f0-9]{64}", txid):
+            continue
+
+        if txid in seen:
+            continue
+
+        searchable = [
+            txid,
+            item.get("amount_sat"),
+            item.get("recipient_amount_sat"),
+            *[
+                output.get("address")
+                for output in item.get("outputs") or []
+            ],
+        ]
+
+        if query and query not in " ".join(
+            str(value or "") for value in searchable
+        ).lower():
+            continue
+
+        seen.add(txid)
+
+        transfers.append({
+            "type": "transfer",
+            "method": "splice_in" if incoming else "splice_out",
+            "backend_id": backend_id,
+            "direction": "incoming" if incoming else "outgoing",
+            "payment_hash": None,
+            "onchain_txid": txid,
+            "amount_sat": item.get("amount_sat"),
+            "fee_sat": None if incoming else item.get("fee_sat"),
+            "created_at": item.get("timestamp"),
+            "settled_at": None,
+            "status": (
+                splice.get("stage") if incoming
+                else item.get("status")
+            ),
+            "amount_basis": item.get("amount_basis"),
+            "history_partial": partial,
+            "network": result.get("network"),
+            "onchain": item,
+        })
+
+    return sorted(
+        payments + transfers,
+        key=_activity_sort_key,
+        reverse=True,
+    ), partial, unavailable
+
+
 @app.get("/api/tx-history")
+async def api_get_tx_history_http(
+    request: StarletteRequest,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    q: str = Query(default="", max_length=300),
+    wallet: HistoryWallet | None = None,
+    include_transfers: bool = False,
+):
+    if not include_transfers:
+        return api_get_tx_history(request, limit, offset, q, wallet)
+
+    require_pay_auth(request)
+    items, partial, unavailable = await _combined_activity_items(q, wallet)
+
+    transfer_revision = hashlib.sha256(json.dumps([
+        partial,
+        unavailable,
+        [
+            [
+                item.get("backend_id"),
+                item.get("onchain_txid"),
+                item.get("created_at"),
+            ]
+            for item in items
+            if item.get("type") == "transfer"
+        ],
+    ], separators=(",", ":")).encode()).hexdigest()
+
+    page = items[offset:offset + limit]
+
+    for item in page:
+        if item.get("type") != "transfer":
+            comment = companion_push.payment_notification_comment(item)
+            if comment:
+                item["notification_comment"] = comment
+
+    return JSONResponse(
+        {
+            "items": page,
+            "payment_offset": sum(
+                item.get("type") != "transfer" for item in items[:offset]
+            ),
+            "payment_count": sum(
+                item.get("type") != "transfer" for item in page
+            ),
+            "has_more": offset + limit < len(items),
+            "transfers_partial": partial,
+            "transfers_unavailable": unavailable,
+            "transfer_revision": transfer_revision,
+        },
+        headers=_no_store_headers(),
+    )
+
+
 def api_get_tx_history(
     request: StarletteRequest,
     limit: int = Query(default=50, ge=1, le=200),
@@ -9684,6 +11098,34 @@ def _csv_text(value: Any) -> str:
 
 
 @app.get("/api/tx-history/export.csv")
+async def api_export_tx_history_http(
+    request: StarletteRequest,
+    wallet: HistoryWallet | None = None,
+    since: int | None = Query(default=None, ge=0),
+    before: int | None = Query(default=None, ge=0),
+    include_transfers: bool = False,
+):
+    if not include_transfers:
+        return api_export_tx_history(request, wallet, since, before)
+
+    require_pay_auth(request)
+
+    if since is not None and before is not None and since >= before:
+        raise HTTPException(422, "Invalid activity date range")
+
+    items, partial, unavailable = await _combined_activity_items(
+        wallet=wallet,
+        wait_for_transfers=True,
+    )
+
+    return _tx_history_csv_response(
+        items, since, before,
+        include_transfers=True,
+        transfers_partial=partial,
+        transfers_unavailable=unavailable,
+    )
+
+
 def api_export_tx_history(
     request: StarletteRequest,
     wallet: HistoryWallet | None = None,
@@ -9694,14 +11136,32 @@ def api_export_tx_history(
     if since is not None and before is not None and since >= before:
         raise HTTPException(422, "Invalid activity date range")
 
+    return _tx_history_csv_response(
+        _read_tx_history(wallet=wallet), since, before
+    )
+
+
+def _tx_history_csv_response(
+    items, since, before, *,
+    include_transfers=False,
+    transfers_partial=False,
+    transfers_unavailable=False,
+):
     csv_file = StringIO(newline="")
     writer = csv.writer(csv_file)
-    writer.writerow([
+    columns = [
         "created_at_utc", "settled_at_utc", "wallet", "backend_id", "direction",
         "amount_sat", "fee_sat", "method", "status", "payment_hash",
         "counterparty", "memo", "payer_note",
-    ])
-    for item in _read_tx_history(wallet=wallet):
+    ]
+    if include_transfers:
+        columns.extend([
+            "entry_type", "onchain_txid", "amount_basis",
+            "history_partial",
+        ])
+    writer.writerow(columns)
+
+    for item in items:
         created = _activity_datetime(item.get("created_at"))
         settled = _activity_datetime(item.get("settled_at"))
         date = created or settled
@@ -9714,7 +11174,7 @@ def api_export_tx_history(
 
         backend_id = item.get("backend_id") or lightning_backends.LND_ID
         payment_hash = (item.get("raw_json") or {}).get("lnd_payment_hash") or item.get("payment_hash")
-        writer.writerow([
+        row = [
             created.isoformat() if created else "",
             settled.isoformat() if settled else "",
             "Phoenixd" if backend_id.startswith("phoenixd-") else "LND",
@@ -9728,7 +11188,18 @@ def api_export_tx_history(
             _csv_text(item.get("counterparty") or item.get("identifier")),
             _csv_text(item.get("memo")),
             _csv_text(item.get("payer_note")),
-        ])
+        ]
+
+        if include_transfers:
+            transfer = item.get("type") == "transfer"
+            row.extend([
+                "transfer" if transfer else "payment",
+                _csv_text(item.get("onchain_txid")),
+                _csv_text(item.get("amount_basis")),
+                item.get("history_partial", "") if transfer else "",
+            ])
+
+        writer.writerow(row)
 
     return Response(
         csv_file.getvalue().encode("utf-8-sig"),
@@ -9736,6 +11207,10 @@ def api_export_tx_history(
         headers={
             **_no_store_headers(),
             "Content-Disposition": 'attachment; filename="bolt12-pay-activity.csv"',
+            **({
+                "X-Activity-Transfers-Partial": str(transfers_partial).lower(),
+                "X-Activity-Transfers-Unavailable": str(transfers_unavailable).lower(),
+            } if include_transfers else {}),
         },
     )
 
@@ -10104,6 +11579,11 @@ async def api_admin_nostr_secret_store_reset(request: StarletteRequest):
         raise HTTPException(status_code=401, detail="Authentication required")
     if _is_pay_ui_enabled():
         _require_csrf(request)
+    metadata = _load_json_file(SECRETS_JSON_PATH).get("_encryption")
+    lnd = lightning_backends.lnd_state(load_config())
+    if (not lnd["enabled"] or lnd.get("revision")
+            or isinstance(metadata, dict) and metadata.get("provider") == "local-file-v1"):
+        raise HTTPException(409, "Restore the local Nostr encryption key and store from backup. Reset is unavailable.")
     if NOSTR_SECRET_STORE_STATUS.get("state") != "error":
         raise HTTPException(
             status_code=409,
@@ -10156,6 +11636,8 @@ def _nostr_secret_store_public_status() -> dict[str, Any]:
 
 
 def _load_secret_store_raw() -> dict[str, Any]:
+    if SECRETS_JSON_PATH.is_symlink():
+        raise NostrSecretStoreKeyError("The Nostr secret store must be a regular file")
     if not SECRETS_JSON_PATH.exists():
         return {}
     try:
@@ -10167,24 +11649,36 @@ def _load_secret_store_raw() -> dict[str, Any]:
     return data
 
 
-def _write_secret_store_raw(data: dict[str, Any]) -> None:
-    path = SECRETS_JSON_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+def _write_owner_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise NostrSecretStoreKeyError("The Nostr secret store must be a regular file")
     encoded = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
-    fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, temporary = tempfile.mkstemp(prefix=".nostr-store-", dir=path.parent)
+    temp_path = Path(temporary)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, path)
-        path.chmod(0o600)
+        directory_fd = os.open(
+            path.parent,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         try:
             temp_path.unlink()
         except FileNotFoundError:
             pass
+
+
+def _write_secret_store_raw(data: dict[str, Any]) -> None:
+    _write_owner_json(SECRETS_JSON_PATH, data)
 
 
 def _secret_b64encode(value: bytes) -> str:
@@ -10274,6 +11768,8 @@ def _serialize_secret_store(
     metadata: dict[str, Any],
     key: bytes,
 ) -> dict[str, Any]:
+    if any(name.endswith("_encrypted") and name[:-10] not in NOSTR_SECRET_FIELDS for name in raw):
+        raise NostrSecretStoreKeyError("The Nostr secret store contains unsupported encrypted fields")
     stored = {
         name: value
         for name, value in raw.items()
@@ -10352,6 +11848,7 @@ def _companion_vapid_subject() -> str:
 
 
 async def _request_lnd_nostr_shared_key(ephemeral_pubkey: bytes) -> bytes:
+    _require_lnd_enabled()
     if not LND_REST_URL:
         raise RuntimeError("LND REST is not configured")
     if len(ephemeral_pubkey) != 33:
@@ -10383,26 +11880,112 @@ async def _request_lnd_nostr_shared_key(ephemeral_pubkey: bytes) -> bytes:
     return shared_key
 
 
-def _migrate_legacy_nostr_config(logical: dict[str, Any]) -> bool:
-    cfg = load_config()
+def _collect_legacy_nostr_config(logical: dict[str, Any], cfg: dict[str, Any]) -> bool:
     changed = False
-    for field, env_name in (
-        ("nostr_server_privkey", "NOSTR_SERVER_PRIVKEY"),
-        ("nostr_notify_nsec", "NOSTR_NOTIFY_NSEC"),
-    ):
+    for field in ("nostr_server_privkey", "nostr_notify_nsec"):
         legacy_value = cfg.get(field)
+        if (legacy_value not in (None, "") and logical.get(field) not in (None, "")
+                and legacy_value != logical[field]):
+            continue  # Conflicting keys require explicit recovery.
         if (
-            not str(os.getenv(env_name) or "").strip()
-            and logical.get(field) in (None, "")
+            logical.get(field) in (None, "")
             and legacy_value not in (None, "")
         ):
             logical[field] = legacy_value
         if field in cfg:
             cfg.pop(field, None)
             changed = True
-    if changed:
-        save_config(cfg)
     return changed
+
+
+def _store_key(metadata: dict[str, Any], shared_key: bytes) -> bytes:
+    if metadata.get("version") != NOSTR_SECRET_STORE_VERSION:
+        raise NostrSecretStoreKeyError("Unsupported Nostr encryption version")
+    salt = _secret_b64decode(metadata.get("salt"), "encryption salt")
+    key = _derive_nostr_secret_store_key(shared_key, salt)
+    if _decrypt_nostr_secret(metadata.get("check"), key, "__check__") != NOSTR_SECRET_STORE_CHECK:
+        raise NostrSecretStoreKeyError("The Nostr secret store belongs to another node or is damaged")
+    return key
+
+
+def _verify_local_nostr_store() -> None:
+    from backend.local_secret_key import load_key
+
+    raw = _load_secret_store_raw()
+    metadata = raw.get("_encryption")
+    if not isinstance(metadata, dict) or metadata.get("provider") != "local-file-v1":
+        raise NostrSecretStoreKeyError("The migrated local Nostr store is missing.")
+    key = _store_key(metadata, load_key(CONFIG_DIR / "nostr-master.key", existing_store=True))
+    _logical_secrets_from_raw(raw, key)
+
+
+async def _rewrap_nostr_store_for_lnd_deactivation() -> None:
+    """Commit the local envelope first. Either envelope can unlock while LND is enabled."""
+    global NOSTR_SECRET_STORE_KEY
+    from backend.local_secret_key import load_key
+    from backend.nwc import secure_client_secrets
+
+    raw = _load_secret_store_raw()
+    metadata = raw.get("_encryption")
+    local = isinstance(metadata, dict) and metadata.get("provider") == "local-file-v1"
+    old_key = None
+    if local:
+        local_material = load_key(CONFIG_DIR / "nostr-master.key", existing_store=True)
+        old_key = _store_key(metadata, local_material)
+    elif isinstance(metadata, dict) and metadata.get("provider") == NOSTR_SECRET_STORE_PROVIDER:
+        public_key = _secret_b64decode(metadata.get("ephemeral_pubkey"), "LND binding public key")
+        # Authenticate the original envelope using the configured node, even
+        # if a key was cached before the node connection changed.
+        old_key = _store_key(metadata, await _request_lnd_nostr_shared_key(public_key))
+    elif "_encryption" in raw or any(name.endswith("_encrypted") for name in raw):
+        raise NostrSecretStoreKeyError("Unsupported Nostr secret store format")
+    values = _logical_secrets_from_raw(raw, old_key, include_plaintext_for_migration=True)
+    cfg = load_config()
+    for field in NOSTR_SECRET_FIELDS:
+        other = cfg.get(field) or raw.get(field)
+        if other and field in values and other != values[field]:
+            raise NostrSecretStoreKeyError("Conflicting legacy Nostr keys; restore the original keys")
+    clean_config = _collect_legacy_nostr_config(values, cfg)
+    signer = str(os.getenv("NOSTR_SERVER_PRIVKEY") or values.get("nostr_server_privkey") or "").strip()
+    signer_pubkey = _derive_pubkey_from_privkey_hex(signer)
+    if signer and not signer_pubkey:
+        raise NostrSecretStoreKeyError("Invalid Nostr signer")
+    notify_key = str(os.getenv("NOSTR_NOTIFY_NSEC") or values.get("nostr_notify_nsec") or "").strip()
+    if notify_key:
+        _normalize_nsec_to_hex(notify_key)
+    if not local:
+        local_material = load_key(CONFIG_DIR / "nostr-master.key")
+        salt = os.urandom(32)
+        key = _derive_nostr_secret_store_key(local_material, salt)
+        metadata = {
+            "version": NOSTR_SECRET_STORE_VERSION,
+            "provider": "local-file-v1",
+            "ephemeral_pubkey": _secret_b64encode(PrivateKey().public_key.format(compressed=True)),
+            "salt": _secret_b64encode(salt),
+            "check": _encrypt_nostr_secret(NOSTR_SECRET_STORE_CHECK, key, "__check__"),
+        }
+    else:
+        key = old_key
+    # Client keys are separate from the NWC signer. Verify their identities
+    # and preserve the connections and wallet ownership byte for byte logically.
+    secure_client_secrets(signer_pubkey)
+    stored = _serialize_secret_store(values, raw, metadata, key)
+    try:
+        _write_secret_store_raw(stored)
+    finally:
+        # replace() may already have succeeded if directory fsync failed.
+        if _load_secret_store_raw() == stored:
+            NOSTR_SECRET_STORE_KEY = key
+    disk = _load_secret_store_raw()
+    disk_key = _store_key(
+        disk["_encryption"], load_key(CONFIG_DIR / "nostr-master.key", existing_store=True)
+    )
+    if disk != stored or _logical_secrets_from_raw(disk, disk_key) != values:
+        raise NostrSecretStoreKeyError("Could not verify the migrated Nostr secret store")
+    if clean_config:
+        save_config(cfg)
+    _set_nostr_secret_store_status("unlocked", encrypted=True,
+                                  detail="Nostr keys are encrypted and unlocked by a local application key")
 
 
 async def _unlock_nostr_secret_store_once() -> None:
@@ -10416,13 +11999,24 @@ async def _unlock_nostr_secret_store_once() -> None:
         metadata = raw.get("_encryption")
         is_existing_store = isinstance(metadata, dict)
         local_provider = 'local-file-v1'
+        cfg = load_config()
+        settings = lightning_backends.state(cfg)
+        lnd = settings["lnd"]
+        local_required = lnd.get("local_key_required", bool(lnd.get("revision")))
+        if local_required and (
+            not is_existing_store or metadata.get("provider") != local_provider
+        ):
+            raise NostrSecretStoreKeyError(
+                "The migrated local Nostr store is missing or unreadable. Restore the app backup."
+            )
         # Early dual-backend tests may have initialized an empty LND-bound
         # envelope. With no encrypted payload, there is no identity to migrate
         # or decrypt; a standalone installation can initialize its local key.
         # An envelope containing ANY encrypted data must keep its original key.
         if (is_existing_store and metadata.get('version') == NOSTR_SECRET_STORE_VERSION
                 and metadata.get('provider') == NOSTR_SECRET_STORE_PROVIDER
-                and not LND_REST_URL
+                and not _lnd_is_configured()
+                and lightning_backends.lnd_enabled(load_config())
                 and not any(name.endswith('_encrypted') and value not in (None, '')
                             for name, value in raw.items())):
             raw = {name: value for name, value in raw.items() if name != '_encryption'}
@@ -10430,7 +12024,7 @@ async def _unlock_nostr_secret_store_once() -> None:
             is_existing_store = False
         local_mode = (
             metadata.get('provider') == local_provider if is_existing_store
-            else not LND_REST_URL
+            else bool(settings.get("lifecycle_version")) or not _lnd_is_enabled(cfg)
         )
 
         if is_existing_store:
@@ -10466,7 +12060,8 @@ async def _unlock_nostr_secret_store_once() -> None:
             except RuntimeError as exc:
                 raise NostrSecretStoreKeyError(str(exc)) from None
         else:
-            shared_key = await _request_lnd_nostr_shared_key(ephemeral_pubkey)
+            async with _lnd_access():
+                shared_key = await _request_lnd_nostr_shared_key(ephemeral_pubkey)
         encryption_key = _derive_nostr_secret_store_key(shared_key, salt)
 
         if is_existing_store:
@@ -10489,6 +12084,8 @@ async def _unlock_nostr_secret_store_once() -> None:
             encryption_key,
             include_plaintext_for_migration=True,
         )
+        cfg = load_config()
+        clean_config = _collect_legacy_nostr_config(logical, cfg)
         stored = _serialize_secret_store(
             logical,
             raw,
@@ -10498,20 +12095,13 @@ async def _unlock_nostr_secret_store_once() -> None:
         _write_secret_store_raw(stored)
         legacy_cleanup_error = False
         try:
-            _migrate_legacy_nostr_config(logical)
+            if clean_config:
+                save_config(cfg)
         except Exception:
             # The encrypted copy is already safe. Retry legacy cleanup on the
             # next application start without withholding notification access.
             legacy_cleanup_error = True
 
-        # Re-write once if values were imported from the legacy config file.
-        stored = _serialize_secret_store(
-            logical,
-            stored,
-            metadata,
-            encryption_key,
-        )
-        _write_secret_store_raw(stored)
         NOSTR_SECRET_STORE_KEY = encryption_key
         provider_detail = 'a local application key' if local_mode else 'LND'
         _set_nostr_secret_store_status(
@@ -10723,7 +12313,7 @@ async def api_admin_nwc_lock(request: StarletteRequest):
 
 def _augment_nwc_budget_info(item: dict[str, Any]) -> dict[str, Any]:
     limits = item.get("limits") or {}
-    usage = item.get("usage") or {}
+    usage = nwc_budget.BudgetStore(_db_conn).summary(item)
 
     budget_limit_sat = int(limits.get("budget_amount_sat") or 0)
     budget_spent_sat = int(usage.get("spent_sat") or 0)
@@ -10740,7 +12330,10 @@ async def api_admin_nwc_connections(request: StarletteRequest):
     require_pay_auth(request)
     require_nwc_auth(request)
 
-    items = list_nwc_connections()
+    try:
+        items = list_nwc_connections()
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(503, "NWC client keys could not be unlocked. Restore the local key and connections from backup.") from None
     current_signer = _nostr_server_pubkey_hex()
     out = []
     for item in items:
@@ -10750,7 +12343,10 @@ async def api_admin_nwc_connections(request: StarletteRequest):
             current_signer and stored_signer
             and stored_signer != current_signer.lower()
         )
-        item_copy = _augment_nwc_budget_info(item_copy)
+        try:
+            item_copy = _augment_nwc_budget_info(item_copy)
+        except (OSError, sqlite3.Error, ValueError, KeyError):
+            raise HTTPException(503, 'Durable NWC budget unavailable. Restore the complete app data; usage was not reset.') from None
         item_copy["uri"] = build_nwc_uri(item_copy)
         item_copy["client_secret_masked"] = (
             item_copy.get("client_secret", "")[:8] + "…" if item_copy.get("client_secret") else ""
@@ -10801,6 +12397,8 @@ async def api_admin_nwc_connections_create(
     cfg = load_config()
     lightning_backends.selected(cfg, payload.backend_id)
     wallet_service_pubkey = await _ensure_nostr_server_key_for_nwc()
+    cfg = load_config()
+    lightning_backends.selected(cfg, payload.backend_id)
     item = create_nwc_connection(
     backend_id=lightning_backends.state(cfg).get('active', lightning_backends.LND_ID),
     wallet_service_pubkey=wallet_service_pubkey,
@@ -10862,4 +12460,10 @@ async def api_admin_nwc_connections_delete(connection_id: str, request: Starlett
 # ===== END ZAP EVENTS =====
 
 
-from .nwc_runtime import start_nwc_runtime, reload_nwc_runtime
+from .nwc_runtime import start_nwc_runtime, reload_nwc_runtime, reconcile_nwc_budgets
+
+# Shared by Docker, Umbrel and StartOS; wallet details require the Pay session.
+from backend.wallet import router as wallet_router
+import sys as _sys
+_wallet_api_router = wallet_router(_sys.modules[__name__])
+app.include_router(_wallet_api_router)

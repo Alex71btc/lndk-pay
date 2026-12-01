@@ -3,7 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script src="/assets/csrf-fetch.js?v=0.3.32"></script>
+    <script src="/assets/csrf-fetch.js?v=0.4.0"></script>
+    <script id="walletPrivacyBoot">
+      (() => {
+        try {
+          if (localStorage.getItem('bolt12pay.wallet.privacy.hidden') === '1') document.documentElement.dataset.walletHidden = '1';
+          if (localStorage.getItem('bolt12pay.wallet.privacy.collapsed') === '1') document.documentElement.dataset.walletCollapsed = '1';
+        } catch (_) {}
+      })();
+    </script>
     <script>
       (() => {
         const prefix = "#companion-action=";
@@ -23,12 +31,12 @@
       })();
     </script>
     <meta name="theme-color" content="#0f172a" />
-    <script src="/assets/i18n/runtime.js?v=0.3.32"></script>
-    <script src="/assets/i18n/pay.js?v=0.3.32&amp;rev=10"></script>
+    <script src="/assets/i18n/runtime.js?v=0.4.0"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.0&amp;rev=50"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
-      src="/pwa-install.js?v=0.3.32"
+      src="/pwa-install.js?v=0.4.0"
       data-manifest="/pay.webmanifest"
       data-label-ready="nav.install"
       data-label-checking="nav.install_checking"
@@ -992,14 +1000,7 @@
         margin-bottom: 12px;
       }
 
-      #qrActionsDialog {
-        width: min(360px, calc(100% - 32px));
-        color: inherit;
-      }
 
-      #qrActionsDialog::backdrop {
-        background: rgba(3, 8, 20, 0.72);
-      }
 
       .scannerViewport {
         width: 100%;
@@ -1152,6 +1153,13 @@
         width: auto;
         min-width: 170px;
       }
+      #scannerImageBtn, #scannerCameraBtn, #scannerImageBtn {
+        width:auto;
+        min-height:44px;
+        white-space:normal;
+      }
+      .galleryAction { display:inline-flex;align-items:center;justify-content:center;gap:8px; }
+      .galleryAction svg { width:20px;height:20px;flex:none; }
 
       @media (max-width: 940px) {
         .heroGrid,
@@ -1372,12 +1380,23 @@
         outline: 2px solid #f7931a;
         outline-offset: 2px;
       }
+      .payBackendTools { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin:12px 0; }
+      .payBackendTools [data-lightning-backend-label] { flex:1 1 auto; margin:0; min-width:0; }
+      .payBackendTools .activityShortcut { display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:8px 10px; margin-left:auto; font-size:13px; }
+      .payBackendTools .activityShortcut img { width:14px; height:18px; object-fit:contain; flex:none; }
+      #androidCompanionBtn:not([hidden]) { display:inline-flex; align-items:center; gap:8px; }
+
     </style>
-<link rel="stylesheet" href="/assets/payment-notifications.css?v=3">
+<link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <link rel="stylesheet" href="/assets/channel-liquidity.css?v=2">
 <script defer src="/assets/channel-liquidity.js?v=4"></script>
-<script defer src="/assets/payment-notifications.js?v=0.3.32-4"></script>
-    <script src="/assets/lightning-backend.js?v=0.3.32&amp;rev=3" defer></script>
+<script defer src="/assets/payment-notifications.js?v=0.4.0-7"></script>
+    <script src="/assets/lightning-backend.js?v=0.4.0&amp;rev=19" defer></script>
+    <link rel="stylesheet" href="/assets/wallet.css?v=39">
+    <script src="/assets/wallet.js?v=45" defer></script>
+
+<link rel="stylesheet" href="/assets/header-nav.css?v=1">
+<script defer src="/assets/header-nav.js?v=1"></script>
 </head>
   <body>
 
@@ -1388,11 +1407,23 @@
 
     <main class="card" style="position: relative">
       <div class="titleBlock">
-        <div class="langSwitch">
+        <div class="pageHeaderTools" data-header-nav>
+          <div class="pill">BOLT12 Pay Server</div>
+          <div class="langSwitch">
+          <button class="secondary headerIconAction" id="headerNavToggle" type="button" aria-expanded="false" aria-controls="headerNavPanel" data-i18n-title="nav.menu" data-i18n-aria-label="nav.menu" title="Navigation" aria-label="Navigation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+          <button class="secondary headerIconAction" id="qrActionsBtn" type="button" aria-haspopup="dialog" aria-label="QR" title="QR"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><path d="M15 15h3v3h3v3h-6v-3M21 12v1M12 12h1M12 21h1"/></svg></button>
+          <button class="secondary headerIconAction headerLogout" id="logoutBtn" type="button" data-i18n-title="nav.logout" data-i18n-aria-label="nav.logout" title="Logout" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg></button>
           <select data-i18n-language data-i18n-aria-label="nav.language" aria-label="Language"></select>
+          </div>
+          <nav id="headerNavPanel" class="headerNavPanel" data-i18n-aria-label="nav.menu" aria-label="Navigation" hidden>
+            <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
+            <a href="/app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span data-i18n="nav.console"></span></a>
+            <a href="/app?setup=1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg><span data-i18n="backend.setup"></span></a>
+            <hr id="headerNavInstallDivider" data-header-nav-divider hidden>
+            <button type="button" id="headerNavInstall" data-header-nav-source="installBtn" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span data-i18n="nav.install"></span></button>
+            <button type="button" id="headerNavCompanion" data-header-nav-source="androidCompanionBtn" hidden><img src="/assets/icons/android-notifications.svg" alt="" aria-hidden="true"><span data-i18n="nav.android_companion"></span></button>
+          </nav>
         </div>
-
-        <div class="pill">BOLT12 Pay Server</div>
         <div
           class="headerRow"
           style="
@@ -1438,40 +1469,85 @@
           >BOLT12-Offers erstellen und direkt bezahlen.</span
         >
       </div>
-      <div class="topActions">
-        <button class="secondary activityShortcut" id="activityShortcutBtn" type="button">
-          <img src="/assets/icons/bolt.svg" alt="" aria-hidden="true">
-          <span data-i18n="title.lightning_activity">Lightning Activity</span>
-        </button>
-        <button
-          class="secondary"
-          id="androidCompanionBtn"
-          type="button"
-          hidden
-        >
-          <span data-i18n="nav.android_companion"
-            >Android Companion herunterladen</span
-          >
-        </button>
-        <button class="secondary" id="installBtn" type="button" hidden>
-          <span data-i18n="nav.install">Pay-App installieren</span>
-        </button>
-        <button
-          class="secondary"
-          id="openConsoleBtn"
-          type="button"
-        >
-          <span data-i18n="nav.console">Zur Console</span>
-        </button>
-        <a class="secondary" href="/app?setup=1" style="display:inline-flex;align-items:center;padding:12px 16px;border:1px solid var(--border);border-radius:14px;text-decoration:none;color:var(--text);font-size:13px;font-weight:600"><span data-i18n="backend.setup">Setup</span></a>
-        <button class="secondary" id="qrActionsBtn" type="button" aria-haspopup="dialog">QR</button>
-        <button class="danger" id="logoutBtn" type="button">
-          <span data-i18n="nav.logout">Logout</span>
-        </button>
-      </div>
+      <aside id="companionUpdateNotice" class="companionUpdateNotice" role="status" aria-live="polite" hidden></aside>
+      <section class="section walletOverview" id="walletOverview" aria-labelledby="walletTitle">
+        <div class="walletToolbar">
+          <div class="walletHeading"><h2><button type="button" id="walletToggle" class="walletTitleButton" aria-controls="walletContents" aria-expanded="true" data-i18n-title="wallet.collapse" data-i18n-aria-label="wallet.collapse"><span class="walletTitleChevron" aria-hidden="true"></span><span id="walletTitle" data-i18n="wallet.title">Wallet</span></button></h2></div>
+          <div class="walletHeaderIdentity">
+            <div class="walletBackendIdentity" id="walletBackendIdentity" hidden><img id="walletBackendIcon" class="walletBackendIcon" alt="" hidden><span id="walletBackendName" class="walletBackendName" hidden></span></div>
+            <button type="button" id="walletBackendSwitch" class="secondary lightningBackendSwitch" data-lightning-backend-switch hidden></button>
+          </div>
+          <div class="walletHeaderActions">
+            <button type="button" id="walletPrivacyToggle" class="secondary walletPrivacyToggle" aria-pressed="false" data-i18n-title="wallet.hide_balances" data-i18n-aria-label="wallet.hide_balances">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="walletEyeSlash" d="m3 3 18 18"/></svg>
+            </button>
+          <div class="walletPreferences" id="walletPreferences">
+            <select id="walletUnit" data-i18n-aria-label="wallet.unit">
+              <option value="sats">sats</option><option value="btc">BTC</option><option value="fiat" data-i18n="wallet.fiat">Fiat</option>
+            </select>
+            <select id="walletCurrency" data-i18n-aria-label="wallet.currency"><option value="eur">EUR</option><option value="usd">USD</option></select>
+            <button type="button" class="secondary" id="walletRefresh" data-i18n="wallet.refresh">Refresh</button>
+          </div>
+          </div>
+        </div>
+        <div id="walletContents">
+        <div class="walletBalances">
+          <div class="walletLightningBalance"><button type="button" id="walletLightningShortcut" class="walletLightningShortcut" aria-controls="payForm" data-i18n-title="title.pay" title="Send Lightning payment"><span class="walletBalanceLabel"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n="wallet.lightning">Lightning</span></span><strong id="walletLightning">—</strong></button></div>
+          <div class="walletOnchainBalance"><button type="button" id="walletOnchainToggle" class="walletOnchainToggle" aria-expanded="false" aria-controls="walletOnchainActions"><span class="walletBalanceLabel"><span class="walletChainMark" aria-hidden="true"></span><span id="walletOnchainLabel" data-i18n="wallet.onchain">On-chain</span><span class="walletTitleChevron" aria-hidden="true"></span></span><strong id="walletOnchain">—</strong></button></div>
+        </div>
+        <p id="walletMessage" class="small" role="status" aria-live="polite"></p>
+        <div class="walletFooter">
+          <div class="row walletActions" id="walletOnchainActions" hidden>
+            <fieldset class="backendActionGate" data-backend-required disabled><button type="button" class="secondary" id="walletReceive" data-i18n="wallet.receive">Receive</button></fieldset>
+            <fieldset class="backendActionGate" data-backend-required disabled><button type="button" class="secondary" id="walletSend" data-i18n="wallet.send">Send on-chain</button></fieldset>
+            <button type="button" class="secondary" id="walletActivity"><span class="walletChainMark" aria-hidden="true"></span><span data-i18n="wallet.activity">On-chain activity</span></button>
+          </div>
+          <details class="walletDetails" id="walletDetails">
+            <summary data-i18n="wallet.details">Details</summary>
+            <div class="walletDetailsBody">
+              <div class="walletNodeIdentity" id="walletNodeIdentity" hidden><span class="walletNodeColor" id="walletNodeColor" aria-hidden="true"></span><span class="walletNodeAlias" id="walletNodeAlias"></span></div>
+              <div id="walletBreakdown" class="small"></div>
+              <button type="button" id="walletSign" class="secondary" data-i18n="wallet.sign_title" hidden>Sign message with node</button>
+              <div id="walletPendingReceipts" class="walletPendingReceipts"></div>
+              <div class="walletRateSettings">
+                <label for="walletProvider" data-i18n="wallet.rate_provider">Rate source</label>
+                <select id="walletProvider"><option value="kraken">Kraken</option><option value="coinbase">Coinbase</option><option value="coingecko">CoinGecko</option><option value="auto" data-i18n="wallet.automatic">Automatic</option></select>
+              </div>
+              <p class="small" id="walletRateInfo"></p>
+              <p class="small" id="walletRateFallback"></p>
+              <p class="small" data-i18n="wallet.rate_fallback_hint">Another source is used automatically if the preferred source is unavailable.</p>
+              <form id="walletExplorerForm" class="walletExplorerSettings">
+                <label for="walletExplorerUrl"><span data-i18n="wallet.explorer_url">Explorer URL</span> <span id="walletExplorerNetwork"></span></label>
+                <div class="walletExplorerInput"><input id="walletExplorerUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="walletExplorerHelp"><button type="submit" class="secondary" id="walletExplorerSave" data-i18n="wallet.save_explorer">Save</button></div>
+                <div id="walletExplorerCaNotice" class="walletCertificateNotice" role="status" hidden>
+                  <div><strong id="walletExplorerCaNoticeTitle"></strong><p id="walletExplorerCaNoticeText"></p></div>
+                  <button type="button" class="secondary" id="walletExplorerCaNoticeAction"></button>
+                </div>
+                <label class="walletExplorerToggle"><input id="walletExplorerEnabled" type="checkbox" aria-describedby="walletExplorerHelp"><span data-i18n="wallet.explorer_auto">Query explorer automatically</span></label>
+                <p id="walletExplorerHelp" class="small" data-i18n="wallet.explorer_help">Leave blank to use mempool.space. Saving automatically applies this explorer to fees and Phoenixd deposit tracking. Settings are saved on this server per network for all browsers. Switch off automatic queries to stop both. Tracking sends saved receiving addresses and transaction IDs only to the selected explorer.</p>
+                <p id="walletExplorerMessage" class="small" role="status"></p>
+                <details id="walletExplorerTrust" hidden>
+                  <summary data-i18n="wallet.ca_title">Local HTTPS certificate</summary>
+                  <p class="small" data-i18n="wallet.ca_help">For an explorer with its own certificate authority, select its public Root CA (.crt or .pem), for example from StartOS. Certificate verification stays enabled.</p>
+                  <p id="walletExplorerCaScope" class="small"></p>
+                  <p id="walletExplorerCaStatus" class="small walletNodeId"></p>
+                  <label for="walletExplorerCaFile" data-i18n="wallet.ca_file">Public Root CA certificate</label>
+                  <input id="walletExplorerCaFile" type="file" accept=".crt,.pem,.cer,application/x-x509-ca-cert,application/x-pem-file">
+                  <div class="row">
+                    <button type="button" class="secondary" id="walletExplorerCaImport" data-i18n="wallet.ca_import">Trust certificate</button>
+                    <button type="button" class="secondary" id="walletExplorerCaRemove" data-i18n="wallet.ca_remove" hidden>Remove certificate</button>
+                  </div>
+                  <p id="walletExplorerCaMessage" class="small" role="status"></p>
+                </details>
+              </form>
+            </div>
+          </details>
+        </div>
+        </div>
+      </section>
       <div class="heroGrid">
         <form id="payForm" class="section payHero" novalidate>
-          <h2><span data-i18n="title.pay">Zahlung senden</span></h2>
+          <h2><span data-i18n="title.pay">Payments</span></h2>
 
           <div class="payTargetLabelRow">
             <label class="label" for="payOfferInput"
@@ -1679,15 +1755,19 @@
             placeholder="z. B. test"
           />
 
-          <div class="row">
-            <button id="payOfferBtn" type="submit">
-              <span data-i18n="btn.pay">⚡ Zahlung starten</span>
-            </button>
-            <button class="secondary" id="useCurrentOfferBtn" type="button">
-              <span data-i18n="btn.use_current_offer"
-                >Aktuelles Offer übernehmen</span
-              >
-            </button>
+          <div class="payBackendTools">
+        <button class="secondary activityShortcut" id="activityShortcutBtn" type="button">
+          <img src="/assets/icons/bolt.svg" alt="" aria-hidden="true">
+          <span data-i18n="title.lightning_activity">Lightning Activity</span>
+        </button>
+          </div>
+          <div class="row payPrimaryActions">
+            <fieldset class="backendActionGate" data-backend-required disabled><button id="payOfferBtn" type="submit">
+              <span data-i18n="btn.pay">Pay</span>
+            </button></fieldset>
+            <fieldset class="backendActionGate" data-backend-required disabled><button class="secondary" id="receivePaymentBtn" type="button">
+              <span data-i18n="receive.title">Receive</span>
+            </button></fieldset>
           </div>
 
           <div class="hint">
@@ -1723,9 +1803,9 @@
           />
 
           <div class="row">
-            <button id="createOfferBtn" type="button">
+            <fieldset class="backendActionGate" data-backend-required disabled><button id="createOfferBtn" type="button">
               <span data-i18n="btn.create">Offer erzeugen</span>
-            </button>
+            </button></fieldset>
           </div>
 
           <div class="hint">
@@ -1765,6 +1845,31 @@
             ></textarea>
           </details>
         </section>
+      </div>
+
+      <div class="topActions">
+        <button
+          class="secondary"
+          id="androidCompanionBtn"
+          type="button"
+          hidden
+        >
+          <img src="/assets/icons/android-notifications.svg" class="sectionIcon" alt="" aria-hidden="true">
+          <span data-i18n="nav.android_companion"
+            >Android Companion herunterladen</span
+          >
+        </button>
+        <button class="secondary" id="installBtn" type="button" hidden>
+          <span data-i18n="nav.install">Pay-App installieren</span>
+        </button>
+        <button
+          class="secondary"
+          id="topConsoleBtn"
+          type="button"
+        >
+          <span data-i18n="nav.console">Zur Console</span>
+        </button>
+        <a class="secondary" href="/app?setup=1" style="display:inline-flex;align-items:center;padding:12px 16px;border:1px solid var(--border);border-radius:14px;text-decoration:none;color:var(--text);font-size:13px;font-weight:600"><span data-i18n="backend.setup">Setup</span></a>
       </div>
 
       <div class="midGrid">
@@ -1896,6 +2001,9 @@
         <p class="small" id="txHistoryExportStatus" role="status" hidden></p>
       </details>
 
+      <p class="small" id="txHistoryStatus" role="status" hidden></p>
+      <p id="lndPaymentCheckStatus" class="small" role="status" style="overflow-wrap:anywhere"></p>
+      <div id="walletLightningTransfers" class="historyList" hidden></div>
       <div id="txHistoryList" class="historyList"></div>
 
       <div class="row" style="margin-top: 12px;">
@@ -1910,6 +2018,69 @@
       </div>
      </details>
 
+
+      <details class="section" id="onchainActivitySection">
+        <summary><span class="sectionTitle"><span class="sectionIcon walletChainMark" aria-hidden="true"></span><span data-i18n="wallet.activity">On-chain activity</span></span></summary>
+
+        <div id="walletActivityBackendPicker"
+             class="walletActivityBackendPicker"
+             role="group"
+             data-i18n-aria-label="wallet.backend"
+             aria-label="Backend" hidden>
+          <button type="button" class="secondary"
+                  id="walletActivityLnd"
+                  aria-pressed="true">LND</button>
+          <button type="button" class="secondary"
+                  id="walletActivityPhoenix"
+                  aria-pressed="false">Phoenixd</button>
+        </div>
+        <p class="small" data-i18n="wallet.activity_hint">Net wallet changes, including network fees.</p>
+        <p class="small" id="walletActivityHint"></p>
+        <p class="small" id="walletActivityOtherHint"
+           data-i18n="wallet.activity_other_readonly" hidden></p>
+        <div id="walletActivityActiveTools">
+        <div id="walletActivityCertificateNotice" class="walletCertificateNotice" data-state="error" role="status" hidden>
+          <div><strong data-i18n="wallet.ca_problem_title">Explorer HTTPS certificate needs attention</strong><p data-i18n="wallet.ca_problem_help">The explorer certificate could not be verified. For a local StartOS explorer, add your server’s Root CA in Wallet details.</p></div>
+          <button type="button" class="secondary" id="walletActivityCertificateAction" data-i18n="wallet.ca_setup">Set up certificate</button>
+        </div>
+        <p id="walletPendingDeposit" class="walletPendingDeposit" role="status" hidden></p>
+        <details id="walletDepositWatch" class="walletDepositWatch" hidden>
+          <summary data-i18n="wallet.watch_title">Phoenixd deposits</summary>
+          <p class="small" data-i18n="wallet.watch_help">Saved receiving addresses are tracked automatically using the explorer selected in Wallet details. Tracking continues while the browser is closed. During a deposit or splice the explorer is checked about every 15 seconds, otherwise every two minutes. Automatic queries can be switched off in Wallet details.</p>
+          <p class="small" id="walletWatchSource"></p>
+          <p class="small" id="walletWatchStatus" role="status"></p>
+          <details><summary data-i18n="wallet.saved_addresses">Saved receiving addresses</summary>
+            <div id="walletWatchAddresses"></div>
+            <form id="walletWatchImport">
+              <label for="walletWatchAddress" data-i18n="wallet.watch_import">Add an earlier receiving address</label>
+              <p class="small" data-i18n="wallet.watch_import_hint">Use an address you previously verified belongs to this wallet. The app checks its network, but cannot verify ownership of an imported address.</p>
+              <div class="walletExplorerInput"><input id="walletWatchAddress" type="text" autocomplete="off" spellcheck="false"><button type="submit" class="secondary" id="walletWatchAdd" data-i18n="wallet.watch_add">Add address</button></div>
+            </form>
+          </details>
+        </details>
+        </div>
+        <details class="txHistoryExport txSubDetails">
+          <summary>
+            <span data-i18n="history.export_csv">CSV export</span>
+          </summary>
+          <form id="walletActivityExportForm" class="row">
+            <label for="walletActivityExportFrom">
+              <span data-i18n="history.export_from">From</span>
+              <input id="walletActivityExportFrom" type="date">
+            </label>
+            <label for="walletActivityExportTo">
+              <span data-i18n="history.export_to">Through</span>
+              <input id="walletActivityExportTo" type="date">
+            </label>
+            <button class="secondary" type="submit"
+                    id="walletActivityExportDownload"
+                    data-i18n="history.export_download">Download CSV</button>
+          </form>
+          <p id="walletActivityExportStatus" class="small"
+             role="status" hidden></p>
+        </details>
+        <div id="walletActivityList" class="historyList" aria-live="polite"></div>
+      </details>
 
       <details class="section">
       <summary>
@@ -1993,6 +2164,7 @@
           data-i18n-aria-label="companion.pairing_qr_label"
           aria-label="Android Companion pairing QR"
         ></div>
+        <p class="hint" data-i18n="companion.https_hint"></p>
         <div class="hint" style="margin-top: 10px" data-i18n="companion.pairing_hint">
           Öffne den Link auf dem Android-Gerät oder scanne den QR-Code. Der
           Kopplungscode ist zehn Minuten gültig und kann nur einmal verwendet
@@ -3197,16 +3369,6 @@
       </div>
     </div>
 
-    <dialog class="scannerCard" id="qrActionsDialog" aria-labelledby="qrActionsTitle">
-      <h2 id="qrActionsTitle">QR</h2>
-      <div class="row">
-        <button id="qrScanBtn" type="button" data-i18n="btn.qr_scan">QR-Code scannen</button>
-        <button id="qrDecodeBtn" class="secondary" type="button" data-i18n="title.decode">Offer dekodieren</button>
-        <form method="dialog">
-          <button class="secondary" type="submit" data-i18n="btn.close">Schließen</button>
-        </form>
-      </div>
-    </dialog>
 
     <div
       class="scannerModal"
@@ -3265,10 +3427,20 @@
         </div>
 
         <div class="row">
+          <button class="secondary galleryAction" id="scannerImageBtn" type="button" data-i18n-title="scanner.image_choose" data-i18n-aria-label="scanner.image_choose">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8" cy="8" r="1.5"></circle><path d="m21 15-5-5L5 21"></path></svg>
+            <span data-i18n="scanner.image_load">Bild laden</span>
+          </button>
+          <input id="scannerImageInput" type="file" accept="image/*" hidden>
+          <button class="secondary" id="scannerCameraBtn" type="button" data-i18n="scanner.camera_resume" hidden>Kamera starten</button>
+          <button class="secondary" id="scannerDecodeBtn" type="button" data-i18n="title.decode" hidden>Offer dekodieren</button>
           <button class="secondary" id="closeScannerBtn" type="button">
             <span data-i18n="scanner.close">Scanner schließen</span>
           </button>
         </div>
+
+        <p id="scannerImageStatus" class="scannerHint" role="status" aria-live="polite"></p>
+        <p class="scannerHint" data-i18n="scanner.image_local">Das Bild wird nur in diesem Browser ausgewertet.</p>
 
         <div class="scannerHint">
           <span id="scannerBottomHint" data-i18n="scanner.hint">
@@ -3523,6 +3695,7 @@
         "companionDevicesList",
       );
       let companionDevicesCache = [];
+      let companionRequirements = {onchain_min_version:"1.2.0"};
       let companionPairingExpiryTimer = null;
 
       // ------------------------------------------------------------------
@@ -3869,6 +4042,9 @@
       let statusTimer = null;
       let html5Qr = null;
       let scanTarget = "decode";
+      let scannerSession = 0;
+      let scannerImageBusy = false;
+      let scannerImageId = 0;
       let scannerZoomFeature = null;
       let scannerZoomTimer = null;
       let scannerZoomPendingValue = null;
@@ -3923,6 +4099,11 @@
       updateToastViewportPosition();
 
       function setStatus(message, type = "ok", persist = false) {
+        // Native modal dialogs sit above every normal z-index. Keep the shared
+        // toast in the active wallet dialog's layer while it is open.
+        const walletModal = document.getElementById("walletDialog");
+        const toastHost = walletModal?.open ? walletModal : document.body;
+        if (toastWrap && toastWrap.parentElement !== toastHost) toastHost.appendChild(toastWrap);
         updateToastViewportPosition();
         delete statusBar.dataset.i18n;
         delete statusBar.dataset.i18nParams;
@@ -4179,9 +4360,36 @@
       // Android Companion notifications
       // ------------------------------------------------------------------
 
+      function companionVersionInfo(device) {
+        const support=['ready','update_required'].includes(device.onchain_support)?device.onchain_support:'unknown';
+        const key={ready:'companion.onchain_ready',update_required:'companion.onchain_update',unknown:'companion.version_unknown'}[support];
+        const version=device.client?.version_name;
+        return {support,text:window.__t(key,{version:companionRequirements.onchain_min_version}),
+          version:version?window.__t('companion.version',{version}):''};
+      }
+
+      function companionDownloadLink() {
+        return `<a class="secondary" data-companion-download href="/bolt12-pay-companion.apk" download
+          style="display:inline-flex;align-items:center;padding:10px 14px;border:1px solid var(--border);border-radius:12px;color:var(--text);text-decoration:none;font-weight:600;white-space:normal;overflow-wrap:anywhere;">${escapeContactHtml(window.__t('nav.android_companion'))}</a>`;
+      }
+
+      function renderCompanionUpdateNotice(devices) {
+        const notice=document.getElementById('companionUpdateNotice');if(!notice) return;
+        const attention=devices.filter(device=>device.enabled && companionVersionInfo(device).support!=='ready');
+        notice.hidden=!attention.length;
+        if(!attention.length) {notice.replaceChildren();return;}
+        notice.innerHTML=`<strong>${escapeContactHtml(window.__t('companion.update_title'))}</strong>
+          <p>${escapeContactHtml(window.__t('companion.update_hint',{version:companionRequirements.onchain_min_version}))}</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            ${companionDownloadLink()}
+            <button type="button" class="secondary" data-companion-open>${escapeContactHtml(window.__t('companion.check_devices'))}</button>
+          </div>`;
+      }
+
       function renderCompanionDevices(items) {
         if (!companionDevicesList) return;
         const devices = Array.isArray(items) ? items : [];
+        renderCompanionUpdateNotice(devices);
         if (!devices.length) {
           companionDevicesList.innerHTML = `<div class="emptyState" data-i18n="companion.no_devices">${window.__t("companion.no_devices")}</div>`;
           return;
@@ -4194,6 +4402,7 @@
             const lastSuccess = device.last_success_at
               ? formatHistoryDate(Number(device.last_success_at) * 1000)
               : window.__t("companion.never");
+            const compatibility=companionVersionInfo(device);
             return `
               <div class="historyItem">
                 <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
@@ -4202,6 +4411,11 @@
                     <div class="historyMeta">${state} • ${escapeContactHtml(device.push_service || "")}</div>
                   </div>
                   <div class="historyMeta">${window.__t("companion.last_delivery")}: ${escapeContactHtml(lastSuccess)}</div>
+                </div>
+                <div class="companionVersionInfo" data-support="${compatibility.support}">
+                  ${compatibility.version?`<span>${escapeContactHtml(compatibility.version)}</span>`:''}
+                  <strong>${escapeContactHtml(compatibility.text)}</strong>
+                  ${compatibility.support!=='ready'?`<p>${escapeContactHtml(window.__t('companion.update_steps',{version:companionRequirements.onchain_min_version}))}</p>${companionDownloadLink()}`:''}
                 </div>
                 ${device.last_error ? `<div class="hint" style="margin-top:8px;">${window.__t("companion.last_error")}: ${escapeContactHtml(device.last_error)}</div>` : ""}
                 <div class="historyActions">
@@ -4224,6 +4438,7 @@
         if (!response.ok) {
           throw new Error(data.detail || window.__t("companion.load_failed"));
         }
+        companionRequirements=data.requirements || companionRequirements;
         companionDevicesCache = data.devices || [];
         renderCompanionDevices(companionDevicesCache);
         if (companionPushStatus) {
@@ -4238,6 +4453,10 @@
 
       async function createCompanionPairing() {
         if (!createCompanionPairingBtn) return;
+        if (window.location.protocol !== "https:") {
+          setStatus(window.__t("companion.https_hint"), "warn", true);
+          return;
+        }
         createCompanionPairingBtn.disabled = true;
         try {
           const response = await fetch("/api/admin/companion/pairing-token", {
@@ -4257,6 +4476,7 @@
             vapid: data.vapid_public_key,
             mode: "browser",
           });
+          if(data.client_info_supported) query.set("client_info","1");
           const pairingUri = `bolt12pay://pair?${query.toString()}`;
           openCompanionPairingLink.dataset.pairingUri = pairingUri;
           openCompanionPairingLink.hidden = false;
@@ -4823,8 +5043,13 @@
       }
 
       async function createNwcConnection() {
+        const backendId = window.LightningBackend?.id;
+        if (!backendId) {
+          setStatus(window.__t("backend.unavailable"), "error");
+          return;
+        }
         const payload = {
-          backend_id: window.LightningBackend?.id,
+          backend_id: backendId,
           name: (nwcNameInput?.value || "").trim() || "NWC Connection",
           relay_url:
             (nwcRelayInput?.value || "").trim() || "wss://relay.getalby.com/v1",
@@ -4992,7 +5217,7 @@
           return haystack.includes(query);
         });
       }
-      
+
       function escapeRegExp(text) {
         return text.replace(
           /[.*+?^${}()|[\]\\]/g,
@@ -5464,7 +5689,7 @@
 
         closeActivePaymentTypeDropdown();
         editContactEntries.replaceChildren();
-        
+
         lastPaymentTargetInput = null;
 
         const entries = editingContactDraft?.entries || [];
@@ -6358,6 +6583,9 @@
       function normalizeScannedText(raw) {
         let value = String(raw || "").trim();
 
+        // Keep every BIP21 parameter until the wallet parser has validated it.
+        if (/^bitcoin:(?!\?)/i.test(value) || /^(?:[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}|(?:bc1|tb1|bcrt1)[02-9ac-hj-np-z]{8,87})$/i.test(value)) return value;
+
         value = value.replace(/^lightning:/i, "");
         value = value.replace(/^bitcoin:\??/i, "");
 
@@ -6476,6 +6704,7 @@
         const value = normalizePaymentInput(raw).toLowerCase();
 
         if (!value) return "empty";
+        if (/^bitcoin:/i.test(value) || /^(?:[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}|(?:bc1|tb1|bcrt1)[02-9ac-hj-np-z]{8,87})$/i.test(value)) return "onchain";
         if (value.startsWith("lno")) return "bolt12";
         if (
           value.startsWith("lnbc") ||
@@ -6504,6 +6733,7 @@
           "lnurl",
           "ambiguous_address",
           "keysend",
+          "onchain",
         ];
 
         return supportedKinds.includes(kind) ? { target, kind } : null;
@@ -6516,6 +6746,7 @@
           lnurl: "history.lnurl",
           ambiguous_address: "history.lightning_address",
           keysend: "clipboard.node_pubkey",
+          onchain: "wallet.onchain",
         };
 
         return window.__t(translationKeys[kind] || "label.target");
@@ -6530,6 +6761,9 @@
         setStatus(
           window.__t("clipboard.inserted", {type: getClipboardPaymentTypeLabel(detected.kind)}),
         );
+        if (detected.kind === "onchain") {
+          window.dispatchEvent(new CustomEvent('wallet:open-onchain', {detail:{value:detected.target}}));
+        }
       }
 
       function isAndroidUserAgent() {
@@ -6749,11 +6983,18 @@
         }
       }
 
+      window.Bolt12CombinedActivity = true;
       const TX_HISTORY_PAGE_SIZE = 50;
       let txHistoryItems = [];
       let txHistoryHasMore = true;
       let txHistorySearchQuery = "";
       let txHistoryScope = 0;
+      let txHistoryTransferRevision = null;
+      let txHistoryRequestScope = null;
+      let txHistoryRequestPromise = null;
+      let txHistoryMutationRequest = null;
+      let txHistoryTransfersPartial = false;
+      let txHistoryTransfersUnavailable = false;
       function plainSatsValue(value) {
         const numericValue = Number(value);
         if (!Number.isFinite(numericValue)) return "0";
@@ -6824,9 +7065,11 @@
         offset = 0,
         searchQuery = txHistorySearchQuery,
       ) {
+        const scope = txHistoryScope;
         const params = new URLSearchParams({
           limit: String(TX_HISTORY_PAGE_SIZE),
           offset: String(offset),
+          include_transfers: "true",
         });
 
         if (searchQuery) {
@@ -6848,18 +7091,78 @@
           throw new Error(window.__t("history.load_failed"));
         }
 
-        return await readJsonOrThrow(response);
+        const data = await readJsonOrThrow(response);
+        if (scope !== txHistoryScope) return data;
+        const fiatParams = new URLSearchParams(params);
+        fiatParams.delete("include_transfers");
+
+        if (Number.isInteger(data.payment_offset) &&
+            Number.isInteger(data.payment_count)) {
+          fiatParams.set("activity_order", "true");
+          fiatParams.set("offset", String(data.payment_offset));
+          fiatParams.set("limit", String(data.payment_count));
+
+          if (data.payment_count > 0) {
+            window.Bolt12Wallet?.loadHistoryFiat(
+              fiatParams,
+              data.items.filter(item => item.type !== "transfer"),
+            );
+          }
+        } else {
+          window.Bolt12Wallet?.loadHistoryFiat(fiatParams, data.items);
+        }
+        return data;
       }
 
       function txHistoryIdentity(item) {
+        if (item.type === "transfer") {
+          return [item.backend_id, "transfer", item.onchain_txid].join("|");
+        }
         return [item.backend_id || "lnd-default", item.direction || "", item.payment_hash || ""].join("|");
       }
 
-      async function loadTxHistory() {
+      function updateTxHistoryTransferStatus(data) {
+        txHistoryTransfersPartial = Boolean(data.transfers_partial);
+        txHistoryTransfersUnavailable = Boolean(data.transfers_unavailable);
+      }
+
+      function runTxHistoryMutation(kind, operation) {
         const scope = txHistoryScope;
+        const current = txHistoryMutationRequest;
+
+        if (current?.scope === scope) {
+          if (current.kind === kind) return current.promise;
+          return current.promise.catch(() => null).then(() =>
+            scope === txHistoryScope
+              ? runTxHistoryMutation(kind, operation)
+              : null
+          );
+        }
+
+        const request = { scope, kind, promise: null };
+        txHistoryMutationRequest = request;
+        request.promise = (async () => operation(scope))()
+          .finally(() => {
+            if (txHistoryMutationRequest === request) {
+              txHistoryMutationRequest = null;
+            }
+          });
+        return request.promise;
+      }
+
+      async function refreshTxHistoryPage(scope) {
         const data = await fetchTxHistoryPage(0);
         if (scope !== txHistoryScope) return null;
+        updateTxHistoryTransferStatus(data);
         const newestItems = data.items || [];
+        const revision = data.transfer_revision ?? null;
+        const revisionChanged = revision !== txHistoryTransferRevision;
+        txHistoryTransferRevision = revision;
+
+        if (revisionChanged) {
+          txHistoryItems = [];
+          txHistoryHasMore = Boolean(data.has_more);
+        }
 
         if (!txHistoryItems.length) {
           txHistoryItems = newestItems;
@@ -6870,7 +7173,7 @@
 
           const olderItems = txHistoryItems.filter(
             (item) =>
-              !item.payment_hash ||
+              (!item.payment_hash && item.type !== "transfer") ||
               !newestHashes.has(txHistoryIdentity(item)),
           );
 
@@ -6880,39 +7183,53 @@
           ];
         }
 
-      if (txHistoryItems.length <= TX_HISTORY_PAGE_SIZE) {
-        txHistoryHasMore = Boolean(data.has_more);
-      }
-
-        return txHistoryItems;
-      }
-
-      async function loadMoreTxHistory() {
-        const scope = txHistoryScope;
-        const data = await fetchTxHistoryPage(txHistoryItems.length);
-        if (scope !== txHistoryScope) return null;
-        const newItems = data.items || [];
-
-        const existingHashes = new Set(
-          txHistoryItems.map(txHistoryIdentity),
-        );
-
-        for (const item of newItems) {
-          if (
-            !item.payment_hash ||
-            !existingHashes.has(txHistoryIdentity(item))
-          ) {
-            txHistoryItems.push(item);
-
-            if (item.payment_hash) {
-              existingHashes.add(txHistoryIdentity(item));
-            }
-          }
+        if (txHistoryItems.length <= TX_HISTORY_PAGE_SIZE) {
+          txHistoryHasMore = Boolean(data.has_more);
         }
 
-        txHistoryHasMore = Boolean(data.has_more);
-
         return txHistoryItems;
+      }
+
+      function loadTxHistory() {
+        return runTxHistoryMutation(
+          "refresh",
+          refreshTxHistoryPage,
+        );
+      }
+
+      function loadMoreTxHistory() {
+        return runTxHistoryMutation("more", async (scope) => {
+          const data = await fetchTxHistoryPage(txHistoryItems.length);
+          if (scope !== txHistoryScope) return null;
+          if ((data.transfer_revision ?? null) !== txHistoryTransferRevision) {
+            return refreshTxHistoryPage(scope);
+          }
+
+          updateTxHistoryTransferStatus(data);
+
+          const newItems = data.items || [];
+
+          const existingHashes = new Set(
+            txHistoryItems.map(txHistoryIdentity),
+          );
+
+          for (const item of newItems) {
+            if (
+              (!item.payment_hash && item.type !== "transfer") ||
+              !existingHashes.has(txHistoryIdentity(item))
+            ) {
+              txHistoryItems.push(item);
+
+              if (item.payment_hash || item.type === "transfer") {
+                existingHashes.add(txHistoryIdentity(item));
+              }
+            }
+          }
+
+          txHistoryHasMore = Boolean(data.has_more);
+
+          return txHistoryItems;
+        });
       }
 
       async function syncTxHistory() {
@@ -6945,16 +7262,47 @@
       }
 
       window.renderTxHistory = async function renderTxHistory() {
-        const items = await loadTxHistory();
-        if (items) renderTxHistoryItems(items);
+        const scope = txHistoryScope;
+        if (txHistoryRequestScope === scope) return txHistoryRequestPromise;
+
+        txHistoryRequestScope = scope;
+        const request = (async () => {
+          try {
+            const items = await loadTxHistory();
+            if (items) renderTxHistoryItems(items);
+            return items;
+          } finally {
+            if (txHistoryRequestScope === scope) {
+              txHistoryRequestScope = null;
+              txHistoryRequestPromise = null;
+            }
+          }
+        })();
+        txHistoryRequestPromise = request;
+        return request;
       };
 
       function renderTxHistoryItems(items) {
 
         const list = document.getElementById("txHistoryList");
+        const activityStatus = document.getElementById("txHistoryStatus");
+        const activityStatusKey = txHistoryTransfersUnavailable
+          ? "history.phoenix_transfers_unavailable"
+          : txHistoryTransfersPartial
+            ? "history.phoenix_transfers_partial"
+            : null;
+        if (activityStatus) {
+          activityStatus.hidden = !activityStatusKey;
+          const message = activityStatusKey ? window.__t(activityStatusKey) : "";
+          if (activityStatus.textContent !== message) activityStatus.textContent = message;
+        }
 
         const loadMoreBtn = document.getElementById("loadMoreTxHistoryBtn");
-        if (loadMoreBtn) loadMoreBtn.style.display = txHistoryHasMore ? "" : "none";
+        if (loadMoreBtn) {
+          loadMoreBtn.style.display = txHistoryHasMore ? "" : "none";
+          loadMoreBtn.disabled = txHistoryMutationRequest?.scope === txHistoryScope
+            && txHistoryMutationRequest.kind === "more";
+        }
 
         const openTxDetails = new Set(
           Array.from(list.querySelectorAll("details.txDetailsRoot[open]"))
@@ -6975,11 +7323,18 @@
           empty.className = "emptyState";
           empty.textContent = window.__t("history.no_transactions");
           list.appendChild(empty);
+
           return;
         }
-        
+
         console.time("render tx");
         for (const item of items) {
+          if (item.type === "transfer") {
+            const row = window.Bolt12Wallet?.renderLightningTransfer(item);
+            if (row) list.appendChild(row);
+            continue;
+          }
+
           const div = document.createElement("div");
           div.className = "historyItem";
 
@@ -6987,6 +7342,8 @@
           const arrow = isIncoming ? "↓" : "↑";
           const arrowClass = isIncoming ? "txIncoming" : "txOutgoing";
           const timestamp = formatTxTimestamp(item);
+          div.historyTimestamp =
+            Date.parse(timestamp.iso || '') || 0;
           // Everything below is interpolated into innerHTML. Item fields come
           // from the wallet backend and include payer-chosen text (LNURL
           // comments, memos, payer notes), so every value must be escaped.
@@ -7022,7 +7379,7 @@
           const repeatTargetCandidate = item.method === "keysend"
             ? raw.target || item.counterparty || item.identifier || raw.destination || ""
             : displayTarget;
-          const detectedRepeatTarget = item.direction === "outgoing"
+          const detectedRepeatTarget = item.direction === "outgoing" && item.status !== "pending"
             ? detectClipboardPaymentTarget(repeatTargetCandidate)
             : null;
           const repeatTarget = detectedRepeatTarget?.kind !== "bolt11"
@@ -7074,7 +7431,7 @@
             zap: `⚡ ${window.__t("history.nostr_zap")}`,
             mining: `⛏ ${window.__t("history.mining")}`,
             donation: `❤️ ${window.__t("history.donation")}`,
-          }[method] || esc(method || window.__t("history.unknown_method"));
+          }[method] || esc(method && method !== "unknown" ? method : window.__t("history.unknown_method"));
 
           const statusLabel = {
             settled: `✅ ${window.__t("history.settled")}`,
@@ -7170,6 +7527,7 @@
                     title="${esc(window.__t("history.copy_amount", { amount: amountClipboardValue }))}"
                     aria-label="${esc(window.__t("history.copy_amount", { amount: amountClipboardValue }))}"
                   >${esc(amountClipboardValue)} sats</button>
+                  <span class="txFiatCurrent" data-wallet-current data-amount-sat="${esc(amountClipboardValue)}"></span>
                 </div>
 
                 <div class="txMeta">
@@ -7253,6 +7611,14 @@
 
               <div class="txDetailsBody">
 
+              <div class="walletHistorical" data-wallet-historical="${escapeContactHtml(txHistoryIdentity(item))}" data-payment-status="${escapeContactHtml(item.status || '')}"></div>
+
+              ${item.status === 'pending' && item.direction === 'outgoing'
+                && item.backend_id === 'lnd-default'
+                && /^(?:[0-9a-f]{64}|(?:bip353|bolt12)-outgoing-(?:[0-9]{1,12}|[0-9a-f]{32}))$/.test(paymentHash)
+                ? '<button type="button" class="secondary" data-lnd-payment-check data-i18n="backend.check_payment">'
+                    + window.__t('backend.check_payment') + '</button>' : ''}
+
               ${paymentRequest ? `
               <details class="txSubDetails" data-sub-key="${txKeyAttr}|invoice" ${openTxSubDetails.has(txKey + "|invoice") ? "open" : ""}>
                 <summary>${window.__t("history.invoice")} (BOLT11)</summary>
@@ -7296,6 +7662,64 @@
             rootDetails.dataset.backendId = item.backend_id || 'lnd-default';
             rootDetails.tabIndex = -1;
           }
+          const checkPayment = div.querySelector('[data-lnd-payment-check]');
+          if (checkPayment) checkPayment.onclick = async () => {
+            checkPayment.disabled = true;
+            const scope = txHistoryScope;
+            const status = document.getElementById('lndPaymentCheckStatus');
+            status.textContent = window.__t('backend.working');
+            try {
+              const result = await window.LightningBackend.checkLndPayment(paymentHash);
+              if (scope !== txHistoryScope) return;
+              const key = {
+                lnd_reconcile_changed: 'backend.lnd_reconcile_changed',
+                lnd_reconcile_settled: 'backend.lnd_reconcile_settled',
+                lnd_reconcile_failed: 'backend.lnd_reconcile_failed',
+                lnd_reconcile_inflight: 'backend.lnd_reconcile_inflight',
+                lnd_reconcile_absent: 'backend.lnd_reconcile_absent',
+                lnd_reconcile_identity: 'backend.lnd_reconcile_identity',
+                lnd_reconcile_no_hash: 'backend.lnd_reconcile_no_hash',
+              }[result.code] || 'backend.lnd_reconcile_unknown';
+              status.textContent = window.__t(key);
+              if (['lnd_reconcile_settled', 'lnd_reconcile_failed', 'lnd_reconcile_changed'].includes(result.code)) {
+                // Fetch this hash even when the user opened it on an older page.
+                const identity = txHistoryIdentity(item);
+                const {items: checked} = await fetchTxHistoryPage(0, paymentHash);
+                if (scope !== txHistoryScope) return;
+                const latest = checked.find(entry => txHistoryIdentity(entry) === identity);
+                txHistoryItems = latest ? txHistoryItems.map(entry =>
+                  txHistoryIdentity(entry) === identity ? latest : entry)
+                  : txHistoryItems.filter(entry => txHistoryIdentity(entry) !== identity);
+                const anchorTop = rootDetails?.isConnected
+                  ? rootDetails.getBoundingClientRect().top : null;
+                const restoreFocus = rootDetails?.contains(document.activeElement);
+                renderTxHistoryItems(txHistoryItems);
+                const replacement = Array.from(
+                  document.querySelectorAll('#txHistoryList .txDetailsRoot')
+                ).find(el =>
+                  el.dataset.paymentHash === String(paymentHash).toLowerCase()
+                  && el.dataset.backendId === (item.backend_id || 'lnd-default')
+                  && el.dataset.direction === (item.direction || '')
+                );
+                if (replacement && anchorTop !== null) {
+                  window.scrollBy({
+                    top: replacement.getBoundingClientRect().top - anchorTop,
+                    behavior: 'instant'
+                  });
+                  if (restoreFocus) replacement.focus({preventScroll: true});
+                }
+              }
+            } catch (error) {
+              if (scope === txHistoryScope) status.textContent = error.message;
+            } finally {
+              checkPayment.disabled = false;
+            }
+            if (scope === txHistoryScope) {
+              window.dispatchEvent(new CustomEvent('lightning:toast', {
+                detail: {message: status.textContent, type: 'info'}
+              }));
+            }
+          };
 
           const amountButton = div.querySelector(".txAmount");
           amountButton?.addEventListener("click", async (event) => {
@@ -7378,6 +7802,7 @@
           console.timeEnd("render tx");
         }
 
+
       }
 
       let txHistoryRefreshTimer = null;
@@ -7389,8 +7814,9 @@
         ?.addEventListener("click", async () => {
           const btn = document.getElementById("loadMoreTxHistoryBtn");
 
-          if (!btn || !txHistoryHasMore) return;
+          if (!btn || btn.disabled || !txHistoryHasMore) return;
 
+          const scope = txHistoryScope;
           btn.disabled = true;
 
           try {
@@ -7399,7 +7825,7 @@
           } catch (error) {
             console.error("Failed to load older tx history:", error);
           } finally {
-            btn.disabled = false;
+            if (scope === txHistoryScope) btn.disabled = false;
           }
         });
 
@@ -7415,6 +7841,8 @@
         txHistoryScope += 1;
         txHistoryItems = [];
         txHistoryHasMore = false;
+        txHistoryTransfersPartial = false;
+        txHistoryTransfersUnavailable = false;
         renderTxHistoryItems(txHistoryItems);
 
         try {
@@ -7456,10 +7884,13 @@
           params.set("before", String(end.getTime() / 1000));
         }
 
+        const exportScope = txHistoryScope;
+        const exportWallet = txHistoryWallet.value;
         const button = event.submitter || txHistoryExportForm.querySelector("button");
         status.hidden = true;
         button.disabled = true;
         try {
+          params.set("include_transfers", "true");
           const response = await fetch("/api/tx-history/export.csv?" + params, {
             credentials: "same-origin",
             cache: "no-store",
@@ -7468,12 +7899,38 @@
             throw new Error("Activity export failed");
           }
 
+          const transfersPartial =
+            response.headers.get("X-Activity-Transfers-Partial") === "true";
+          const transfersUnavailable =
+            response.headers.get("X-Activity-Transfers-Unavailable") === "true";
+
           const url = URL.createObjectURL(await response.blob());
           const link = document.createElement("a");
           link.href = url;
           link.download = "bolt12-pay-activity.csv";
           link.click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
+          const statusKey = transfersUnavailable
+            ? "history.export_phoenix_unavailable"
+            : transfersPartial
+              ? "history.export_phoenix_partial"
+              : null;
+          // Avoid repeating a warning already shown in the activity.
+          const sameScope =
+            exportScope === txHistoryScope &&
+            exportWallet === txHistoryWallet.value;
+
+          const alreadyVisible = sameScope && (
+            transfersUnavailable
+              ? txHistoryTransfersUnavailable
+              : transfersPartial &&
+                txHistoryTransfersPartial &&
+                !txHistoryTransfersUnavailable
+          );
+
+          const showWarning = Boolean(statusKey && !alreadyVisible);
+          status.textContent = showWarning ? window.__t(statusKey) : "";
+          status.hidden = !showWarning;
         } catch (error) {
           status.textContent = window.__t("history.export_failed");
           status.hidden = false;
@@ -7487,11 +7944,14 @@
 
       txHistorySection?.addEventListener("toggle", async () => {
         if (!txHistorySection.open) {
+          document.getElementById('lndPaymentCheckStatus').textContent = '';
           clearTimeout(txHistorySearchTimer);
           txHistoryScope += 1;
           txHistoryItems = [];
           txHistoryHasMore = true;
           txHistorySearchQuery = "";
+          txHistoryTransfersPartial = false;
+          txHistoryTransfersUnavailable = false;
 
         if (txHistorySearchInput) {
           txHistorySearchInput.value = "";
@@ -7510,6 +7970,7 @@
         stopTxHistoryAutoRefresh();
 
         txHistoryRefreshTimer = setInterval(async () => {
+            if (!txHistorySection.open || document.hidden) return;
             try {
                 await window.renderTxHistory();
             } catch (e) {
@@ -7664,6 +8125,8 @@
             : minimum ? window.__t("history.minimum", {amount: minimum[1]}) : storedAmount;
 
           meta.textContent = `${createdAt ? formatHistoryDate(createdAt) : item.timeText || ""} · ${amountText}${item.label ? " · " + item.label : ""}`;
+          const backend = item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND';
+          meta.textContent += ' · ' + window.__t('history.original_backend', {backend});
           const offer = document.createElement("div");
           offer.className = "mono copyable";
           offer.title = window.__t("hint.tap_copy");
@@ -7819,7 +8282,7 @@
           historyList.appendChild(wrap);
         }
       }
-      
+
 
       async function readJsonOrThrow(response) {
         const rawText = await response.text();
@@ -8685,7 +9148,10 @@
       function applyScanResult(rawValue) {
         if (!scannerModal.classList.contains("show")) return;
 
-        const value = normalizeScannedText(rawValue);
+        const original = String(rawValue || '').trim();
+        const onchain = scanTarget !== 'lnurl' && (/^bitcoin:(?!\?)/i.test(original) ||
+          /^(?:[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}|(?:bc1|tb1|bcrt1)[02-9ac-hj-np-z]{8,87})$/i.test(original));
+        const value = scanTarget === 'onchain' || onchain ? original : normalizeScannedText(rawValue);
         if (!value) {
           setStatus(window.__t("toast.qr_content_unreadable"), "error", true);
           return;
@@ -8693,7 +9159,11 @@
 
         void closeScanner();
 
-        if (scanTarget === "lnurl") {
+        if (scanTarget === 'onchain') {
+          window.dispatchEvent(new CustomEvent('wallet:scanned', {detail: {value}}));
+        } else if (onchain) {
+          window.dispatchEvent(new CustomEvent('wallet:open-onchain', {detail: {value}}));
+        } else if (scanTarget === "lnurl") {
           const field = document.getElementById('phoenixLnurl');
           if (field) { field.value = value; field.focus(); }
         } else if (scanTarget === "pay") {
@@ -8708,19 +9178,72 @@
       }
 
       window.addEventListener('lightning:scan-lnurl', () => openScanner('lnurl'));
-      async function openScanner(target) {
+      window.addEventListener('wallet:scan', () => openScanner('onchain'));
+      async function scanImageFile(event) {
+        const file=event.target.files?.[0];event.target.value='';
+        if(!file || scannerImageBusy) return;
+        const status=document.getElementById('scannerImageStatus');
+        if(file.size>15*1024*1024 || file.type && !file.type.startsWith('image/')) {
+          status.textContent=window.__t('scanner.image_invalid');return;
+        }
+        const session=scannerSession,button=document.getElementById('scannerImageBtn');
+        scannerImageBusy=true;button.disabled=true;
+        document.getElementById('scannerDecodeBtn').disabled=true;
+        document.getElementById('scannerCameraBtn').disabled=true;
+        status.textContent=window.__t('scanner.image_reading');
+        const container=document.createElement('div');container.id='scannerImageReader-'+(++scannerImageId);container.hidden=true;
+        document.body.appendChild(container);
+        let reader;
+        try {
+          if(typeof Html5Qrcode==='undefined') throw new Error('qr-library-unavailable');
+          if(html5Qr?.isScanning) await html5Qr.stop();
+          if(session!==scannerSession || !scannerModal.classList.contains('show')) return;
+          // A separate decoder keeps a late image result isolated from a
+          // reopened camera scanner. The image is never sent to the server.
+          reader=new Html5Qrcode(container.id);
+          const value=await reader.scanFile(file,false);
+          if(session===scannerSession && scannerModal.classList.contains('show')) applyScanResult(value);
+        } catch(_) {
+          if(session===scannerSession && scannerModal.classList.contains('show')) status.textContent=window.__t('scanner.image_failed');
+        } finally {
+          try {await reader?.clear();}catch(_) {}
+          container.remove();
+          if(session===scannerSession) {
+            scannerImageBusy=false;button.disabled=false;
+            document.getElementById('scannerDecodeBtn').disabled=decodeBtn.disabled;
+            const camera=document.getElementById('scannerCameraBtn');camera.disabled=false;camera.hidden=false;
+          }
+        }
+      }
+
+      function updateScannerMode(target) {
+        scanTarget = target;
+        scannerTitle.dataset.i18n = target === 'onchain' ? 'wallet.send' : target === "lnurl" ? "backend.lnurl_tools" : target === "pay" ? "scanner.subtitle.pay" : "scanner.subtitle.decode";
+        scannerTitle.textContent = window.__t(scannerTitle.dataset.i18n);
+        const action = document.getElementById('scannerDecodeBtn');
+        action.hidden = target !== 'pay';
+        action.disabled = scannerImageBusy || decodeBtn.disabled;
+      }
+
+      async function openScanner(target, camera = true) {
         if (target === "decode" && decodeBtn.disabled) return;
 
         scanTarget = target;
-        scannerTitle.dataset.i18n = target === "lnurl" ? "backend.lnurl_tools" : target === "pay" ? "scanner.subtitle.pay" : "scanner.subtitle.decode";
-        scannerTitle.textContent = window.__t(scannerTitle.dataset.i18n);
+        const session=++scannerSession;
+        scannerImageBusy=false;
+        document.getElementById('scannerImageBtn').disabled=false;
+        document.getElementById('scannerImageStatus').textContent='';
+        document.getElementById('scannerCameraBtn').hidden=true;
+        scannerModal.classList.add("show");
+        scannerModal.setAttribute("aria-hidden", "false");
+        updateScannerMode(target);
 
         if (
-          !window.isSecureContext &&
+          camera && !window.isSecureContext &&
           location.hostname !== "localhost" &&
           location.hostname !== "127.0.0.1"
         ) {
-          setStatus(window.__t("toast.qr_https_required"), "error", true);
+          document.getElementById('scannerImageStatus').textContent=window.__t('toast.qr_https_required');
           return;
         }
 
@@ -8728,9 +9251,11 @@
         scannerModal.setAttribute("aria-hidden", "false");
 
         if (typeof Html5Qrcode === "undefined") {
-          setStatus(window.__t("toast.qr_lib_missing"), "error", true);
+          document.getElementById('scannerImageStatus').textContent=window.__t('toast.qr_lib_missing');
           return;
         }
+
+        if(!camera) {document.getElementById('scannerCameraBtn').hidden=false;return;}
 
         try {
           scannerReader.style.display = "block";
@@ -8740,32 +9265,35 @@
             html5Qr = new Html5Qrcode("scannerReader");
           }
 
-          await html5Qr.start(
+          const cameraReader=html5Qr;
+          await cameraReader.start(
             { facingMode: "environment" },
             {
               fps: 10,
               aspectRatio: 4 / 3,
             },
             (decodedText) => {
-              applyScanResult(decodedText);
+              if(session===scannerSession && !scannerImageBusy) applyScanResult(decodedText);
             },
             () => {},
           );
 
+          if(session!==scannerSession || scannerImageBusy) {
+            if(cameraReader.isScanning) await cameraReader.stop();
+            return;
+          }
           configureScannerCameraControls();
         } catch (error) {
+          if(session!==scannerSession || scannerImageBusy) return;
           const message = errorToMessage(error);
-          closeScanner(false);
+          const status=document.getElementById('scannerImageStatus');
+          document.getElementById('scannerCameraBtn').hidden=false;
           if (/permission|NotAllowedError/i.test(message)) {
-            setStatus(window.__t("toast.camera_denied"), "error", true);
+            status.textContent=window.__t('toast.camera_denied');
           } else if (/https|secure/i.test(message)) {
-            setStatus(window.__t("toast.qr_https_required"), "error", true);
+            status.textContent=window.__t('toast.qr_https_required');
           } else {
-            setStatus(
-              window.__t("scanner.start_failed", {message}),
-              "error",
-              true,
-            );
+            status.textContent=window.__t('scanner.start_failed',{message});
           }
         }
       }
@@ -9018,8 +9546,12 @@
       }
 
       async function closeScanner(showMessage = false) {
+        scannerSession++;
+        scannerImageBusy=false;
+        document.getElementById('scannerImageInput').value='';
         scannerModal.classList.remove("show");
         scannerModal.setAttribute("aria-hidden", "true");
+        if (scanTarget === 'onchain') window.dispatchEvent(new Event('wallet:scanner-closed'));
 
         if (html5Qr) {
           try {
@@ -9054,6 +9586,11 @@
       document
         .getElementById("createOfferBtn")
         .addEventListener("click", async () => {
+          const backendId = window.LightningBackend?.id;
+          if (!backendId) {
+            setStatus(window.__t("backend.unavailable"), "error");
+            return;
+          }
           const amountValue = amountInput.value.trim();
           const descriptionValue = messageInput.value.trim() || "BOLT12 Pay";
           const payload = { description: descriptionValue };
@@ -9072,7 +9609,7 @@
                 "Content-Type": "application/json",
                 "X-CSRF-Token": getCookie("csrf_token"),
               },
-              body: JSON.stringify({ ...payload, backend_id: window.LightningBackend?.id }),
+              body: JSON.stringify({ ...payload, backend_id: backendId }),
             });
 
             const data = await readJsonOrThrow(response);
@@ -9131,22 +9668,6 @@
         );
       });
 
-      document
-        .getElementById("useCurrentOfferBtn")
-        .addEventListener("click", () => {
-          const currentOffer = getCurrentOffer();
-          if (!currentOffer) {
-            payOfferInput.value = DEFAULT_ADDRESS;
-            payOfferInput.dispatchEvent(new Event("input", { bubbles: true }));
-            setStatus(window.__t("toast.no_offer_default_used"));
-            return;
-          }
-
-          payOfferInput.value = currentOffer;
-          payOfferInput.dispatchEvent(new Event("input", { bubbles: true }));
-          setStatus(window.__t("toast.use_current_offer"));
-        });
-
       function setUiText(element, key, values) {
         element.dataset.i18n = key;
         if (values) element.dataset.i18nParams = JSON.stringify(values);
@@ -9155,6 +9676,11 @@
       }
 
       async function payBolt12Flow() {
+        const backendId = window.LightningBackend?.id;
+        if (!backendId) {
+          setStatus(window.__t("backend.unavailable"), "error");
+          return;
+        }
         const offer = normalizePaymentInput(payOfferInput.value);
         const amountSat = payAmountInput.value.trim();
         const payerNote = payerNoteInput.value.trim();
@@ -9190,7 +9716,7 @@
               "Content-Type": "application/json",
               "X-CSRF-Token": getCookie("csrf_token"),
             },
-            body: JSON.stringify({ ...payload, backend_id: window.LightningBackend?.id }),
+            body: JSON.stringify({ ...payload, backend_id: backendId }),
           });
 
           const data = await readJsonOrThrow(response);
@@ -9283,6 +9809,11 @@
 
 
       async function payLnurlFlow() {
+        const backendId = window.LightningBackend?.id;
+        if (!backendId) {
+          setStatus(window.__t("backend.unavailable"), "error");
+          return;
+        }
         const lnurl = normalizePaymentInput(payOfferInput.value);
         const amountSat = payAmountInput.value.trim();
         const payerNote = payerNoteInput.value.trim();
@@ -9313,7 +9844,7 @@
               "X-CSRF-Token": getCookie("csrf_token"),
             },
             body: JSON.stringify({
-              backend_id: window.LightningBackend?.id,
+              backend_id: backendId,
               lnurl,
               amount_sat: Number(amountSat),
               comment: payerNote || null,
@@ -9346,7 +9877,8 @@
       }
 
       async function payBolt11Flow() {
-        if (!window.LightningBackend?.id) {
+        const backendId = window.LightningBackend?.id;
+        if (!backendId) {
           setStatus(window.__t("backend.unavailable"), "error");
           return;
         }
@@ -9372,7 +9904,7 @@
               "Content-Type": "application/json",
               "X-CSRF-Token": getCookie("csrf_token"),
             },
-            body: JSON.stringify({ invoice, backend_id: window.LightningBackend?.id, amount_sat: Number(payAmountInput.value) || null }),
+            body: JSON.stringify({ invoice, backend_id: backendId, amount_sat: Number(payAmountInput.value) || null }),
           });
           const data = await readJsonOrThrow(response);
           const parsed = safeJsonParse(data?.raw_output);
@@ -9452,6 +9984,11 @@
 
         const rawInput = payOfferInput.value.trim();
         const kind = detectPaymentType(rawInput);
+
+        if (kind === "onchain") {
+          await window.Bolt12Wallet?.openTarget(rawInput, payAmountInput.value.trim());
+          return;
+        }
 
         // BOLT11 → Betrag kommt aus Invoice
         // Default (immer zuerst!)
@@ -9578,6 +10115,11 @@
       });
 
       async function payAddressFlow() {
+        const backendId = window.LightningBackend?.id;
+        if (!backendId) {
+          setStatus(window.__t("backend.unavailable"), "error");
+          return;
+        }
         const target = normalizePaymentInput(payOfferInput.value);
         const amountSat = payAmountInput.value.trim();
         const payerNote = payerNoteInput.value.trim();
@@ -9606,6 +10148,10 @@
             setStatus(window.__t("pay.method.cancelled"), "warn");
             return;
           }
+          if (window.LightningBackend?.id !== backendId) {
+            setStatus(window.__t("backend.lnd_error_stale"), "error");
+            return;
+          }
 
           setUiText(btn, "pay.method.paying");
           const response = await fetch("/api/pay-address", {
@@ -9615,7 +10161,7 @@
               "X-CSRF-Token": getCookie("csrf_token"),
             },
             body: JSON.stringify({
-              backend_id: window.LightningBackend?.id,
+              backend_id: backendId,
               target,
               amount_sat: Number(amountSat),
               payer_note: payerNote || null,
@@ -9658,6 +10204,11 @@
         }
       }
       async function decodeOffer() {
+        const backendId = window.LightningBackend?.id;
+        if (!backendId) {
+          setStatus(window.__t("backend.unavailable"), "error");
+          return;
+        }
         if (decodeBtn.disabled) return;
 
         const offer = normalizeScannedText(decodeInput.value);
@@ -9675,7 +10226,7 @@
           const response = await fetch("/api/decode-offer", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ offer, backend_id: window.LightningBackend?.id }),
+            body: JSON.stringify({ offer, backend_id: backendId }),
           });
 
           const data = await readJsonOrThrow(response);
@@ -9834,21 +10385,23 @@
           );
         });
 
-      const qrActionsDialog = document.getElementById("qrActionsDialog");
-      document.getElementById("qrActionsBtn").addEventListener("click", () => {
-        qrActionsDialog.showModal();
-      });
-
-      document.getElementById("qrScanBtn").addEventListener("click", async () => {
-        qrActionsDialog.close();
+      document.getElementById("qrActionsBtn").addEventListener("click", async () => {
         await openScanner("pay");
       });
 
-      document.getElementById("qrDecodeBtn").addEventListener("click", async () => {
-        qrActionsDialog.close();
+      document.getElementById('scannerImageBtn').addEventListener('click',()=>document.getElementById('scannerImageInput').click());
+      document.getElementById('scannerImageInput').addEventListener('change',scanImageFile);
+      document.getElementById('scannerCameraBtn').addEventListener('click',()=>{if(!scannerImageBusy) void openScanner(scanTarget);});
+
+      document.getElementById("scannerDecodeBtn").addEventListener("click", () => {
+        if (!scannerModal.classList.contains("show")
+            || scanTarget !== "pay"
+            || scannerImageBusy
+            || decodeBtn.disabled) return;
+
         document.getElementById("offerDecodeDetails").open = true;
         decodeInput.scrollIntoView({ block: "center" });
-        await openScanner("decode");
+        updateScannerMode("decode");
       });
 
       document
@@ -9929,11 +10482,15 @@
         const view = params.get('view');
         const sectionId = view === 'notifications' ? 'android-notifications' :
           view === 'activity' ? 'txHistorySection' :
+          view === 'onchain' ? 'onchainActivitySection' :
           view === 'liquidity' ? 'liquiditySection' :
           window.location.hash === '#android-notifications' ? 'android-notifications' : null;
         if (!sectionId) return;
         const payment = params.get('payment');
         const paymentBackend = params.get('backend');
+        if (view === 'activity' && params.get('wallet') === 'lnd' && txHistoryWallet) {
+          txHistoryWallet.value = 'lnd';
+        }
         if (view === 'activity' && payment && /^[0-9a-f]{64}$/i.test(payment)) {
           const targetHash = payment.toLowerCase();
           const targetWallet = paymentBackend === 'lnd' || paymentBackend === 'phoenixd'
@@ -9991,6 +10548,9 @@
       }
 
       function initAdminPageUi() {
+        document.getElementById('companionUpdateNotice')?.addEventListener('click',event=>{
+          if(event.target.closest('[data-companion-open]')) openPaySection('android-notifications');
+        });
         createCompanionPairingBtn?.addEventListener(
           "click",
           createCompanionPairing,
@@ -10000,7 +10560,7 @@
           if (pairingUri) window.location.href = pairingUri;
         });
         window.addEventListener("focus", () => {
-          if (companionPushSection?.open) {
+          if (companionPushSection?.open || document.getElementById("companionUpdateNotice")?.hidden===false) {
             loadCompanionDevices().catch((error) =>
               console.error("Companion device refresh failed", error),
             );
@@ -10018,6 +10578,11 @@
         document.getElementById('activityShortcutBtn').addEventListener('click', () => {
           openPaySection('txHistorySection');
         });
+        setInterval(()=>{
+          if(!document.hidden && (companionPushSection?.open || document.getElementById('companionUpdateNotice')?.hidden===false)) {
+            loadCompanionDevices().catch(()=>{});
+          }
+        },30000);
         void openRequestedPayView();
           initNwcUi();
 
@@ -10089,6 +10654,12 @@
 
         document
           .getElementById("openConsoleBtn")
+          ?.addEventListener("click", () => {
+            window.location.href = "/app";
+          });
+
+        document
+          .getElementById("topConsoleBtn")
           ?.addEventListener("click", () => {
             window.location.href = "/app";
           });
@@ -10222,5 +10793,6 @@
         }
       });
     </script>
+
   </body>
 </html>

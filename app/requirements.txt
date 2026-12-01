@@ -2,6 +2,7 @@ fastapi
 uvicorn[standard]
 dnspython
 httpx
+certifi
 qrcode[pil]
 bech32
 coincurve==20.0.0

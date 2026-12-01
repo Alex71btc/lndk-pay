@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
@@ -84,6 +85,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         appResumed = true;
+        PushApi.reportClient(this);
         if (pairingUiRequested && serverSettings != null) {
             String url = serverSettings.load();
             showSettingsScreen(url == null ? "" : url);
@@ -139,6 +141,7 @@ public final class MainActivity extends Activity {
                     pairingLink.vapidPublicKey,
                     Build.MANUFACTURER + " " + Build.MODEL,
                     pairingLink.browserPairing);
+            pushSettings.setClientInfoSupported(pairingLink.clientInfoSupported);
             pairingUiRequested = true;
             autoBrowserHandoff = pairingLink.browserPairing;
             browserHandoffDeadline = SystemClock.uptimeMillis() + 30000L;
@@ -258,6 +261,11 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettingsScreen(String currentServerUrl) {
+        showSettingsScreen(currentServerUrl, 0, 0);
+    }
+
+    private void showSettingsScreen(String currentServerUrl, int reportMessage, int scrollPosition) {
+        ScrollView scroll = new ScrollView(this);
         int padding = dp(24);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -441,11 +449,27 @@ public final class MainActivity extends Activity {
 
         Button refreshStatusButton = new Button(this);
         refreshStatusButton.setText(R.string.push_refresh_status);
+        TextView reportStatus = text("", 14, Color.rgb(200, 208, 224));
+        reportStatus.setPadding(dp(8), dp(6), dp(8), dp(8));
+        reportStatus.setVisibility(reportMessage == 0 ? View.GONE : View.VISIBLE);
+        if (reportMessage != 0) {
+            reportStatus.setText(reportMessage);
+            reportStatus.setTextColor(reportMessage == R.string.push_report_success
+                    ? Color.rgb(110, 220, 156) : Color.rgb(255, 180, 100));
+        }
         refreshStatusButton.setOnClickListener(ignored -> {
-            String url = serverSettings.load();
-            showSettingsScreen(url == null ? "" : url);
+            refreshStatusButton.setEnabled(false);
+            reportStatus.setText(R.string.push_report_pending);
+            reportStatus.setTextColor(Color.rgb(200, 208, 224));
+            reportStatus.setVisibility(View.VISIBLE);
+            PushApi.reportClient(this, message -> {
+                if (isFinishing() || isDestroyed() || !reportStatus.isAttachedToWindow()) return;
+                String url = serverSettings.load();
+                showSettingsScreen(url == null ? "" : url, message, scroll.getScrollY());
+            });
         });
         content.addView(refreshStatusButton);
+        content.addView(reportStatus);
 
         Button managePairingButton = new Button(this);
         managePairingButton.setText(R.string.push_manage_pairing);
@@ -470,9 +494,9 @@ public final class MainActivity extends Activity {
         safety.setPadding(0, dp(18), 0, 0);
         content.addView(safety);
 
-        ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
         setContentView(scroll);
+        if (scrollPosition > 0) scroll.post(() -> scroll.scrollTo(0, scrollPosition));
     }
 
     private void showMessageScreen(String titleText, String messageText) {
@@ -530,6 +554,9 @@ public final class MainActivity extends Activity {
                 throw new IllegalStateException("Unknown browser action");
             }
 
+            if (pushSettings.clientInfoSupported() && ("pair".equals(operation) || "renew".equals(operation))) {
+                payload.put("client", PushApi.clientInfo(this));
+            }
             String encrypted = BrowserPairingEnvelope.encrypt(
                     payload.toString(), pushSettings.vapidPublicKey());
 

@@ -24,7 +24,12 @@ function element(attrs = {}) {
     setAttribute(key, value) { attrs[key] = value; },
     replaceChildren(...children) { this.children = children; },
     appendChild(child) { this.children.push(child); },
-    querySelector() { return null; }, querySelectorAll() { return []; },
+    querySelector(selector) {
+      if (selector === '[data-i18n]' && ['installBtn','androidCompanionBtn','headerNavInstall','headerNavCompanion'].includes(attrs.id)) {
+        return this.label ||= element({'data-i18n': attrs.id.toLowerCase().includes('companion') ? 'nav.android_companion' : 'nav.install'});
+      }
+      return null;
+    }, querySelectorAll() { return []; },
     matches() { return false; },
   };
   elements.push(el);
@@ -45,10 +50,12 @@ const document = {
 };
 const tab = vm.createContext({
   document, navigator: {languages: ["de-DE"]}, URLSearchParams, URL, console,
+  LightningBackend: {id: "lnd-default"},
   localStorage: {getItem: k => stored.get(k), setItem: (k,v) => stored.set(k,v)},
   setTimeout() { return 1; }, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {},
   requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
   location: {search: "", origin: "http://localhost", hash: ""},
+  MutationObserver: class { observe() {} },
   CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; }},
   addEventListener(type, callback) {
     if (!events.has(type)) events.set(type, []);
@@ -112,42 +119,58 @@ assert.ok(byId('payPreviewMeta').textContent.includes(tab.__t('preview.lnurl_fix
 amountInput.value = '123';
 
 (async () => {
-  const dialog = byId("qrActionsDialog");
   const decodeDetails = byId("offerDecodeDetails");
   const decodeInput = byId("decodeInput");
   const activity = byId("txHistorySection");
   const resultSection = byId("paymentResultSection");
-  const scans = [];
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; };
-  decodeInput.scrollIntoView = () => {};
-  tab.openScanner = mode => {
-    assert.equal(dialog.open, false);
-    if (mode === "decode") assert.equal(decodeDetails.open, true);
-    scans.push(mode);
-  };
-
-  assert.equal(Object.hasOwn(decodeDetails.attrs, "open"), false);
-  byId("qrActionsBtn").handlers.get("click")();
-  assert.equal(dialog.open, true);
-  await byId("qrDecodeBtn").handlers.get("click")();
-  assert.equal(dialog.open, false);
-  assert.equal(decodeDetails.open, true);
-  assert.deepEqual(scans, ["decode"]);
-  assert.equal(byId("payOfferInput").value, target);
-
-  byId("qrActionsBtn").handlers.get("click")();
-  await byId("qrScanBtn").handlers.get("click")();
-  assert.equal(dialog.open, false);
-  await byId("scanToPayBtn").handlers.get("click")();
-  await byId("scanToDecodeBtn").handlers.get("click")();
-  assert.deepEqual(scans, ["decode", "pay", "pay", "decode"]);
-
   const scanner = byId("scannerModal");
   const scannerClasses = new Set();
+  const scans = [];
+
   scanner.classList.add = name => scannerClasses.add(name);
   scanner.classList.remove = name => scannerClasses.delete(name);
   scanner.classList.contains = name => scannerClasses.has(name);
+
+  decodeInput.scrollIntoView = () => {};
+
+  tab.openScanner = mode => {
+    scans.push(mode);
+    scanner.classList.add("show");
+    tab.updateScannerMode(mode);
+  };
+
+  assert.equal(byId("qrActionsDialog"), undefined);
+  assert.equal(Object.hasOwn(decodeDetails.attrs, "open"), false);
+
+  await byId("qrActionsBtn").handlers.get("click")();
+
+  assert.deepEqual(scans, ["pay"]);
+  assert.equal(scanner.classList.contains("show"), true);
+  assert.equal(byId("scannerDecodeBtn").hidden, false);
+  assert.equal(byId("scannerTitle").dataset.i18n, "scanner.subtitle.pay");
+
+  byId("scannerDecodeBtn").handlers.get("click")();
+
+  assert.equal(decodeDetails.open, true);
+  assert.equal(scanner.classList.contains("show"), true);
+  assert.equal(byId("scannerDecodeBtn").hidden, true);
+  assert.equal(byId("scannerTitle").dataset.i18n, "scanner.subtitle.decode");
+  assert.deepEqual(scans, ["pay"], "Mode change restarted the camera");
+  assert.equal(byId("payOfferInput").value, target);
+
+  await byId("qrActionsBtn").handlers.get("click")();
+  assert.equal(byId("scannerDecodeBtn").hidden, false);
+
+  await byId("scanToPayBtn").handlers.get("click")();
+  await byId("scanToDecodeBtn").handlers.get("click")();
+
+  assert.deepEqual(scans, ["pay", "pay", "pay", "decode"]);
+
+  tab.updateScannerMode("onchain");
+  assert.equal(byId("scannerDecodeBtn").hidden, true);
+  tab.updateScannerMode("lnurl");
+  assert.equal(byId("scannerDecodeBtn").hidden, true);
+  tab.updateScannerMode("decode");
 
   const decodeRequests = [];
   let finishDecode;

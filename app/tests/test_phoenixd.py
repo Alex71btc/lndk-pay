@@ -8,6 +8,16 @@ from backend.phoenixd import PhoenixdClient
 
 
 class PhoenixdClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_time_filter_uses_milliseconds_and_keeps_pagination(self):
+        requests=[]
+        factory=httpx.AsyncClient
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200,json=[])
+        with patch('backend.phoenixd.httpx.AsyncClient',side_effect=lambda **kw:factory(transport=httpx.MockTransport(respond),**kw)):
+            await PhoenixdClient('http://phoenixd.fixture:9740','fixture').list_outgoing(limit=200,offset=400,from_ms=1795500000000)
+        self.assertEqual(dict(requests[0].url.params),{'limit':'200','offset':'400','all':'true','from':'1795500000000'})
+
     async def test_bolt11_and_history_requests(self):
         requests = []
         responses = [

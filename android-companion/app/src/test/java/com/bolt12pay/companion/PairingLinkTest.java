@@ -28,6 +28,7 @@ public final class PairingLinkTest {
         assertEquals(server, parsed.serverUrl);
         assertEquals(TOKEN, parsed.pairingToken);
         assertEquals(VAPID, parsed.vapidPublicKey);
+        org.junit.Assert.assertFalse(parsed.clientInfoSupported);
     }
 
     @Test
@@ -40,6 +41,13 @@ public final class PairingLinkTest {
 
         assertEquals("https://umbrel.local:8091", parsed.serverUrl);
         org.junit.Assert.assertTrue(parsed.browserPairing);
+    }
+
+    @Test
+    public void versionMetadataIsNegotiatedWithoutBreakingLegacyPairing() {
+        PairingLink parsed = PairingLink.parse("bolt12pay://pair?server=https%3A%2F%2Fpay.example.com"
+                + "&token=" + TOKEN + "&vapid=" + VAPID + "&mode=browser&client_info=1");
+        org.junit.Assert.assertTrue(parsed.clientInfoSupported);
     }
 
     @Test

@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 
+COPY --from=lndkstage /usr/local/bin/lndk /usr/local/bin/lndk
 COPY --from=lndkstage /usr/local/bin/lndk-cli /usr/local/bin/lndk-cli
 
 COPY requirements.txt .
@@ -27,7 +28,7 @@ COPY assets /app/assets
 COPY defaults /app/defaults
 COPY entrypoint.sh /app/entrypoint.sh
 
-RUN chmod +x /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh /usr/local/bin/lndk /usr/local/bin/lndk-cli
 
 EXPOSE 8081
 

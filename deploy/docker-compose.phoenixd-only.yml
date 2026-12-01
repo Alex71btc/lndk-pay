@@ -1,0 +1,16 @@
+services:
+  bolt12-pay:
+    image: bolt12-pay:lifecycle-local
+    build:
+      context: ../app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8091:8081"
+    environment:
+      APP_DATA_DIR: /data
+      BOLT12_PAY_INITIAL_PASSWORD: "${BOLT12_PAY_INITIAL_PASSWORD:?Set the initial BOLT12 Pay password}"
+    volumes:
+      - bolt12_pay_phoenix_data:/data
+
+volumes:
+  bolt12_pay_phoenix_data:

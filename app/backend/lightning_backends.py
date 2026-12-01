@@ -11,22 +11,90 @@ import json
 import time
 import uuid
 import re
+from contextlib import contextmanager
+from threading import Lock
 
 import httpx
 from fastapi import HTTPException
 from backend.phoenixd import PhoenixdClient
+from backend.payment_outcomes import PaymentRejected
 
 LND_ID = "lnd-default"
 CONFIG_LOCK = asyncio.Lock()
 PAYMENT_LOCK = asyncio.Lock()
+_LND_GATE = Lock()
+_lnd_operations = 0
+_lnd_maintenance = False
+
+
+@contextmanager
+def lnd_operation():
+    global _lnd_operations
+    with _LND_GATE:
+        if _lnd_maintenance:
+            raise HTTPException(409, "LND settings are being changed. Try again after Setup finishes.")
+        _lnd_operations += 1
+    try:
+        yield
+    finally:
+        with _LND_GATE:
+            _lnd_operations -= 1
+
+
+@contextmanager
+def lnd_maintenance():
+    global _lnd_maintenance
+    with _LND_GATE:
+        if _lnd_operations or _lnd_maintenance:
+            raise HTTPException(409, {
+                "code": "lnd_error_busy",
+                "message": "LND is busy. Finish or resolve its wallet operations, then try again.",
+            })
+        _lnd_maintenance = True
+    try:
+        yield
+    finally:
+        with _LND_GATE:
+            _lnd_maintenance = False
 
 
 def state(cfg):
-    return copy.deepcopy(cfg.get("lightning_backend") or {"active": LND_ID, "phoenixd": None})
+    settings = copy.deepcopy(cfg.get("lightning_backend") or {})
+    legacy = "lifecycle_version" not in settings
+    settings.setdefault("active", LND_ID if legacy else None)
+    settings.setdefault("phoenixd", None)
+    lnd = settings.get("lnd")
+    if not isinstance(lnd, dict):
+        lnd = {}
+    # Existing installations predate the lifecycle flag and remain enabled.
+    lnd.setdefault("removed", not legacy)
+    lnd.setdefault("access_requested", legacy and not lnd["removed"])
+    lnd.setdefault("enabled", legacy and not lnd["removed"])
+    if lnd["removed"]:
+        lnd["enabled"] = False
+    settings["lnd"] = lnd
+    return settings
+
+
+def lnd_state(cfg):
+    return state(cfg)["lnd"]
+
+
+def lnd_enabled(cfg):
+    lnd = lnd_state(cfg)
+    return lnd.get("enabled") is not False and not lnd.get("removed")
+
+
+def lnd_access_requested(cfg):
+    lnd = lnd_state(cfg)
+    return bool(lnd.get("access_requested"))
 
 
 def public_state(cfg):
     result = state(cfg)
+    if result["lnd"]["removed"]:
+        result["lnd"].pop("node_id", None)
+        result["lnd"].pop("network", None)
     result.pop("detached_phoenixd", None)
     hidden_aliases = result.pop("hidden_phoenixd_aliases", [])
     phoenix = result.get("phoenixd")
@@ -43,13 +111,16 @@ def connected_phoenixd(cfg):
 
 def can_issue_public_invoice(cfg, backend_id):
     if backend_id == LND_ID:
-        return True
+        return lnd_enabled(cfg)
     phoenix = connected_phoenixd(cfg)
     return bool(phoenix and phoenix["id"] == backend_id)
 
 
 def alias_page_hidden(cfg, alias):
     backend_id = alias.get("backend_id", LND_ID)
+    if backend_id == LND_ID:
+        lnd = lnd_state(cfg)
+        return lnd["enabled"] is False and lnd.get("alias_pages_hidden", True)
     settings = cfg.get("lightning_backend") or {}
     return backend_id in settings.get("hidden_phoenixd_aliases", []) and not can_issue_public_invoice(cfg, backend_id)
 
@@ -60,6 +131,8 @@ def selected(cfg, expected=None):
     if expected != active and (expected is not None or active != LND_ID):
         raise HTTPException(409, "Lightning backend changed. Reload before continuing.")
     if active == LND_ID:
+        if not lnd_enabled(cfg):
+            raise HTTPException(409, "LND is deactivated. Resume it in Setup before continuing.")
         return None
     instance = connected_phoenixd(cfg)
     if not instance or instance.get("id") != active:
@@ -70,6 +143,11 @@ def selected(cfg, expected=None):
 def bound(cfg, backend_id):
     """Resolve a saved object's owner, independently of the current selector."""
     if backend_id == LND_ID:
+        if not lnd_enabled(cfg):
+            raise HTTPException(
+                409,
+                "This object remains bound to deactivated LND. Resume the original node to use it.",
+            )
         return None
     instance = connected_phoenixd(cfg)
     if not instance or instance.get('id') != backend_id:
@@ -140,10 +218,11 @@ async def configure(cfg, payload):
     _, node_id = await checked_client(candidate)
     detached = settings.get("detached_phoenixd", {})
     known_id = detached.get(node_id)
+    transport_changed = (url, password) != (previous.get("url"), previous.get("password"))
     candidate.update(
         id=previous.get("id") or known_id or "phoenixd-" + uuid.uuid4().hex,
         node_id=node_id,
-        revision=previous.get("revision") if previous else uuid.uuid4().hex,
+        revision=uuid.uuid4().hex if not previous or transport_changed else previous.get("revision"),
     )
     detached.pop(node_id, None)
     active = payload.get("active", "phoenixd")
@@ -269,14 +348,20 @@ class PhoenixBackend:
             if not amount or amount < 1:
                 raise ValueError("amount required")
         except Exception:
-            raise HTTPException(400, "Invalid BOLT11 invoice or missing amount") from None
+            raise PaymentRejected(400, "Invalid BOLT11 invoice or missing amount") from None
         async with PAYMENT_LOCK:
             if self.require_connected:
-                self.require_connected()
+                try:
+                    self.require_connected()
+                except HTTPException as error:
+                    raise PaymentRejected(error.status_code, error.detail) from None
             previous = self.existing(payment_hash, "outgoing")
             if previous and previous["status"] in {"pending", "settled"}:
                 raise HTTPException(409, "Payment already submitted. Check Lightning Activity before retrying.")
-            client, _ = await checked_client(self.instance)
+            try:
+                client, _ = await checked_client(self.instance)
+            except HTTPException as error:
+                raise PaymentRejected(error.status_code, error.detail) from None
             item = {
                 "backend_id": self.instance["id"], "payment_hash": payment_hash,
                 "direction": "outgoing", "type": "payment", "method": method, "counterparty": counterparty, "origin": origin,
@@ -293,7 +378,7 @@ class PhoenixBackend:
             if result.get("reason") and result.get("paymentHash") == payment_hash:
                 item.update(status="failed", raw_json={**result, "payment_request": invoice})
                 self.store(item)
-                raise HTTPException(400, payment_failure_detail(result, 'BOLT11'))
+                raise PaymentRejected(400, payment_failure_detail(result, 'BOLT11'))
             # A hash alone is NOT confirmation of settlement. Verify the preimage.
             preimage = result.get("paymentPreimage") or result.get("preimage") or ""
             try:

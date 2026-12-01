@@ -1,7 +1,7 @@
 # Android payment notifications
 
-BOLT12 Pay can notify its Android Companion about a newly settled incoming
-payment. The feature is off until an authenticated administrator pairs a device.
+BOLT12 Pay can notify its Android Companion about newly settled incoming
+Lightning payments and on-chain activity. The feature is off until an authenticated administrator pairs a device.
 It uses UnifiedPush and does not embed Firebase Cloud Messaging or another
 mandatory third-party push SDK.
 
@@ -88,3 +88,89 @@ delivery does not follow HTTP redirects.
 
 Delivery is best-effort. The Lightning Activity in BOLT12 Pay remains the source
 of truth if the phone, distributor or public server is unavailable.
+
+## On-chain events (development version)
+
+The wallet observer records these stages for LND and Phoenixd in a persistent
+SQLite ledger. Observation continues with the browser closed. Incoming Phoenixd
+receipts require a saved native receiving address; manually imported watches
+and channel-close returns are not announced as payments received.
+
+| Stage | Meaning |
+| --- | --- |
+| `received` | A new incoming transaction was observed |
+| `confirmed` | A previously observed deposit has its first block confirmation |
+| `lightning_available` | Exact deposit input and confirmed Phoenixd channel funding prove the splice completed |
+| `sent` | A withdrawal was accepted and has a TXID |
+| `sent_confirmed` | The withdrawal has its first block confirmation |
+
+Confirmation is a separate event from Lightning availability. An availability
+notice does not assert that the original gross deposit amount is the net
+Lightning credit. Outgoing notices use the recipient amount, excluding the
+network fee; the transaction view shows the full wallet debit separately.
+
+The initial history is a silent baseline. Later imports of old confirmed
+transactions remain silent, while transactions initially pending may still
+announce their first confirmation. Stable event IDs bind wallet/node, network,
+TXID and stage; browser views and encrypted push use the same ID. Changing an
+explorer, restarting the app, repeated polling or re-observing the same stage
+does not create a second event. New device pairings receive no earlier backlog.
+Paused or removed Phoenixd wallets are excluded again at delivery time.
+
+On-chain encrypted payloads have type `onchain_event` and contain only event ID,
+stage, amount, direction, backend type, network and TXID. No receiving address,
+node identity, credentials, preimage or raw daemon response is included. Delivery
+uses the existing encrypted UnifiedPush/WebPush channel; an ntfy distributor
+receives ciphertext rather than a second plaintext notification. No new public
+ntfy topic is required.
+
+The Companion uses a separate **On-chain activity** Android channel. A new stage
+updates the existing notification for that wallet type/network/TXID. The public
+lockscreen version is generic. Opening a notice navigates to authenticated,
+read-only transaction details via `/pay?view=onchain&event=…`; it never changes
+the selected payment backend or initiates a payment. If current node details
+are unavailable, the last-known event is explicitly labelled stale.
+
+The initial on-chain development Companion is version 1.2.0 (code 18). The parallel
+debug build uses `com.bolt12pay.companion.test` and label **BOLT12 Pay (Test)**;
+it requires its own pairing and does not replace the published Companion.
+Old Companion builds ignore the new event type. A production update must use
+the existing release signing key. Android unit tests and lint pass. On 24 November 2026 the user confirmed phone
+receipt through ntfy and a subsequent transaction-confirmation notification.
+Tapping the notice to inspect the exact transaction remains a separate live check.
+
+
+## Companion version guidance
+
+The server records optional, bounded version name/code and capability metadata
+for each paired device. `onchain_v1` plus version code 18 or later identifies
+support for the on-chain event type (Companion 1.2.0). Existing device rows
+migrate with unknown metadata, preserving tokens and Lightning deliveries.
+Unknown versions are labelled **version not reported**, not falsely declared
+outdated. Disabled devices do not trigger an update warning.
+
+Pairing and renewal can report metadata through direct registration or the
+authenticated encrypted browser handoff. A `client_info=1` pairing parameter
+negotiates the browser extension; new Companions still produce legacy envelopes
+for old servers. Already paired Companions can report their version on launch
+or **Refresh status** using their device bearer token. Metadata reporting does
+not replace the endpoint, re-enable a disabled device or change any wallet.
+Offline/old servers do not break the established subscription. If direct
+reporting cannot reach a browser-only server, a fresh pairing on the updated
+server carries metadata through its authenticated browser handoff.
+
+Pay shows an inline notice near the wallet and individual compatibility details
+in Android notifications. It refreshes while the notice or device section is
+visible. Successful reporting clears it without forcing a new pairing. The
+current development build is 1.2.0, code 19, using the same parallel test package.
+The matching production APK must be signed and shipped with the next release;
+the published download remains unchanged during development. A version notice
+does not claim that the old bundled APK can install the new feature.
+
+
+Live acceptance on 24 November 2026 also covered the version guidance: after
+installing the new Companion before restarting the server app, the device first
+showed an unknown version. Using **Refresh status** in the Companion reported
+1.2.0 and changed the device to **On-chain notifications supported**. This is the
+expected transition from absent metadata to reported capabilities. It does not
+verify the APK signature or independently attest the device software.

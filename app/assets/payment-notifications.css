@@ -4,6 +4,8 @@
 .paymentToastRegion .paymentToastTitle { width:100%; min-width:0; overflow-wrap:anywhere; display:block; color:#adf0b0; font-weight:800; }
 .paymentToastRegion .paymentToastCategory { width:100%; min-width:0; overflow-wrap:anywhere; display:block; color:#e2e8ef; font-size:.85rem; margin-top:2px; }
 .paymentToastRegion .paymentToastComment { width:100%; min-width:0; display:block; margin-top:4px; overflow-wrap:anywhere; max-height:8em; overflow:auto; }
+.paymentToastRegion .paymentToastOutgoing { border-color:#658fbb; }
+.paymentToastRegion .paymentToastOutgoing .paymentToastTitle { color:#b7d7fa; }
 #liquidityContent { overflow-wrap:anywhere; }
 
 .topActions .activityShortcut { display:inline-flex; align-items:center; justify-content:center; gap:8px; }

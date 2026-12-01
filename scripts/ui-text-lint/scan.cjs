@@ -28,7 +28,7 @@ function inspect(unit) {
   const prefix = unit.location.scope;
   // String-valued wrappers with a documented argument contract.
   const translators = {
-    __t: 0, setUiText: 1, setLabel: 1, setValueOrLabel: 2, showIntentStatus: 0,
+    __t: 0, walletText: 0, setUiText: 1, setLabel: 1, setValueOrLabel: 2, showIntentStatus: 0,
     showLandingToast: 0, showAliasToast: 0, copyWithToast: 1, addAction: 0,
     ...(prefix === "console" ? {setStatus: 0, copyText: 1} : {}),
   };

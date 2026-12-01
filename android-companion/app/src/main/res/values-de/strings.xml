@@ -56,5 +56,21 @@
     <string name="push_save_server_first">Speichere zuerst deinen BOLT12-Pay-HTTPS-Server.</string>
     <string name="push_finish_browser_pairing">Kopplung im Browser abschließen</string>
     <string name="push_refresh_status">Status aktualisieren</string>
+    <string name="push_report_pending">Companion-Version wird übertragen…</string>
+    <string name="push_report_success">Companion-Version erfolgreich gemeldet.</string>
+    <string name="push_report_failed">Die Version konnte nicht gemeldet werden. Prüfe die gespeicherte HTTPS-Serveradresse und deine Verbindung und versuche es erneut.</string>
+    <string name="push_report_server_required">Speichere zuerst eine gültige HTTPS-Serveradresse.</string>
+    <string name="push_report_not_paired">Dieses Gerät ist nicht gekoppelt.</string>
+    <string name="push_report_tls_failed">HTTPS-Zertifikat oder TLS-Verbindung konnte nicht überprüft werden. Verwende eine vertrauenswürdige HTTPS-Serveradresse.</string>
     <string name="push_manage_pairing">Kopplung verwalten</string>
+    <string name="push_onchain_received_title">₿ %1$s sats On-Chain empfangen</string>
+    <string name="push_onchain_confirmed_title">On-Chain-Eingang bestätigt: %1$s sats</string>
+    <string name="push_onchain_available_title">Einzahlung jetzt über Lightning verfügbar</string>
+    <string name="push_onchain_sent_title">On-Chain-Auszahlung angenommen: %1$s sats</string>
+    <string name="push_onchain_sent_confirmed_title">On-Chain-Auszahlung bestätigt: %1$s sats</string>
+    <string name="push_onchain_private_title">On-Chain-Aktivität aktualisiert</string>
+    <string name="push_method_onchain">On-Chain</string>
+    <string name="push_onchain_channel_name">On-Chain</string>
+    <string name="push_onchain_channel_description">On-Chain-Aktivität aktualisiert</string>
+    <string name="push_onchain_private_body">On-Chain-Aktivität aktualisiert</string>
 </resources>

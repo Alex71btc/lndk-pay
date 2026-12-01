@@ -25,6 +25,9 @@ class PhoenixdClient:
         ) as client:
             response = await client.request(method, path, **kwargs)
             response.raise_for_status()
+            if path in {'sendtoaddress','bumpfee'}:
+                # A hexadecimal TXID consisting only of digits is still text.
+                return response.text.strip()
             # Phoenixd returns these two successful endpoints as plain text.
             if path in {'createoffer', 'getoffer', 'lnurlauth'}:
                 try:
@@ -54,13 +57,35 @@ class PhoenixdClient:
             "limit": limit, "offset": offset, "all": "true",
         })
 
-    async def list_outgoing(self, *, limit: int = 20, offset: int = 0) -> list[dict]:
-        return await self._request("GET", "payments/outgoing", params={
+    async def list_outgoing(self, *, limit: int = 20, offset: int = 0, from_ms: int | None = None) -> list[dict]:
+        params = {
             "limit": limit, "offset": offset, "all": "true",
-        })
+        }
+        if from_ms is not None:
+            params['from'] = from_ms
+        return await self._request("GET", "payments/outgoing", params=params)
 
     async def get_info(self) -> dict:
         return await self._request("GET", "getinfo")
+
+    async def get_balance(self) -> dict:
+        return await self._request('GET', 'getbalance')
+
+    async def get_swapin_address(self) -> dict:
+        return await self._request('GET', 'getswapinaddress')
+
+    async def probe_onchain_send(self):
+        # An empty form cannot send: amountSat, address and feerate are required.
+        # Phoenixd checks full-access authentication before parsing the form.
+        return await self._request('POST', 'sendtoaddress', data={}, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+
+    async def send_to_address(self, address, amount_sat, fee_rate):
+        return await self._request('POST', 'sendtoaddress', data={
+            'address': address, 'amountSat': str(amount_sat), 'feerateSatByte': str(fee_rate),
+        })
+
+    async def bump_fee(self, fee_rate):
+        return await self._request('POST','bumpfee',data={'feerateSatByte':str(fee_rate)})
 
     async def get_incoming(self, payment_hash: str) -> dict:
         return await self._request('GET', f'payments/incoming/{payment_hash}')

@@ -3,23 +3,28 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import random
 import re
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import websockets
+import httpx
+from coincurve import PublicKeyXOnly
+from fastapi import HTTPException
 
-from .nwc import load_connections, update_nwc_connection_usage
+from .nwc import load_connections
+from . import nwc_budget
+from .payment_outcomes import PaymentRejected
 
 _nwc_tasks: dict[str, asyncio.Task] = {}
 _nwc_runtime_lock = asyncio.Lock()
-_nwc_request_lock = asyncio.Lock()
-_nwc_requests_in_flight: set[str] = set()
-_nwc_requests_seen: dict[str, float] = {}
-_nwc_requests_seen_loaded = False
+_nwc_dispatch_lock = asyncio.Lock()
 _nwc_pending_responses: dict[str, dict[str, Any]] = {}
 _nwc_response_ids_by_request: dict[str, str] = {}
 
@@ -29,6 +34,7 @@ NWC_STABLE_CONNECTION_SECONDS = 30.0
 NWC_INITIAL_LOOKBACK_SECONDS = 30
 NWC_INFO_REPUBLISH_SECONDS = 60 * 60
 NWC_REQUEST_DEDUP_TTL_SECONDS = 24 * 60 * 60
+NWC_REQUEST_CLOCK_SKEW_SECONDS = 60
 NWC_REQUEST_DEDUP_MAX_ITEMS = 5000
 NWC_PENDING_RESPONSE_TTL_SECONDS = 10 * 60
 NWC_PENDING_RESPONSE_MAX_ITEMS = 500
@@ -51,6 +57,10 @@ class NwcRelaySubscriptionClosed(ConnectionError):
 
 class NwcRelayPublishRejected(ConnectionError):
     """The relay rejected a response event that still needs delivery."""
+
+
+class NwcRequestStoreFull(RuntimeError):
+    """All retained claims are still within the replay window."""
 
 
 def _log(message: str) -> None:
@@ -141,73 +151,118 @@ def _get_server_privkey() -> str:
 # Budget helpers
 # ---------------------------------------------------------------------------
 
-def _current_budget_period_key(period: str) -> str:
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc)
-    period = (period or "none").strip().lower()
-
-    if period == "day":
-        return now.strftime("%Y-%m-%d")
-    if period == "week":
-        iso = now.isocalendar()
-        return f"{iso.year}-W{iso.week:02d}"
-    if period == "month":
-        return now.strftime("%Y-%m")
-    return ""
+def _budget_store():
+    from .app import _db_conn
+    return nwc_budget.BudgetStore(_db_conn)
 
 
-def _check_budget(
-    conn: dict[str, Any],
-    amount_sat: int,
-) -> tuple[bool, str | None, tuple[str, int] | None]:
-    limits = conn.get("limits") or {}
-    period = str(limits.get("budget_period") or "none").strip().lower()
-    budget_amount_sat = int(limits.get("budget_amount_sat") or 0)
-
-    _log(
-        f"budget check: conn={conn.get('name')} period={period} "
-        f"budget_amount_sat={budget_amount_sat} amount_sat={amount_sat}"
-    )
-
-    if period == "none" or budget_amount_sat <= 0:
-        return True, None, None
-
-    period_key = _current_budget_period_key(period)
-    usage = conn.get("usage") or {}
-
-    current_period_key = str(usage.get("period_key") or "")
-    spent_sat = int(usage.get("spent_sat") or 0)
-
-    if current_period_key != period_key:
-        spent_sat = 0
-
-    new_total = spent_sat + int(amount_sat)
-
-    if new_total > budget_amount_sat:
-        return (
-            False,
-            f"Budget exceeded: {new_total} sats > {budget_amount_sat} sats per {period}",
-            None,
-        )
-
-    return True, None, (period_key, new_total)
+def _failure_version(raw, backend_id):
+    """Stable attempt evidence, not an arbitrary change in response formatting."""
+    if backend_id == 'lnd-default':
+        attempts = [(item.get('attempt_id'), item.get('resolve_time_ns')) for item in raw.get('htlcs', [])
+                    if isinstance(item, dict)]
+        identity = [raw.get('creation_time_ns'), attempts]
+        if not identity[0] and not attempts:
+            return 'unverifiable'
+    else:
+        if not raw.get('paymentId'):
+            return 'unverifiable'
+        identity = [raw['paymentId'], raw.get('createdAt'), raw.get('completedAt')]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
-def _commit_budget_usage(
-    conn: dict[str, Any],
-    reservation: tuple[str, int] | None,
-) -> None:
-    if reservation is None:
+async def _nwc_payment_identity(matched, decoded):
+    from . import app as owner
+    backend = matched.get('backend_id', 'lnd-default')
+    instance = owner.lightning_backends.bound(owner.load_config(), backend)
+    if instance is None:
+        info = await owner._lnd_getinfo()
+        node, network = owner._lnd_node_id(info), owner._lnd_network(info)
+        if decoded.payee.lower() == node:
+            raise PaymentRejected(400, "Selbstzahlungen sind nicht erlaubt.")
+        absent, raw = await owner._track_lnd_payment(decoded.payment_hash)
+        if absent:
+            baseline = ''
+        elif raw and owner._normalize_payment_hash(raw.get('payment_hash')) == decoded.payment_hash and owner._lnd_payment_status(raw) == 'FAILED':
+            baseline = _failure_version(raw, backend)
+        else:
+            raise PaymentRejected(409, "Payment already submitted or its previous outcome cannot be verified")
+    else:
+        client, node = await owner.lightning_backends.checked_client(instance)
+        info = await client.get_info()
+        if info.get('nodeId') != node:
+            raise PaymentRejected(409, "Phoenixd wallet identity changed")
+        network = info.get('chain')
+        try:
+            raw = await client.get_outgoing(decoded.payment_hash)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code != 404:
+                raise
+            baseline = ''
+        else:
+            if (not isinstance(raw, dict) or raw.get('paymentHash') != decoded.payment_hash
+                    or raw.get('isPaid') is not False or type(raw.get('completedAt')) is not int):
+                raise PaymentRejected(409, "Payment already submitted or its previous outcome cannot be verified")
+            baseline = _failure_version(raw, backend)
+    if not network:
+        raise PaymentRejected(502, "Wallet network could not be verified")
+    return node.lower(), network, baseline
+
+
+_nwc_budget_scan_offset = 0
+
+
+async def reconcile_nwc_budgets():
+    # Do not let a background snapshot race an active request's handoff or
+    # budget commit. SQLite still serializes all accounting transactions.
+    async with _nwc_dispatch_lock:
+        await _reconcile_nwc_budgets()
+
+
+async def _reconcile_nwc_budgets():
+    """Read exact hashes at their original wallet; never submit or infer by time."""
+    global _nwc_budget_scan_offset
+    from . import app as owner
+    store = _budget_store()
+    pending = await asyncio.to_thread(store.pending, ready_only=True)
+    if not pending:
         return
-    period_key, new_total = reservation
-    update_nwc_connection_usage(
-        str(conn.get("id") or ""),
-        period_key,
-        new_total,
-    )
-    _log(f"budget updated: conn={conn.get('name')} spent_sat={new_total}")
-
+    start = _nwc_budget_scan_offset % len(pending)
+    batch = (pending[start:] + pending[:start])[:20]
+    _nwc_budget_scan_offset = start + len(batch)
+    for row in batch:
+        if not row['node_id']:
+            continue  # Unattributed legacy wallets cannot be guessed.
+        try:
+            async with asyncio.timeout(2):
+                instance = owner.lightning_backends.bound(owner.load_config(), row['backend_id'])
+                if instance is None:
+                    async with owner._lnd_access():
+                        info = await owner._lnd_getinfo()
+                        if (owner._lnd_node_id(info) != row['node_id'] or
+                                row['network'] and owner._lnd_network(info) != row['network']):
+                            continue
+                        _, raw = await owner._track_lnd_payment(row['payment_hash'])
+                        if not raw or owner._normalize_payment_hash(raw.get('payment_hash')) != row['payment_hash']:
+                            continue
+                        status = owner._lnd_payment_status(raw)
+                        success = status == 'SUCCEEDED' and owner._lnd_preimage_matches(raw.get('payment_preimage'), row['payment_hash'])
+                else:
+                    client, node = await owner.lightning_backends.checked_client(instance)
+                    info = await client.get_info()
+                    if (node != row['node_id'] or info.get('nodeId') != node or
+                            row['network'] and info.get('chain') != row['network']):
+                        continue
+                    raw = await client.get_outgoing(row['payment_hash'])
+                    if not isinstance(raw, dict) or raw.get('paymentHash') != row['payment_hash']:
+                        continue
+                    success = raw.get('isPaid') is True and owner._lnd_preimage_matches(raw.get('preimage'), row['payment_hash'])
+                # A failed record may belong to another application or retry.
+                # Only a verified success can resolve an uncertain reservation.
+                if success:
+                    await asyncio.to_thread(store.resolve, row['event_id'], 'settled')
+        except (HTTPException, httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, OSError, sqlite3.Error):
+            continue  # Retain the debit, including across restart or removal.
 
 
 # ---------------------------------------------------------------------------
@@ -526,14 +581,12 @@ async def _handle_request_event_once(
         await _send_nwc_error(ws, event, code, message)
         return
 
-    backend_id = matched.get('backend_id', 'lnd-default')
-    if backend_id != 'lnd-default':
-        from .app import lightning_backends, load_config
-
-        instance = lightning_backends.connected_phoenixd(load_config())
-        if not instance or instance['id'] != backend_id:
-            await _send_nwc_error(ws, event, "RESTRICTED", "Phoenixd connection paused or unavailable")
-            return
+    from .app import lightning_backends, load_config
+    try:
+        lightning_backends.bound(load_config(), matched.get('backend_id', lightning_backends.LND_ID))
+    except HTTPException:
+        await _send_nwc_error(ws, event, "RESTRICTED", "This connection's wallet is deactivated or unavailable")
+        return
 
     method = str(payload.get("method") or "").strip()
     params = payload.get("params") or {}
@@ -571,51 +624,53 @@ async def _handle_request_event_once(
     await _send_nwc_error(ws, event, "NOT_IMPLEMENTED", f"Unsupported method: {method}")
 
 
-def _prune_seen_nwc_requests(now: float) -> None:
-    cutoff = now - NWC_REQUEST_DEDUP_TTL_SECONDS
-    for event_id, seen_at in list(_nwc_requests_seen.items()):
-        if seen_at < cutoff:
-            _nwc_requests_seen.pop(event_id, None)
-
-    overflow = len(_nwc_requests_seen) - NWC_REQUEST_DEDUP_MAX_ITEMS
-    if overflow > 0:
-        oldest = sorted(_nwc_requests_seen.items(), key=lambda item: item[1])
-        for event_id, _ in oldest[:overflow]:
-            _nwc_requests_seen.pop(event_id, None)
-
-
-def _load_seen_nwc_requests() -> None:
-    global _nwc_requests_seen_loaded
-    if _nwc_requests_seen_loaded:
-        return
-    _nwc_requests_seen_loaded = True
-
+def _legacy_nwc_requests(cutoff: float) -> list[tuple[str, float]]:
     try:
         raw = json.loads(NWC_REQUEST_DEDUP_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return
-
+    except FileNotFoundError:
+        return []
     if not isinstance(raw, dict):
-        return
+        raise ValueError("Invalid legacy NWC request journal")
+    claims = []
     for event_id, seen_at in raw.items():
-        try:
-            _nwc_requests_seen[str(event_id)] = float(seen_at)
-        except (TypeError, ValueError):
-            continue
-    _prune_seen_nwc_requests(time.time())
+        if re.fullmatch(r"[a-f0-9]{64}", event_id) is None:
+            continue  # Only canonical signed event IDs can enter the new runtime.
+        if type(seen_at) not in (int, float) or not math.isfinite(seen_at):
+            raise ValueError("Invalid legacy NWC request timestamp")
+        if seen_at >= cutoff:
+            claims.append((event_id, seen_at))
+    return claims
 
 
-def _persist_seen_nwc_requests() -> None:
-    try:
-        NWC_REQUEST_DEDUP_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = NWC_REQUEST_DEDUP_PATH.with_suffix(".tmp")
-        temp_path.write_text(
-            json.dumps(_nwc_requests_seen, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        temp_path.replace(NWC_REQUEST_DEDUP_PATH)
-    except OSError as exc:
-        _log(f"request dedup cache write failed: {_safe_log_text(exc)}")
+def _nwc_request_is_fresh(created_at: Any, now: int) -> bool:
+    return (
+        type(created_at) is int
+        and now - NWC_REQUEST_DEDUP_TTL_SECONDS < created_at <= now + NWC_REQUEST_CLOCK_SKEW_SECONDS
+    )
+
+
+def _claim_nwc_request(event_id: str, created_at: int) -> bool:
+    """Commit a request claim to disk before its handler may touch the wallet."""
+    from .app import _db_conn
+
+    with closing(_db_conn()) as db, db:
+        db.execute("PRAGMA synchronous = FULL")
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        if not _nwc_request_is_fresh(created_at, int(now)):
+            return False
+        cutoff = now - NWC_REQUEST_DEDUP_TTL_SECONDS - NWC_REQUEST_CLOCK_SKEW_SECONDS
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nwc_request_claims'").fetchone() is None:
+            db.execute("CREATE TABLE nwc_request_claims (event_id TEXT PRIMARY KEY NOT NULL, claimed_at REAL NOT NULL)")
+            db.executemany("INSERT INTO nwc_request_claims VALUES (?, ?)", _legacy_nwc_requests(cutoff))
+
+        db.execute("DELETE FROM nwc_request_claims WHERE claimed_at < ?", (cutoff,))
+        if db.execute("SELECT 1 FROM nwc_request_claims WHERE event_id = ?", (event_id,)).fetchone():
+            return False
+        if db.execute("SELECT count(*) FROM nwc_request_claims").fetchone()[0] >= NWC_REQUEST_DEDUP_MAX_ITEMS:
+            raise NwcRequestStoreFull
+        db.execute("INSERT INTO nwc_request_claims VALUES (?, ?)", (event_id, now))
+        return True
 
 
 async def _handle_request_event(
@@ -623,38 +678,49 @@ async def _handle_request_event(
     conn: dict[str, Any],
     event: dict[str, Any],
 ) -> None:
-    """Execute every NIP-47 request event at most once per app runtime."""
-    event_id = str(event.get("id") or "").strip()
-    if not event_id:
-        await _handle_request_event_once(ws, conn, event)
+    """Dispatch a verified NIP-47 request at most once, including after restart."""
+    event_id = event.get("id")
+    if not isinstance(event_id, str) or re.fullmatch(r"[a-f0-9]{64}", event_id) is None:
         return
 
-    now = time.time()
-    pending_response = None
-    async with _nwc_request_lock:
-        _load_seen_nwc_requests()
-        _prune_seen_nwc_requests(now)
-        if event_id in _nwc_requests_seen or event_id in _nwc_requests_in_flight:
-            pending_response = _pending_nwc_response_for_request(event_id)
-            if pending_response is None:
-                _log(f"duplicate request ignored: event_id={_short_identifier(event_id)}")
-                return
-        else:
-            _nwc_requests_in_flight.add(event_id)
+    async with _nwc_dispatch_lock:
+        await _claim_and_dispatch_request(ws, conn, event, event_id)
 
-    if pending_response is not None:
-        _log(f"duplicate request response retry: event_id={_short_identifier(event_id)}")
-        await _send_pending_nwc_response(ws, pending_response, retry=True)
-        return
 
+async def _claim_and_dispatch_request(ws, conn, event, event_id):
     try:
+        claimed = await asyncio.to_thread(_claim_nwc_request, event_id, event.get("created_at"))
+    except (NwcRequestStoreFull, OSError, sqlite3.Error, ValueError, OverflowError, RecursionError) as exc:
+        _log(f"request claim failed: {type(exc).__name__}")
+        await _send_nwc_error(ws, event, "INTERNAL", "Request could not be recorded safely")
+        return
+
+    if not claimed:
+        pending_response = _pending_nwc_response_for_request(event_id)
+        if pending_response is None:
+            _log(f"duplicate or expired request ignored: event_id={_short_identifier(event_id)}")
+        else:
+            _log(f"duplicate request response retry: event_id={_short_identifier(event_id)}")
+            await _send_pending_nwc_response(ws, pending_response, retry=True)
+        return
+
+    from .app import lightning_backends, load_config
+    backend_id = conn.get("backend_id", lightning_backends.LND_ID)
+    if backend_id == lightning_backends.LND_ID:
+        try:
+            # Include the budget update and response in the in-flight operation.
+            with lightning_backends.lnd_operation():
+                cfg = load_config()
+                lightning_backends.bound(cfg, backend_id)
+                resumed_at = lightning_backends.lnd_state(cfg).get("resumed_at", 0)
+                if resumed_at and event["created_at"] <= resumed_at:
+                    await _send_nwc_error(ws, event, "RESTRICTED", "This request predates the LND reactivation.")
+                    return
+                await _handle_request_event_once(ws, conn, event)
+        except HTTPException:
+            await _send_nwc_error(ws, event, "RESTRICTED", "The LND wallet is deactivated or busy")
+    else:
         await _handle_request_event_once(ws, conn, event)
-    finally:
-        async with _nwc_request_lock:
-            _nwc_requests_in_flight.discard(event_id)
-            _nwc_requests_seen[event_id] = time.time()
-            _prune_seen_nwc_requests(time.time())
-            _persist_seen_nwc_requests()
 
 
 # ---------------------------------------------------------------------------
@@ -781,13 +847,26 @@ async def _handle_pay_invoice_request(
         await _send_nwc_error(ws, event, "RESTRICTED", msg)
         return
 
-    ok, err, budget_reservation = _check_budget(matched, invoice_sat)
-    if not ok:
-        _log(
-            f"request {_short_identifier(event_id)} payment rejected: "
-            f"{_safe_log_text(err)}"
-        )
-        await _send_nwc_error(ws, event, "QUOTA_EXCEEDED", err)
+    store = _budget_store()
+    try:
+        node_id, network, baseline = await _nwc_payment_identity(matched, decoded)
+        # Preserve the backend's existing amount/fee rules, but never reserve
+        # less principal than an invoice with a fractional-sat remainder.
+        reserved_sat = ((int(decoded.amount_msat) + 999) // 1000
+                        if decoded.amount_msat is not None else invoice_sat)
+        reservation = await asyncio.to_thread(store.reserve, matched, event_id,
+            decoded.payment_hash, reserved_sat, node_id, network, baseline)
+    except nwc_budget.BudgetExceeded as exc:
+        await _send_nwc_error(ws, event, "QUOTA_EXCEEDED", str(exc))
+        return
+    except nwc_budget.BudgetDuplicate as exc:
+        await _send_nwc_error(ws, event, "PAYMENT_FAILED", str(exc))
+        return
+    except PaymentRejected as exc:
+        await _send_nwc_error(ws, event, "PAYMENT_FAILED", str(exc.detail))
+        return
+    except (HTTPException, httpx.HTTPError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+        await _send_nwc_error(ws, event, "INTERNAL", "Payment was not submitted: wallet or durable budget reservation unavailable")
         return
 
     try:
@@ -808,23 +887,48 @@ async def _handle_pay_invoice_request(
                 memo=str(params.get("description") or ""),
                 amount_sat_override=invoice_sat,
             )
-
+    except asyncio.CancelledError:
+        try:
+            await asyncio.shield(asyncio.to_thread(store.uncertain, reservation))
+        except (OSError, sqlite3.Error, ValueError):
+            pass  # The committed in-flight reservation remains blocked.
+        raise
     except Exception as exc:
-        _log(
-            f"request {_short_identifier(event_id)} payment failed: "
-            f"{type(exc).__name__}: {_safe_log_text(exc)}"
-        )
-        await _send_nwc_error(ws, event, "PAYMENT_FAILED", str(exc))
+        if isinstance(exc, PaymentRejected):
+            try:
+                await asyncio.to_thread(store.resolve, reservation, 'released')
+            except (OSError, sqlite3.Error, ValueError):
+                _log("definitive rejection could not be recorded; budget remains reserved")
+        try:
+            await asyncio.to_thread(store.uncertain, reservation)
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        _log(f"request {_short_identifier(event_id)} payment stopped: {type(exc).__name__}")
+        await _send_nwc_error(ws, event, "PAYMENT_FAILED",
+            str(exc.detail) if isinstance(exc, PaymentRejected) else
+            "Payment outcome unknown. Budget remains reserved; do not resend. Check Lightning Activity.")
         return
 
     result = _build_pay_invoice_result(pay_result)
+    from .app import _lnd_preimage_matches
+    if result.get('payment_hash') != decoded.payment_hash or not _lnd_preimage_matches(result.get('preimage'), decoded.payment_hash):
+        try:
+            await asyncio.to_thread(store.uncertain, reservation)
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        await _send_nwc_error(ws, event, "PAYMENT_FAILED",
+            "Payment outcome could not be verified. Budget remains reserved; do not resend.")
+        return
     try:
-        _commit_budget_usage(matched, budget_reservation)
-    except Exception as exc:
-        _log(
-            f"request {_short_identifier(event_id)} budget update failed after "
-            f"successful payment: {type(exc).__name__}: {_safe_log_text(exc)}"
-        )
+        await asyncio.to_thread(store.resolve, reservation, 'settled')
+    except (OSError, sqlite3.Error, ValueError):
+        try:
+            await asyncio.to_thread(store.uncertain, reservation)
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        await _send_nwc_error(ws, event, "INTERNAL",
+            "Payment succeeded but budget recording is uncertain. Budget stays charged or reserved; do not resend.")
+        return
 
     _log(
         f"request {_short_identifier(event_id)} payment succeeded: "
@@ -1006,12 +1110,7 @@ def _get_virtual_nwc_balance_msat(conn: dict[str, Any]) -> int:
     max_payment_sat = int(limits.get("max_payment_sat") or 0)
 
     if budget_period != "none" and budget_amount_sat > 0:
-        current_period_key = _current_budget_period_key(budget_period)
-        stored_period_key = str(usage.get("period_key") or "")
-        spent_sat = int(usage.get("spent_sat") or 0)
-
-        if stored_period_key != current_period_key:
-            spent_sat = 0
+        spent_sat = _budget_store().summary(conn)['spent_sat']
 
         remaining_sat = max(budget_amount_sat - spent_sat, 0)
         return remaining_sat * 1000
@@ -1033,9 +1132,11 @@ async def _handle_get_balance_request(
         await _send_nwc_error(ws, event, "RESTRICTED", "get_balance not allowed")
         return
 
-    result = {
-        "balance": _get_virtual_nwc_balance_msat(matched),
-    }
+    try:
+        result = {"balance": _get_virtual_nwc_balance_msat(matched)}
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        await _send_nwc_error(ws, event, "INTERNAL", "Durable budget balance unavailable")
+        return
     await _send_nwc_success(ws, event, "get_balance", result)
 
 async def _handle_list_transactions_request(
@@ -1080,6 +1181,32 @@ async def _handle_list_transactions_request(
 # Relay message handling
 # ---------------------------------------------------------------------------
 
+def _is_verified_request_event(event: dict[str, Any]) -> bool:
+    from .app import _nostr_event_id_hex
+
+    created_at = event.get("created_at")
+    now = int(time.time())
+    if (
+        type(event.get("kind")) is not int or event["kind"] != 23194
+        or not _nwc_request_is_fresh(created_at, now)
+        or not isinstance(event.get("content"), str)
+        or not isinstance(event.get("tags"), list)
+    ):
+        return False
+
+    for field, size in (("id", 64), ("pubkey", 64), ("sig", 128)):
+        value = event.get(field)
+        if not isinstance(value, str) or re.fullmatch(r"[a-f0-9]+", value) is None or len(value) != size:
+            return False
+
+    try:
+        return _nostr_event_id_hex(event) == event["id"] and PublicKeyXOnly(
+            bytes.fromhex(event["pubkey"])
+        ).verify(bytes.fromhex(event["sig"]), bytes.fromhex(event["id"]))
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
 async def _handle_event_message(ws, conn: dict[str, Any], data: list[Any]) -> None:
     if len(data) < 3 or not isinstance(data[2], dict):
         _log(f"malformed EVENT on {conn.get('name')} ignored: items={len(data)}")
@@ -1087,6 +1214,8 @@ async def _handle_event_message(ws, conn: dict[str, Any], data: list[Any]) -> No
 
     sub_id = str(data[1] or "")
     event = data[2]
+    if not _is_verified_request_event(event):
+        return
 
     event_id = str(event.get("id") or "")
     pubkey = str(event.get("pubkey") or "").strip().lower()
@@ -1262,6 +1391,8 @@ async def handle_nwc_relay_message(
             return None
 
         event = data[2]
+        if not _is_verified_request_event(event):
+            return None
         matched = _connection_for_relay_event(connections, event)
         if matched is None:
             _log(
@@ -1444,7 +1575,12 @@ def _get_enabled_connections() -> list[dict[str, Any]]:
 
     _log(f"loaded connections: {len(connections)}")
 
-    enabled = [c for c in connections if bool(c.get("enabled", True))]
+    from .app import lightning_backends, load_config
+    cfg = load_config()
+    enabled = [c for c in connections if bool(c.get("enabled", True)) and (
+        c.get("backend_id", lightning_backends.LND_ID) != lightning_backends.LND_ID
+        or lightning_backends.lnd_enabled(cfg)
+    )]
     _log(f"enabled connections: {len(enabled)}")
     return enabled
 
@@ -1514,7 +1650,7 @@ async def _restart_nwc_tasks() -> None:
 
 
 async def reload_nwc_runtime() -> None:
-    async with _nwc_runtime_lock:
+    async with _nwc_runtime_lock, _nwc_dispatch_lock:
         _log("reload requested")
         await _restart_nwc_tasks()
         _log("reload complete")
@@ -1522,5 +1658,5 @@ async def reload_nwc_runtime() -> None:
 
 async def start_nwc_runtime() -> None:
     _log("runtime starting (clean)...")
-    async with _nwc_runtime_lock:
+    async with _nwc_runtime_lock, _nwc_dispatch_lock:
         await _restart_nwc_tasks()

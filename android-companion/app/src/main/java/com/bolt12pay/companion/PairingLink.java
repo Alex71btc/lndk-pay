@@ -14,12 +14,14 @@ final class PairingLink {
     final String pairingToken;
     final String vapidPublicKey;
     final boolean browserPairing;
+    final boolean clientInfoSupported;
 
-    private PairingLink(String serverUrl, String pairingToken, String vapidPublicKey, boolean browserPairing) {
+    private PairingLink(String serverUrl, String pairingToken, String vapidPublicKey, boolean browserPairing, boolean clientInfoSupported) {
         this.serverUrl = serverUrl;
         this.pairingToken = pairingToken;
         this.vapidPublicKey = vapidPublicKey;
         this.browserPairing = browserPairing;
+        this.clientInfoSupported = clientInfoSupported;
     }
 
     static PairingLink parse(String raw) {
@@ -38,7 +40,7 @@ final class PairingLink {
                 return null;
             }
             return new PairingLink(
-                    serverUrl, token, vapid, "browser".equals(mode));
+                    serverUrl, token, vapid, "browser".equals(mode), "1".equals(query.get("client_info")));
         } catch (URISyntaxException error) {
             return null;
         }

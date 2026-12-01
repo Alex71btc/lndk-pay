@@ -1,10 +1,97 @@
 # Phoenixd: verbleibende Praxistests
 
-Stand: 18.11.2026 · Zwischen-Commit `0aa88cc` · geplante Version 0.3.26.
+Historischer Entwicklungs- und Prüfbericht. Den aktuellen Stand seit v0.3.32,
+die bestätigte manuelle Abnahme und offene Release-Punkte enthält der
+[abschließende Audit](release-audit-v0.4.0.md). Frühere offene Prüfpunkte unten
+beziehen sich auf ihren jeweils angegebenen Entwicklungsstand.
+
+Ursprünglicher Teststand: 18.11.2026 · Zwischen-Commit `0aa88cc` · damalige
+Zielversion 0.3.26. Zusätzliche Nutzerabnahme für Release 0.3.30 am 23.11.2026
+ist unten separat dokumentiert.
 
 Erledigte Punkte abhaken. Bei Fehlern Testnummer, gewähltes Backend, Uhrzeit,
 Betrag und sichtbare Fehlermeldung festhalten. NWC-Verbindungsstrings und
 private Schlüssel nicht in das Testprotokoll kopieren.
+
+## Nachprüfung des veröffentlichten Release 0.3.30 am 23.11.2026
+
+- [x] Umbrel: Nutzer meldet den Merge des offiziellen Store-PRs; Screenshot
+  zeigt Version 0.3.30. Das Standardpasswort ist in den App-Einstellungen
+  sichtbar; bei der bestehenden Installation funktioniert das bisher gespeicherte
+  App-Passwort weiterhin.
+- [x] Umbrel: Phoenixd-Zahlungsweg laut Nutzer erfolgreich. Der Screenshot
+  zeigt einen Empfang von **21 Sats** mit Kennzeichnung **BOLT12 Offer · Phoenixd**
+  und Empfangstoast.
+- [x] StartOS: Screenshot zeigt **0.3.30:0** in der **Community Beta Registry**.
+  Die Veröffentlichung im regulären Community Marketplace ist damit noch
+  nicht bestätigt.
+
+Diese Release-Nachprüfung belegt keine On-Chain-Abwicklung über Phoenixd.
+Sie betrifft ausschließlich den veröffentlichten Stand **0.3.30** auf Umbrel;
+die neue Wallet-/On-Chain-Entwicklung wird separat in der Entwicklungsinstanz
+getestet und wurde damit nicht auf Umbrel abgenommen.
+Der direkte API-Abgleich, die inzwischen live geprüften Swap-in-Einzahlungen
+einschließlich Splice-Abschlussanzeige und Browsermeldung sowie die noch offenen
+Splice-out-Tests sind in [wallet-onchain.md](wallet-onchain.md) dokumentiert.
+
+## Explorer-Einstellung vor dem nächsten On-Chain-Test (24.11.2026)
+
+- [ ] Entwicklungsinstanz neu bauen; unter Wallet → Details sollte der bisherige
+  private Explorer erhalten sein. Die beiden Aktivierungsschaltflächen unter
+  Phoenixd-Einzahlungen sind entfernt.
+- [ ] Explorer speichern: Quelle unter Phoenixd-Einzahlungen passt automatisch;
+  kein zusätzlicher Übernahmeklick. Ein leer gespeichertes URL-Feld wählt den
+  Netzwerkstandard.
+- [ ] „Explorer automatisch abfragen“ ausschalten: Einzahlungsüberwachung und
+  automatische Gebührenvorschläge bleiben auch nach Backendwechsel oder Öffnen
+  in einem anderen Browser aus. Manuelle Gebührenraten bleiben möglich.
+- [ ] Schalter wieder einschalten, eigenen Explorer prüfen und gegebenenfalls
+  den Mempool-Live-Verbindungshinweis abwarten. Diese Einstellungsprüfung
+  erfordert keine neue Überweisung.
+
+### Null-Bestätigungs-Anzeige: Vergleich vom 24.11.2026
+
+- [x] Nutzer: 4.877 Sats mit TXID und 0 Bestätigungen über `mempool.space`
+  in der App sichtbar; Sendergebühr 123 Sats.
+- [x] Private Instanz: Frontend kennt dieselbe Transaktion, die
+  HTTP-Adresshistorie liefert vor der Bestätigung aber `[]`.
+- [x] Nach Neubau zum privaten Explorer zurückgewechselt: Nutzer bestätigt am
+  24.11.2026 um 08:57–08:58 Uhr den Eingang von 4.877 Sats mit TXID als
+  unbestätigt. Private Quelle und passender Transaktionslink sind in Screenshots
+  belegt; dieselbe Einzahlung wurde weiterverwendet, ohne neue Überweisung.
+- [ ] Unter Phoenixd-Einzahlungen den Live-Status prüfen. Die aktuelle
+  Empfangsadresse verwendet jetzt ein Einzelabonnement mit einer Verbindung.
+- [ ] StartOS-HTTPS separat prüfen: ein wirklicher Zertifikatsfehler wird
+  ausdrücklich benannt; der bisherige generische Abruffehler belegt seine
+  Ursache noch nicht.
+
+### StartOS-Explorer über lokales HTTPS und Root-CA
+
+Der Nutzer meldet nach Mempool-Neustart aktuellen Blockstand. Der Screenshot
+zeigt die Explorer-Interface-URL als **HTTPS** mit eigener Root-CA; die alte
+HTTP-Empfehlung auf diesem Port war falsch. Der erfolgreiche Historienabruf nach
+CA-Import wurde anschließend vom Nutzer bestätigt.
+
+- [x] Öffentliche StartOS-Root-CA heruntergeladen und erfolgreich importiert
+  (Nutzerabnahme am 24.11.2026, etwa 09:24 Uhr).
+- [x] Entwicklungsinstanz neu gebaut; Quelle
+  `https://192.0.2.10:63832/` gespeichert (Screenshot).
+- [x] Zertifikat vertrauen erfolgreich; SHA-256-Fingerabdruck ist sichtbar.
+- [x] Nutzer bestätigt erfolgreichen HTTPS-Historienabruf; dieselbe Einzahlung
+  von 4.877 Sats samt zugeordnetem, noch unbestätigtem Splice ist sichtbar.
+- [ ] Live-Verbindung und Gebührenabruf über diese HTTPS-Quelle gesondert prüfen.
+- [ ] Optional CA entfernen: zusätzliche Vertrauenseinstellung verschwindet,
+  Quelle und Ein-/Aus-Schalter bleiben erhalten.
+
+### UI-Schliff nach der Abnahme
+
+- [ ] Nach Neubau: hervorgehobenen StartOS-Zertifikatshinweis direkt unter der
+  lokalen HTTPS-Adresse prüfen; bei gespeicherter CA erscheint stattdessen
+  eine knappe Bestätigung mit Verwaltungsschaltfläche.
+- [ ] Bei tatsächlichem Zertifikatsfehler: direkter Weg aus der
+  On-Chain-Aktivität zum Dateiimport, ohne in Untermenüs suchen zu müssen.
+- [ ] Ältester nachträglich importierter Testeingang: verständliche Kennzeichnung
+  „Splice-Zuordnung nicht verfügbar“, ohne behaupteten automatischen Abschluss.
 
 ## Bereits bestätigt
 
@@ -163,11 +250,11 @@ BIP353 und LNURL eines Alias verwenden dieselbe gespeicherte Empfangswallet.
 Keine vorhandenen produktiven Aliasnamen für diesen Test überschreiben.
 
 **Zwischenstand am 18.11.:** Der öffentliche LNURL-Endpunkt für
-`test@phoenixd-test.alex71btc.com` lieferte Cloudflare-Tunnel-Fehler 1033 statt
+`test@phoenixd-test.example.com` lieferte Cloudflare-Tunnel-Fehler 1033 statt
 JSON. Tunnel wieder starten und anschließend LNURL erneut prüfen. Die App
 meldet diesen Fehler jetzt gezielt. Die Zahlung über die BIP353-Adresse lief
 in einen Timeout, während das direkte Offer funktionierte; Ursache noch offen.
-Mit `bash scripts/diagnose-bip353.sh test@phoenixd-test.alex71btc.com` lässt sich
+Mit `bash scripts/diagnose-bip353.sh test@phoenixd-test.example.com` lässt sich
 ohne Zahlung vergleichen, ob DNS und gespeicherter Alias dasselbe Offer liefern.
 
 **Nachprüfung:** Die vom Nutzer ausgeführte Diagnose meldet beide Methoden
@@ -182,8 +269,8 @@ Die LNURL-Betragsgrenzen allein erklären keinen BIP353-Zahlungs-Timeout.
   Kopierknopf wird auf Nutzerwunsch entfernt.
 - [x] Mit LND ausgewählt die Lightning-Adresse über LNURL bezahlt (23 sats),
   außerdem den LNURL-String direkt bezahlt (21 sats).
-- [x] BOLT12-Zahlung mit LND über `neu@phoenixd-test.alex71btc.com` (23 sats)
-  und `test@phoenixd-test.alex71btc.com` (21 sats) erfolgreich bestätigt;
+- [x] BOLT12-Zahlung mit LND über `neu@phoenixd-test.example.com` (23 sats)
+  und `test@phoenixd-test.example.com` (21 sats) erfolgreich bestätigt;
   zusätzlich funktioniert die ältere externe Adresse `phoenixd@alex71btc.com`.
   Der Timeout ist aktuell verschwunden. Ein ursächlicher Zusammenhang mit
   dem eingegebenen Betrag ist damit nicht bewiesen.
@@ -382,3 +469,186 @@ Quellen (Stand des Abrufs 18.11.2026):
 
 - [Amethyst WalletViewModel](https://github.com/vitorpamplona/amethyst/blob/main/commonsUI/src/commonMain/kotlin/com/vitorpamplona/amethyst/commons/ui/screen/loggedIn/wallet/WalletViewModel.kt)
 - [NWC-05: Transaktionshistorie und Metadaten](https://github.com/nostr-wallet-connect/nwc/blob/main/05.md)
+
+
+## Ergänzung 24.11.2026: tatsächlicher Splice-out
+
+- [x] Zwei Auszahlungen von Phoenixd an eigene LND-Adressen zu je 10.000 Sats
+  tatsächlich empfangen und bestätigt (Nutzer-Rückmeldung und Screenshots).
+- [x] Nach Korrektur der Historienpagination dieselben Ausgänge mit 10.143 bzw.
+  10.283 Sats Gesamtbelastung, 143 bzw. 283 Sats Gebühr, Empfängeradresse und
+  einer Bestätigung in der Phoenixd-On-Chain-Aktivität sichtbar.
+- [x] Weiterer Test: 1.000 Sats Empfängerbetrag, 424 Sats Gebühr, 1.424 Sats
+  Abgang; angenommen und anschließend mit 0 Bestätigungen im Mempool sichtbar.
+- [ ] Allgemeinen QR-Scanner nach neuem Build ohne Zahlung prüfen: Bitcoin-
+  Adresse/BIP21 öffnet On-Chain-Sendedialog; Lightning bleibt im Lightning-Feld.
+- [ ] Neue Lightning-Ansicht des Splice-outs als Umbuchung nach Build prüfen.
+- [ ] Neue Status-Rückmeldung und Auszahlungs-Toasts live prüfen. Keine weitere
+  Zahlung dafür erforderlich; vorhandene unbestätigte Auszahlung verwenden.
+- [ ] On-Chain-Eingangsbenachrichtigungen, Companion/ntfy sowie Phoenixd-only-
+  Store-Pakete getrennt umsetzen und abnehmen.
+
+
+Mobile Rückmeldung, 24.11.2026:
+
+- [x] Tailscale-Testseite auf HTTPS-Port 8443 vom Handy erreichbar.
+- [x] On-Chain-Ausgang über 1.424 Sats einschließlich 424 Sats Gebühr und
+  1.000 Sats Empfängerbetrag zeigt zwölf Bestätigungen.
+- [x] StartOS-CA vom Handy entfernt und erneut hinzugefügt; danach erscheint
+  der On-Chain-Bestätigungstoast.
+- [x] Neuer QR-/Bildimport nach Build laut Nutzer-Rückmeldung am 24.11.2026
+  bestanden. Dafür war keine weitere Zahlung erforderlich.
+
+
+## Neuer Prüfstand: On-Chain-Benachrichtigungen und Zwischenablage
+
+Automatisiert geprüft: getrennte Empfangs-/Bestätigungs-/Splice-/Auszahlungsstufen,
+Neustart- und Tab-Deduplizierung, stille alte Historie, Wallet-/Netzwerkbindung,
+verschlüsselte Versandwarteschlange mit Fake-Empfänger, gesperrte/neu gekoppelte
+Geräte, reine Detailnavigation sowie Copy/Paste im Empfangs-/Sendedialog.
+Android-Unit-Tests, Lint und Parallel-Test-APK-Bau sind erfolgreich.
+
+Noch live zu prüfen:
+
+- [ ] Empfangsdialog: QR und Adresse antippen, anschließend in ein Textfeld
+  einfügen; genau die angezeigte Bitcoin-Adresse muss enthalten sein.
+- [ ] Sendedialog: Adresse oder BIP21-Link aus der Zwischenablage einfügen;
+  Betrag prüfen, ohne eine Zahlung auszulösen.
+- [ ] Bereits laufender LND-Sendetest mit automatischer UTXO-Auswahl: Empfänger,
+  Gebühren, Statusverlauf und Historie laut Nutzer-Rückmeldung abnehmen.
+- [ ] Neues Ereignis im offenen Browser: genau ein Toast pro Stufe, auch bei
+  zwei offenen Tabs; Antippen zeigt dieselbe Transaktion und lässt das aktive
+  Zahlungsbackend unverändert.
+- [ ] Separate Companion-Test-App koppeln (bestehender ntfy-Distributor möglich),
+  Browser schließen und neue On-Chain-Meldung am Telefon empfangen.
+- [ ] Sperrbildschirm und Antippen der Android-Meldung prüfen. Neues Pairing darf
+  keine alten Transaktionen als neu melden.
+
+Die veröffentlichte Companion-APK bleibt unverändert. Noch keine Produktions-
+oder Store-Veröffentlichung; Phoenixd-only-Plattformpakete folgen separat.
+
+
+## Rückmeldung 24.11.2026, abends
+
+- [x] Android-Test-Companion empfängt „On-Chain-Auszahlung angenommen: 330 sats“
+  für LND und „330 sats On-Chain empfangen“ für Phoenixd; auch der Browser zeigt
+  den Phoenixd-Eingang bei aktivem LND an (Nutzer-Rückmeldung und Screenshots).
+- [x] Bei Bestätigung der Überweisung kam laut Nutzer eine weitere Meldung
+  über den neuen Test-Companion. Damit ist die Bestätigungsstufe am Telefon
+  live belegt; keine Aussage über eine zusätzlich geprüfte Browsermeldung.
+- [x] Neue Test-APK installiert und nach Start der aktualisierten Server-App
+  geprüft: zunächst fehlende Versionsmeldung; nach „Status aktualisieren“ im
+  Companion zeigt die Geräteübersicht 1.2.0 und grün „On-chain notifications
+  supported“ (Nutzer-Rückmeldung und Screenshot gegen 22:00 Uhr).
+- [x] Übergang „Version nicht gemeldet“ zu bestätigter On-Chain-Unterstützung
+  live belegt. Die Installations-/Startreihenfolge verhindert die spätere
+  Versionsmeldung nicht.
+- [ ] Alte Lightning-only-App nach Server-Update weiterbetreiben und
+  deaktiviertes altes Gerät separat live prüfen (automatisierte Tests grün).
+- [ ] Bestätigungsstufe im Browser sowie Öffnen der zugehörigen Details durch
+  Antippen der Android-Meldung separat bestätigen.
+
+Zwischenstand der UI-Farben: Lightning-Betrag blau, On-Chain orange.
+Nach der späteren Nutzerkorrektur gilt wieder Lightning Goldorange und
+On-Chain-Betrag samt ₿ Blau; der violette Blitz bleibt.
+
+
+## Weitere Abnahme, 24.11.2026 am späten Abend
+
+- [x] Antippen der Android-On-Chain-Meldung öffnet laut Nutzer die richtige
+  einzelne Transaktion. Die isolierte Detailansicht bleibt vorerst bestehen.
+- [x] Adresskopie und Einfügen im On-Chain-Sendedialog erneut live bestätigt.
+  Der Nutzer hatte diese Bedienung bereits vorab geprüft. Ein separater erneuter
+  QR-Tap-Test wird daraus nicht abgeleitet.
+- [x] Browser zeigt für dieselbe 1.000-Sats-Zahlung sowohl bestätigten LND-Ausgang
+  als auch bestätigten Phoenixd-Eingang. Die alte niedrig bezahlte Transaktion
+  ist inzwischen bestätigt und steht nicht mehr zum Beschleunigen zur Verfügung.
+- [x] Alter Lightning-only-Companion erneut gekoppelt: sichtbarer Hinweis
+  „Check paired devices“ und „Companion version not reported“. Damit ist dieser
+  Warnpfad ebenfalls live belegt. Eine erneut empfangene Lightning-Meldung auf
+  genau diesem alten Client ist hier noch nicht separat bestätigt.
+- [x] Kleine LND-Zahlung an das eigene Phoenixd-Wallet: erste Gebührenanhebung
+  per CPFP, danach erneute Anhebung des Child-Sweeps per RBF. Budget und Startrate
+  selbst erhöht; Explorer zeigt die ersetzte Child-TX und die neue Version.
+- [x] Anschließend Bestätigung durch den Nutzer gemeldet; Screenshot zeigt
+  Browsermeldungen für bestätigten LND-Ausgang und Phoenixd-Eingang.
+- [x] Companion meldet On-Chain-Unterstützung laut Nutzer inzwischen auch ohne
+  manuelles „Status aktualisieren“ unmittelbar.
+- [x] Neue Ereignisaktualisierung live bestätigt: Laut Nutzer erscheint die
+  Bestätigung rund eine halbe Sekunde nach der Benachrichtigung auch in der
+  On-Chain-Historie. Automatisierte Tests einschließlich Verzögerung, parallelem
+  Abruf, Tab-Deduplizierung und Walletwechsel sind grün.
+- [ ] Phoenixd-Kanal-CPFP separat live abnehmen; die UI kann bei nicht zur
+  aktuellen Kanal-Funding-TX gehörender Auswahl eine klare Nichtverfügbarkeit
+  anzeigen. Keine Zusage beliebiger RBF-Unterstützung für Phoenixd.
+- [ ] Neue Gebührenübersicht im Beschleunigungsdialog live ansehen: Fastest,
+  Medium, Slow und Economy mit aktuellen sat/vB, Quelle und Abrufzeit. Vorschläge
+  aktualisieren und manuelle Eingabe prüfen; dafür ist keine Testzahlung nötig.
+
+Gebührenanhebung ist implementiert und automatisiert geprüft. Durch den Agenten
+wurden keine echten Zahlungen und keine echten Fee-Bumps ausgelöst.
+
+## Rückmeldung und neuer Prüfstand, 25.11.2026 morgens
+
+- [x] Companion meldet laut Nutzer alle wichtigen Ereignisse zuverlässig.
+  Screenshots zeigen zusätzlich „Einzahlung jetzt über Lightning verfügbar“,
+  einen angenommenen LND-Ausgang und den Phoenixd-Eingang über 9.847 Sats.
+- [x] Neuer Testfall identifiziert: 10.000-Sats-UTXO vollständig ausgegeben,
+  9.847 Sats Empfängerbetrag plus 153 Sats Gebühr. Kein LND-Wechselgeld für CPFP.
+- [x] Direkter RBF-Weg ohne Wechselgeld live geprüft: Nutzer gibt eine ganze
+  1.000-Sats-UTXO aus, davon 847 Sats Empfängerbetrag und 153 Sats Gebühr. Die
+  Vorschau mit 3 sat/vB zeigt 630 Sats neue Gebühr, 477 Sats Mehrgebühr innerhalb
+  des 500-Sats-Limits, eine zusätzliche bestätigte UTXO und 809.823 Sats neues
+  Wechselgeld. Empfängerbetrag bleibt 847 Sats.
+- [x] Nach Bestätigung der Vorschau zeigt Mempool die alte TX als ersetzt und
+  die neue mit 3 sat/vB und 630 Sats Gebühr. Die App verknüpft beide TXIDs und
+  zeigt korrekt 1.477 Sats Wallet-Abgang einschließlich Gebühr (Nutzer und
+  Screenshots vom 25.11.2026 gegen 08:13 Uhr).
+- [x] Blockbestätigung dieser Ersatztransaktion live belegt: Screenshot vom
+  25.11.2026 gegen 09:00 Uhr zeigt für `d2d9540226b0f99bef4bb6e4f6839b58c01700270f8cf02f9d6ed2cbc04fcb6`
+  den Phoenixd-Eingang über 847 Sats mit einer Bestätigung und 630 Sats
+  Sendergebühr; im Hintergrund ist der zugehörige LND-Ausgang ebenfalls bestätigt.
+- [x] Nachricht mit LND-Node signieren live geprüft: Der Nutzer hat sich mit
+  Node-ID und Signatur sowohl bei TunnelSats als auch bei Amboss angemeldet.
+- [x] Nutzer bestätigt Switch Wallet und die übrige Umschaltbedienung als gut;
+  Screenshots zeigen LND- und Phoenixd-Wallet mit passenden Backend-Logos und
+  Guthaben. Die kleinen Switch-Knöpfe sind live sichtbar.
+- [ ] Companion-LND-Meldung bei aktivem Phoenixd öffnen, auch nach erneuter
+  Anmeldung. Es muss die einzelne LND-Transaktion erscheinen; Phoenixd bleibt
+  das aktive Zahlungsbackend. Erfordert keine Zahlung und keine neue APK.
+- [x] Umgekehrten Browserpfad live bestätigt: Klick auf den Empfangs-Toast
+  öffnet genau die Phoenixd-Transaktion, während LND ausgewählt bleibt.
+
+Automatisiert geprüft sind insbesondere Original-RBF, Zusatz-UTXO-Leases,
+Gebührenlimit, Abbrechen/Ablauf, Bestätigungsrennen, manipulierte Transaktionen,
+verlorene Veröffentlichungsantworten, Meldungsstufen bei RBF, Node-Signaturen,
+Nachrichteninhalt und Berechtigungen, gemeinsamer Switch und Login-Rücksprung.
+
+### Bedienungsdetails nach der Live-Rückmeldung
+
+Kleinere dezente Switch-Knöpfe, Backend-Logos auch im Wallet-Kopf, Kopierknopf
+neben der vollständigen Node-ID in den Wallet-Details für LND und Phoenixd,
+Kamera-/Clipboard-SVGs im On-Chain-Sendedialog sowie grüne Adresskopier-Toasts.
+Sende- und Empfangsdialoge schließen per Klick daneben. Automatisiert geprüft:
+Abbruch mit Freigabe vorbereiteter Inputs, Schutz laufender Sendungen, kein
+Schließen beim Herausziehen aus dem Formular, Kopierfehler und Datenschutz.
+Der Nutzer bestätigt die Toasts und das Umschalten inzwischen live. Zusätzlich
+nach Node-Neustart sichtbare Nichtverfügbarkeitsmeldungen positiv bestätigt;
+Screenshots zeigen fehlende Wallet-Daten und anschließend wieder beide Wallets.
+
+Weitere Korrekturen nach den Screenshots: Node-ID-Kopie mit zwei überlappenden
+Kästchen statt Clipboard-Symbol und übersetztem Tooltip, Wallet-Überschrift
+wieder dezent mit 15 px und vorangestelltem Backend-Logo/-Namen, Galerie-Symbol plus „Bild laden“ und
+vollständigem Tooltip in Scanner und QR-Menü. Die Ergebnisansicht gesendeter
+Zahlungen bietet „In Aktivitäten ansehen“: lädt die Historie neu, öffnet und
+fokussiert genau die aktuelle TXID, auch nach RBF. Sendet keine neue Zahlung
+und ändert das Backend nicht. Diese letzten Korrekturen sind automatisiert
+geprüft. Kopierknopf und Bildimport inzwischen vom Nutzer live positiv bestätigt.
+Die neue Reihenfolge „Backend → Wallet → Switch“ ist laut Nutzer passend und
+in den neuen Screenshots sichtbar. Der Sprung vom Zahlungsergebnis zur aktuellen
+Transaktion steht noch zur visuellen Live-Abnahme aus.
+
+Beim folgenden Gebührenversuch bleibt der abgebildete Ausgang als LND markiert;
+das ist weiterhin ein LND-CPFP-Test, keine Phoenixd-Abnahme. Alle Netzwerkvorschläge
+liegen bei 1 sat/vB, die manuelle Startrate ist bereits 2 sat/vB. Für den
+Phoenixd-Test muss ein passender unbestätigter Phoenixd-Splice-out gewählt werden.

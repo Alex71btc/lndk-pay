@@ -12,19 +12,87 @@
       method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': cookie()},
       body: JSON.stringify(payload),
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : t('error'));
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = result.detail;
+      const key = detail?.message_key || detail?.code;
+      const localized = typeof key === 'string' ? t(key) : '';
+      const error = new Error(typeof detail === 'string' ? detail
+        : localized && localized !== key ? localized : detail?.message || detail?.code || t('error'));
+      error.code = detail?.code;
+      error.translationKey = localized && localized !== key ? key : null;
+      throw error;
+    }
     return result;
   };
-  window.LightningBackend = {id: null};
+  window.LightningBackend = {
+    id: null,
+    checkLndPayment: payment_hash => api('/api/lightning/lnd/reconcile', {payment_hash}),
+    get activityWallets() {
+      const ids = [];
+      if (lndEnabled()) ids.push('lnd-default');
+      if(current?.phoenixd?.id && !current.phoenixd.paused) {
+        ids.push(current.phoenixd.id);
+      }
+      return ids;
+    }
+  };
+  document.addEventListener('submit', event => {
+    if (event.target?.id === 'payForm' && !window.LightningBackend.id) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+
   let current = null;
+  let switching = false;
+  let refreshSequence = 0;
+  let selectionDirty = false;
+  let urlDirty = false;
+  const lndEnabled = () => Boolean(current?.lnd_configured && current.lnd?.enabled !== false);
+  const lndAvailable = () => Boolean(current?.lnd_configured || current?.lnd_access_managed);
+  const phoenixEnabled = () => Boolean(current?.phoenixd?.id && !current.phoenixd.paused);
+  const choosingMode = () => Boolean(current?.lifecycle_version && !current.active &&
+    !current.phoenixd && current.lnd?.removed && !current.lnd?.revision);
+  const canSwitch = () => lndEnabled() && phoenixEnabled() && Boolean(current.active);
+  const connectedCount = () => Number(lndEnabled() && current.lnd_reachable !== false)
+    + Number(phoenixEnabled() && current.phoenixd_reachable !== false);
+  const expectedState = () => ({
+    expected_backend_id: current?.active ?? null,
+    expected_lnd_revision: current?.lnd?.revision ?? null,
+    expected_phoenixd_revision: current?.phoenixd?.revision ?? null,
+  });
+  async function switchBackend(button,showError) {
+    if(switching || !canSwitch()) return;
+    const expected=current.active;
+    switching=true;
+    document.querySelectorAll('[data-lightning-backend-switch]').forEach(el=>{el.disabled=true;});
+    button.disabled=true;
+    try {
+      await api('/api/setup/lightning-backend',{active:expected==='lnd-default'?'phoenixd':'lnd-default',...expectedState()});
+      await refresh();
+      window.dispatchEvent(new CustomEvent('lightning:toast',{detail:{message:t('saved'),type:'ok'}}));
+    }catch(error) {showError(error.message);}
+    finally {
+      switching=false;button.disabled=false;
+      document.querySelectorAll('[data-lightning-backend-switch]').forEach(el=>{el.disabled=false;});
+    }
+  }
   function render() {
     const liquidity = document.getElementById('liquiditySection');
-    if (liquidity && current) liquidity.hidden = !current.lnd_configured;
-    const phoenix = current && current.active !== 'lnd-default';
-    const available = phoenix || current?.lnd_configured;
+    if (liquidity && current) liquidity.hidden = !lndEnabled();
+    const phoenix = phoenixEnabled() && current.active === current.phoenixd.id;
+    const available = phoenix || current?.active === 'lnd-default' && lndEnabled();
+    const connected = connectedCount();
+    document.querySelectorAll('[data-backend-required]').forEach(el => {
+      el.disabled = !available;
+    });
     const label = available ? (phoenix ? 'Phoenixd' : 'LND') : t(current ? 'no_wallet' : 'unavailable');
     document.querySelectorAll('[data-lightning-backend-label]').forEach(el => {
+      if (el.dataset.backendSwitchOnly !== undefined) {
+        el.hidden = !canSwitch();
+        if (el.hidden) { el.style.display = 'none'; return; }
+      }
       el.textContent = '';
       el.style.display = 'flex';
       el.style.alignItems = 'center';
@@ -53,47 +121,58 @@
       }
       if (!available || phoenix) identity.append(document.createTextNode(label));
       el.append(caption, identity);
+      const offline = available && (phoenix ? current.phoenixd_reachable === false : current.lnd_reachable === false);
+      if (offline) {
+        const status = document.createElement('span');
+        status.textContent = t('offline');
+        status.style.cssText = 'font-size:13px;color:#94a3b8';
+        el.append(status);
+      }
       if (!el.closest('#lightningBackendPanel')) {
         const setupLink = document.createElement('a');
         setupLink.href = '/app?setup=1#lightningBackendPanel';
-        setupLink.textContent = t('configure');
+        setupLink.textContent = t(!available || connected === 0 ? 'recovery' : 'configure');
         setupLink.style.cssText = 'font-size:13px;color:#94a3b8;text-underline-offset:3px';
-        const canSwitch = current && (phoenix ? current.lnd_configured : current.phoenixd && !current.phoenixd.paused);
-        if (canSwitch) {
+        if (canSwitch()) {
           const switchButton = document.createElement('button');
           switchButton.type = 'button';
-          switchButton.className = 'secondary';
+          switchButton.className = 'secondary lightningBackendSwitch';
+          switchButton.dataset.lightningBackendSwitch = '';
           switchButton.textContent = t('switch');
           switchButton.title = t(phoenix ? 'switch_lnd' : 'switch_phoenix');
           switchButton.setAttribute('aria-label', switchButton.title);
-          switchButton.style.cssText = 'font-size:13px;padding:5px 9px;width:auto;min-height:32px';
-          switchButton.onclick = async () => {
-            const expected = current.active;
-            switchButton.disabled = true;
-            try {
-              await api('/api/setup/lightning-backend', {active: phoenix ? 'lnd-default' : 'phoenixd', expected_backend_id: expected});
-              await refresh();
-              window.dispatchEvent(new CustomEvent('lightning:toast', {detail: {message: t('saved'), type: 'ok'}}));
-            } catch (error) {
+          switchButton.onclick = () => switchBackend(switchButton, message => {
               const notice = document.createElement('span');
               notice.setAttribute('role', 'alert');
-              notice.textContent = error.message;
+              notice.textContent = message;
               notice.style.cssText = 'flex-basis:100%;color:#ff7b72;font-size:13px';
               el.querySelector('[role="alert"]')?.remove();
               el.append(notice);
-              switchButton.disabled = false;
-            }
-          };
+          });
           el.append(switchButton);
         }
-        const setupRow = document.createElement('span');
-        setupRow.style.cssText = 'flex-basis:100%;line-height:1.25;margin-top:2px';
-        setupRow.append(setupLink);
-        el.append(setupRow);
+        if (!available || connected !== 1) {
+          const setupRow = document.createElement('span');
+          setupRow.style.cssText = 'flex-basis:100%;line-height:1.25;margin-top:2px';
+          setupRow.append(setupLink);
+          el.append(setupRow);
+        }
       }
 
 
     });
+    const walletSwitch=document.getElementById('walletBackendSwitch');
+    const walletIdentity=document.getElementById('walletBackendIdentity');
+    if(walletIdentity) walletIdentity.hidden=!canSwitch();
+    if(walletSwitch) {
+      walletSwitch.hidden=!canSwitch();walletSwitch.disabled=switching;
+      walletSwitch.textContent=t('switch');
+      walletSwitch.title=t(phoenix?'switch_lnd':'switch_phoenix');
+      walletSwitch.setAttribute('aria-label',walletSwitch.title);
+      walletSwitch.onclick=()=>switchBackend(walletSwitch,message=>{
+        const target=document.getElementById('walletMessage');if(target) target.textContent=message;
+      });
+    }
     document.querySelectorAll('[data-phoenix-tools]').forEach(el => { el.hidden = !available; });
     updateSelection();
     document.querySelectorAll('#lightningBackendPanel [data-backend-text], [data-phoenix-tools] [data-backend-text]').forEach(el => {
@@ -103,14 +182,48 @@
   function updateSelection() {
     const select = document.getElementById('lightningBackendSelect');
     if (!select) return;
-    const phoenix = select.value === 'phoenixd';
+    const mode = document.getElementById('lightningInstallMode');
+    const choosing = choosingMode();
+    const phoenix = choosing ? ['phoenixd', 'dual'].includes(mode.value) : select.value === 'phoenixd';
+    if (mode) {
+      document.getElementById('lightningModeField').hidden = !choosing;
+      document.getElementById('lightningSelectionField').hidden = choosing;
+      for (const value of ['lnd', 'dual']) {
+        mode.querySelector(`option[value="${value}"]`).disabled = !lndAvailable();
+      }
+    }
     const paused = Boolean(current?.phoenixd?.paused);
+    const lndOption = select.querySelector('option[value="lnd-default"]');
+    const lndStatus = current?.lnd?.removed
+      ? current.lnd_add_pending ? 'lnd_adding' : current.lnd.removed_at ? 'lnd_removed' : 'lnd_missing'
+      : current?.lnd?.enabled === false ? 'lnd_disabled'
+      : !current?.lnd_configured ? 'lnd_missing'
+      : current.lnd_reachable === false ? 'offline' : 'connected';
+    lndOption.disabled = !lndEnabled();
+    lndOption.textContent = lndStatus === 'connected' ? 'LND' : `LND · ${t(lndStatus)}`;
+    const lndManagement = document.getElementById('lndManagement');
+    lndManagement.hidden = !current || choosing;
+    document.getElementById('lndStatus').textContent = lndStatus === 'connected' ? '' : t(lndStatus);
+    const lndAction = document.getElementById('toggleLnd');
+    document.getElementById('removeLnd').disabled = false;
+    document.getElementById('pausePhoenixdBtn').disabled = false;
+    document.getElementById('removePhoenixdBtn').disabled = false;
+    lndAction.textContent = t(current?.lnd?.removed ? 'add_lnd'
+      : current?.lnd?.enabled === false ? 'resume_lnd' : 'pause_lnd');
+    lndAction.disabled = Boolean(current?.lnd?.removed && !lndAvailable());
+    const remove = document.getElementById('removeLnd');
+    if (remove) remove.hidden = Boolean(current?.lnd?.removed && !current?.lnd_add_pending);
+    const mountWarning = document.getElementById('lndStaticMount');
+    if (mountWarning) mountWarning.hidden = !current?.lnd_static_mount || lndEnabled();
+    const phoenixStatus = document.getElementById('phoenixdOffline');
+    phoenixStatus.hidden = paused || current?.phoenixd_reachable !== false;
     select.querySelector('option[value="phoenixd"]').disabled = paused;
     const fields = document.getElementById('phoenixdFields');
     fields.hidden = !phoenix;
     fields.querySelectorAll('input, button').forEach(el => { el.disabled = !phoenix; });
-    document.getElementById('lndBackendHint').hidden = phoenix;
-    const saved = current?.active === 'lnd-default' ? 'lnd-default' : current ? 'phoenixd' : null;
+    document.getElementById('lndBackendHint').hidden = phoenix || choosing && !mode.value;
+    const saved = current?.active === 'lnd-default' && lndEnabled() ? 'lnd-default'
+      : phoenixEnabled() && current.active === current.phoenixd.id ? 'phoenixd' : null;
     const pending = document.getElementById('backendUnsaved');
     pending.textContent = saved && select.value !== saved ? t('unsaved') : '';
     document.getElementById('phoenixdManagement').hidden = !current?.phoenixd;
@@ -118,11 +231,51 @@
     toggle.dataset.backendText = paused ? 'resume_phoenixd' : 'pause_phoenixd';
     toggle.textContent = t(toggle.dataset.backendText);
     document.getElementById('phoenixdPaused').hidden = !paused;
+    const save = document.getElementById('saveBackendBtn');
+    save.disabled = choosing ? !mode.value || (mode.value !== 'phoenixd' && !lndAvailable())
+      : phoenix ? paused : !lndEnabled();
+    const privacy = document.getElementById('backendPrivacy');
+    if (privacy) {
+      const ids = current?.privacy_retained || [];
+      const status = current?.privacy_cleanup || 'idle';
+      const pending = status === 'pending' || status === 'applying';
+      const picker = document.getElementById('privacyBackend');
+      const selected = picker.value;
+      picker.replaceChildren(...ids.map(id => {
+        const option = document.createElement('option');
+        option.value = id;
+        option.textContent = id === 'lnd-default' ? 'LND' : `Phoenixd · ${id.slice(-8)}`;
+        return option;
+      }));
+      if (ids.includes(selected)) picker.value = selected;
+      privacy.hidden = !ids.length && status === 'idle' && !current?.privacy_public_unassigned;
+      picker.hidden = !ids.length || pending;
+      document.getElementById('privacyDelete').hidden = !ids.length || pending;
+      document.getElementById('privacyCancel').hidden = status !== 'pending';
+      const notice = document.getElementById('privacyStatus');
+      notice.textContent = status === 'idle' ? '' : t('privacy_' + status);
+      if (current?.privacy_manual_dns_count) notice.textContent += ' ' + t('privacy_manual_dns');
+      document.getElementById('privacyPublicNotice').hidden = !current?.privacy_public_unassigned;
+      if (pending) for (const id of ['toggleLnd','removeLnd','pausePhoenixdBtn','removePhoenixdBtn','saveBackendBtn']) {
+        document.getElementById(id).disabled = true;
+      }
+    }
   }
   async function refresh() {
-    current = await api('/api/lightning-backend');
-    window.LightningBackend.id = current.active;
+    const sequence = ++refreshSequence;
+    const next = await api('/api/lightning-backend');
+    if (sequence !== refreshSequence) return;
+    current = next;
+    window.LightningBackend.id = current.active === 'lnd-default' && lndEnabled()
+      || phoenixEnabled() && current.active === current.phoenixd.id ? current.active : null;
+    const select = document.getElementById('lightningBackendSelect');
+    if (select && !selectionDirty) {
+      select.value = current.active === 'lnd-default' && lndEnabled() ? 'lnd-default' : 'phoenixd';
+    }
+    const url = document.getElementById('phoenixdUrl');
+    if (url && !urlDirty) url.value = current.phoenixd?.url || '';
     render();
+    window.dispatchEvent(new CustomEvent('lightning:backend-changed', {detail: {backend_id: window.LightningBackend.id}}));
   }
   async function init() {
     for (const buttonId of ['payOfferBtn', 'createInvoiceBtn']) {
@@ -132,11 +285,20 @@
         label.dataset.lightningBackendLabel = '';
         label.setAttribute('role', 'status');
         label.style.cssText = 'font-size:16px;line-height:1.5;overflow-wrap:anywhere';
-        button.parentElement.insertAdjacentElement('beforebegin', label);
+        const tools = buttonId === 'payOfferBtn' ? document.querySelector('.payBackendTools') : null;
+        if (tools) tools.prepend(label);
+        else button.parentElement.insertAdjacentElement('beforebegin', label);
       }
     }
     const style = document.createElement('style');
     style.textContent = `
+      button.lightningBackendSwitch {
+        width:auto;min-height:28px;padding:3px 6px;font-size:11px;font-weight:400;
+        color:var(--muted,#94a3b8);background:transparent;border-color:transparent;
+        border-radius:6px;box-shadow:none;
+      }
+      button.lightningBackendSwitch:hover { color:var(--text,#e2e8f0);border-color:var(--border,#334155);background:transparent;transform:none; }
+      button.lightningBackendSwitch:focus-visible { outline:2px solid var(--accent,#f7931a);outline-offset:2px; }
       [data-phoenix-tools] .lnurl-lock-shackle { transform-origin:16px 11px;transition:transform .2s ease; }
       [data-phoenix-tools][open] .lnurl-lock-shackle { transform:rotate(28deg); }
       @media (prefers-reduced-motion:reduce) {
@@ -146,31 +308,46 @@
       #lightningBackendPanel > p { margin:0;line-height:1.5; }
       #lightningBackendPanel > p:empty { display:none; }
       #lightningBackendPanel > .row { margin-top:4px; }
-      #phoenixdManagement { display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap; }
+      #lightningModeField, #lightningSelectionField { min-width:0; }
+      #lightningModeField select, #lightningSelectionField select { width:100%; }
+      #phoenixdManagement, #lndManagement { display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap; }
+      #phoenixdManagement[hidden], #lndManagement[hidden] { display:none; }
       #phoenixdPaused { font-size:.85rem;color:#94a3b8; }
-      #phoenixdManagement button {
+      #phoenixdManagement button, #lndManagement button {
         width:auto;min-height:32px;padding:4px 9px;font-size:.82rem;
       }
       #pausePhoenixdBtn, #confirmPhoenixdAction[data-action="pause"] {
         color:#bfdbfe;background:#172b48;border:1px solid #35649a;
       }
       #pausePhoenixdBtn:hover, #confirmPhoenixdAction[data-action="pause"]:hover { background:#203b60; }
-      #removePhoenixdBtn, #confirmPhoenixdAction[data-action="remove"] {
+      #removePhoenixdBtn, #removeLnd, #confirmPhoenixdAction[data-action="remove"] {
         color:#fecaca;background:#3b2029;border:1px solid #8b4553;
       }
-      #removePhoenixdBtn:hover, #confirmPhoenixdAction[data-action="remove"]:hover { background:#522936; }
-      #phoenixdOptions {
+      #removePhoenixdBtn:hover, #removeLnd:hover, #confirmPhoenixdAction[data-action="remove"]:hover { background:#522936; }
+      #phoenixdOptions, #privacyDialog {
         box-sizing:border-box;width:min(440px, calc(100% - 32px));max-height:calc(100% - 32px);
         padding:16px;border:1px solid #475569;border-radius:14px;background:#0f172a;color:#e2e8f0;
       }
-      #phoenixdOptions::backdrop { background:rgba(0,0,0,.6); }
-      #phoenixdOptions h3 { margin:0 0 8px; }
-      #phoenixdOptions p { margin:0 0 12px; }
+      #phoenixdOptions::backdrop, #privacyDialog::backdrop { background:rgba(0,0,0,.6); }
+      #phoenixdOptions h3, #privacyDialog h3 { margin:0 0 8px; }
+      #phoenixdOptions p, #privacyDialog p { margin:0 0 12px; }
       #phoenixdOptions label { display:flex;align-items:center;gap:8px; }
       #phoenixdOptions input { width:auto;flex:none; }
       #phoenixdOptions small { display:block;margin:6px 0 0 24px;color:#cbd5e1; }
-      #deletePhoenixdPublicationsOption { margin-top:12px; }
-      #phoenixdOptions .row { justify-content:flex-end; }
+      #privacyPassword { width:100%;margin:6px 0 12px; }
+      #backendPrivacy .privacyActions { display:flex;align-items:center;gap:8px;flex-wrap:wrap; }
+      #privacyBackend { width:auto;max-width:100%;flex:0 1 auto; }
+      #privacyDelete, #privacyCancel { width:auto;min-height:34px;padding:5px 10px;font-size:.82rem; }
+      #privacyDelete { color:#fca5a5; }
+      #backendBindings { margin:0 0 12px;padding-inline-start:22px;font-size:.85rem;overflow-wrap:anywhere; }
+      #backendResult[data-error] { color:#fca5a5; }
+      #phoenixdOptions .row, #privacyDialog .row { justify-content:flex-end; }
+      @media (max-width: 640px) {
+        #phoenixdManagement button, #lndManagement button,
+        #lightningBackendPanel > .row button, #phoenixdOptions button,
+        #privacyDelete, #privacyCancel { min-height:44px; }
+        #phoenixdOptions, #privacyDialog { max-width:calc(100vw - 32px); overflow:auto; }
+      }
     `;
     document.head.append(style);
     const setup = document.getElementById('setupCard');
@@ -181,15 +358,58 @@
       panel.innerHTML = `
         <h2 data-backend-text="title"></h2>
         <p data-backend-text="hint"></p>
+        <p id="lndStaticMount" hidden data-backend-text="lnd_static_mount"></p>
         <p data-lightning-backend-label role="status" style="font-size:16px;padding:10px 0"></p>
+        <div id="lndManagement" hidden>
+          <strong>LND</strong>
+          <span id="lndStatus"></span>
+          <button id="toggleLnd" type="button" class="secondary"></button>
+          <button id="removeLnd" type="button" class="secondary" data-backend-text="remove_lnd"></button>
+        </div>
         <div id="phoenixdManagement" hidden>
           <strong>Phoenixd</strong>
+          <span id="phoenixdOffline" hidden data-backend-text="offline"></span>
           <span id="phoenixdPaused" hidden data-backend-text="phoenixd_paused"></span>
           <button id="pausePhoenixdBtn" type="button" class="secondary" data-backend-text="pause_phoenixd"></button>
           <button id="removePhoenixdBtn" type="button" class="secondary" data-backend-text="remove_phoenixd"></button>
         </div>
-        <label for="lightningBackendSelect" data-backend-text="selection"></label>
-        <select id="lightningBackendSelect"><option value="lnd-default">LND</option><option value="phoenixd">Phoenixd</option></select>
+        <div id="backendPrivacy" hidden style="border-top:1px solid #475569;padding-top:12px">
+          <strong id="privacySectionTitle" data-backend-text="privacy_title"></strong>
+          <p id="privacyStatus" role="status" aria-live="polite"></p>
+          <p id="privacyPublicNotice" hidden data-backend-text="privacy_public_unassigned"></p>
+          <div class="privacyActions">
+            <select id="privacyBackend" aria-labelledby="privacySectionTitle"></select>
+            <button id="privacyDelete" type="button" class="secondary" data-backend-text="privacy_delete_short"></button>
+            <button id="privacyCancel" type="button" class="secondary" hidden data-backend-text="privacy_cancel"></button>
+          </div>
+        </div>
+        <dialog id="privacyDialog" aria-labelledby="privacyTitle">
+          <form method="dialog">
+            <h3 id="privacyTitle" data-backend-text="privacy_delete"></h3>
+            <p id="privacyTarget"></p>
+            <p data-backend-text="privacy_warning"></p>
+            <label for="privacyPassword" data-backend-text="privacy_password"></label>
+            <input id="privacyPassword" type="password" autocomplete="current-password" required>
+            <div class="row">
+              <button value="cancel" formnovalidate class="secondary" data-backend-text="cancel" autofocus></button>
+              <button value="confirm" style="background:#692e36;color:#fff" data-backend-text="privacy_schedule"></button>
+            </div>
+          </form>
+        </dialog>
+        <div id="lightningModeField" hidden>
+          <label for="lightningInstallMode" data-backend-text="choose_mode"></label>
+          <select id="lightningInstallMode">
+            <option value="" data-backend-text="select_mode"></option>
+            <option value="lnd">LND + LNDK</option>
+            <option value="phoenixd" data-backend-text="phoenix_only"></option>
+            <option value="dual" data-backend-text="dual_mode"></option>
+          </select>
+          <small data-backend-text="phoenix_only_hint"></small>
+        </div>
+        <div id="lightningSelectionField">
+          <label for="lightningBackendSelect" data-backend-text="selection"></label>
+          <select id="lightningBackendSelect"><option value="lnd-default">LND</option><option value="phoenixd">Phoenixd</option></select>
+        </div>
         <p id="backendUnsaved" role="status"></p>
         <p id="lndBackendHint" data-backend-text="lnd_hint"></p>
         <fieldset id="phoenixdFields" style="border:0;padding:0;margin:0">
@@ -203,25 +423,24 @@
         </div></fieldset>
         <div class="row"><button id="saveBackendBtn" type="button" data-backend-text="save"></button></div>
         <p id="backendResult" role="status" style="overflow-wrap:anywhere;white-space:pre-line"></p>
+        <a id="backendActivityLink" href="/pay?view=activity&amp;wallet=lnd" hidden data-backend-text="open_activity"></a>
         <dialog id="phoenixdOptions" aria-labelledby="phoenixdOptionsTitle" aria-describedby="phoenixdOptionsMessage">
           <form method="dialog">
             <h3 id="phoenixdOptionsTitle">Phoenixd</h3>
             <p id="phoenixdOptionsMessage"></p>
+            <p id="backendRemovePrivacyHint" hidden data-backend-text="remove_privacy_hint"></p>
+            <ul id="backendBindings" hidden></ul>
+            <div id="hideLndAliasesOption" hidden>
+              <label><input id="hideLndAliases" type="checkbox">
+                <span data-backend-text="hide_lnd_aliases"></span>
+              </label>
+              <small data-backend-text="hide_lnd_aliases_hint"></small>
+            </div>
             <div id="hidePhoenixdAliasesOption">
               <label><input id="hidePhoenixdAliases" type="checkbox">
                 <span data-backend-text="hide_phoenixd_aliases"></span>
               </label>
               <small data-backend-text="hide_phoenixd_aliases_hint"></small>
-            </div>
-            <label id="deletePhoenixdHistoryOption">
-              <input id="deletePhoenixdHistory" type="checkbox">
-              <span data-backend-text="delete_phoenixd_history"></span>
-            </label>
-            <div id="deletePhoenixdPublicationsOption" hidden>
-              <label><input id="deletePhoenixdPublications" type="checkbox">
-                <span data-backend-text="delete_phoenixd_publications"></span>
-              </label>
-              <small data-backend-text="delete_phoenixd_publications_hint"></small>
             </div>
             <div class="row">
               <button value="cancel" class="secondary" data-backend-text="cancel" autofocus></button>
@@ -235,84 +454,208 @@
       if (generalSetup) setup.insertBefore(panel, generalSetup);
       else setup.append(panel);
       const result = panel.querySelector('#backendResult');
+      const activityLink = panel.querySelector('#backendActivityLink');
+      let resultKey;
+      function showResult(message, error) {
+        result.textContent = message;
+        resultKey = error?.translationKey;
+        result.toggleAttribute('data-error', Boolean(error));
+        activityLink.hidden = error?.code !== 'lnd_error_payments';
+        if (error) (activityLink.hidden ? result : activityLink).scrollIntoView?.({block: 'nearest'});
+      }
+      window.addEventListener('i18n:language-changed', () => {
+        if (resultKey) result.textContent = t(resultKey);
+      });
+      const privacyDialog = panel.querySelector('#privacyDialog');
+      const privacyPassword = panel.querySelector('#privacyPassword');
+      let privacyTarget = null;
+      panel.querySelector('#privacyDelete').onclick = () => {
+        const picker = panel.querySelector('#privacyBackend');
+        privacyTarget = picker.value;
+        if (!current?.privacy_retained?.includes(privacyTarget)) return;
+        panel.querySelector('#privacyTarget').textContent = picker.selectedOptions[0]?.textContent || '';
+        privacyPassword.value = '';
+        privacyDialog.returnValue = '';
+        privacyDialog.showModal();
+      };
+      async function privacyAction(payload) {
+        const button = panel.querySelector('#privacyDelete');
+        const cancel = panel.querySelector('#privacyCancel');
+        button.disabled = cancel.disabled = true;
+        try {
+          await api('/api/setup/lightning-backend/privacy', payload);
+          await refresh();
+          showResult(t(payload.action === 'schedule' ? 'privacy_pending' : 'privacy_cancelled'));
+        } catch (error) { showResult(error.message, error); }
+        finally { button.disabled = cancel.disabled = false; }
+      }
+      privacyDialog.addEventListener('close', () => {
+        const password = privacyPassword.value;
+        privacyPassword.value = '';
+        const target = privacyTarget;
+        privacyTarget = null;
+        if (privacyDialog.returnValue === 'confirm' && target && password) {
+          void privacyAction({action:'schedule', backend_id:target, password, confirmed:true});
+        }
+      });
+      panel.querySelector('#privacyCancel').onclick = () => void privacyAction({action:'cancel'});
       async function submit(test) {
+        const mode = choosingMode() ? panel.querySelector('#lightningInstallMode').value : '';
+        if (!test && mode === 'lnd') {
+          await previewOptions('lnd', 'add', panel.querySelector('#saveBackendBtn'));
+          return;
+        }
         const buttons = panel.querySelectorAll('button');
         buttons.forEach(button => { button.disabled = true; });
-        result.textContent = t('working');
+        showResult(t('working'));
         try {
-          const active = panel.querySelector('select').value;
+          const active = mode ? 'phoenixd' : panel.querySelector('#lightningBackendSelect').value;
           const data = {active, url: panel.querySelector('#phoenixdUrl').value.trim(), password: panel.querySelector('#phoenixdPassword').value};
           // Selecting LND must work even when the configured Phoenixd is offline.
-          const payload = !test && active === 'lnd-default' ? {active} : data;
+          const payload = !test && active === 'lnd-default' ? {active,...expectedState()} : {...data,...expectedState()};
           await api('/api/setup/lightning-backend' + (test ? '/test' : ''), payload);
           result.textContent = t(test ? 'connected' : 'saved');
-          if (!test) { panel.querySelector('#phoenixdPassword').value = ''; await refresh(); }
-        } catch (error) { result.textContent = error.message; }
+          if (!test) {
+            const password = panel.querySelector('#phoenixdPassword');
+            if (password.value === data.password) password.value = '';
+            if (mode || panel.querySelector('#lightningBackendSelect').value === active) selectionDirty = false;
+            if (panel.querySelector('#phoenixdUrl').value.trim() === data.url && active === 'phoenixd') urlDirty = false;
+            await refresh();
+            if (mode === 'dual') await previewOptions('lnd', 'add', panel.querySelector('#toggleLnd'));
+          }
+        } catch (error) { showResult(error.message, error); }
         finally { buttons.forEach(button => { button.disabled = false; }); updateSelection(); }
       }
-      panel.querySelector('select').onchange = updateSelection;
+      panel.querySelector('#lightningInstallMode').onchange = updateSelection;
+      panel.querySelector('#lightningBackendSelect').onchange = () => { selectionDirty = true; updateSelection(); };
+      panel.querySelector('#phoenixdUrl').oninput = () => { urlDirty = true; };
       panel.querySelector('#testPhoenixdBtn').onclick = () => submit(true);
       panel.querySelector('#saveBackendBtn').onclick = () => submit(false);
-      async function manage(action) {
-        const deleteHistory = action === 'remove' && panel.querySelector('#deletePhoenixdHistory').checked;
-        const deletePublications = action === 'remove' && panel.querySelector('#deletePhoenixdPublications').checked;
-        const hideAliasPages = action === 'pause' ? panel.querySelector('#hidePhoenixdAliases').checked : undefined;
+      async function manage({wallet, action, snapshot, bindings}) {
+        if (current !== snapshot) {
+          showResult(t('lnd_error_stale'), true);
+          return;
+        }
+        const hideAliasPages = action === 'pause'
+          ? panel.querySelector(wallet === 'lnd' ? '#hideLndAliases' : '#hidePhoenixdAliases').checked : undefined;
         const buttons = panel.querySelectorAll('button');
         buttons.forEach(button => { button.disabled = true; });
-        result.textContent = t('working');
+        showResult(t('working'));
         try {
-          current = await api('/api/setup/lightning-backend/phoenixd', {
-            action, backend_id: current.phoenixd.id, revision: current.phoenixd.revision,
-            delete_history: deleteHistory, hide_alias_pages: hideAliasPages, delete_publications: deletePublications,
+          if (wallet === 'lnd') {
+            const updated = await api('/api/setup/lightning-backend/lnd', {
+              action, revision: snapshot.lnd?.revision,
+              expected_backend_id: snapshot.active, phoenixd_revision: snapshot.phoenixd?.revision,
+              bindings, hide_alias_pages: hideAliasPages,
+            });
+            showResult(t(updated.lnd_provisioning_required ? 'lnd_provisioning' :
+              action === 'remove' ? 'lnd_removed_done' : 'saved'));
+            try { await refresh(); } catch (error) {
+              if (!updated.lnd_provisioning_required && action !== 'remove') throw error;
+            }
+            return;
+          }
+          const previousUrl = snapshot.phoenixd.url;
+          const updated = await api('/api/setup/lightning-backend/phoenixd', {
+            action, backend_id: snapshot.phoenixd.id, revision: snapshot.phoenixd.revision,
+            bindings, hide_alias_pages: hideAliasPages,
           });
-          window.LightningBackend.id = current.active;
-          panel.querySelector('select').value = current.active === 'lnd-default' ? 'lnd-default' : 'phoenixd';
-          panel.querySelector('#phoenixdUrl').value = current.phoenixd?.url || '';
-          panel.querySelector('#phoenixdPassword').value = '';
-          panel.querySelector('#deletePhoenixdHistory').checked = false;
-          render();
+          if (action === 'remove' && !urlDirty && panel.querySelector('#phoenixdUrl').value === previousUrl) {
+            panel.querySelector('#phoenixdUrl').value = '';
+          }
+          await refresh();
           result.textContent = action === 'pause' ? '' : t(action === 'remove' ? 'phoenixd_removed' : 'connected');
-          if (current.manual_dns_names?.length) {
-            result.textContent += '\n' + t('check_manual_dns') + '\n' + current.manual_dns_names.join('\n');
+          if (updated.manual_dns_names?.length) {
+            result.textContent += '\n' + t('check_manual_dns') + '\n' + updated.manual_dns_names.join('\n');
           }
         } catch (error) {
           try { await refresh(); } catch (_) {}
-          result.textContent = error.message;
+          showResult(error.message, error);
         }
         finally { buttons.forEach(button => { button.disabled = false; }); updateSelection(); }
       }
       const options = panel.querySelector('#phoenixdOptions');
-      const historyOption = panel.querySelector('#deletePhoenixdHistory');
       const optionsMessage = panel.querySelector('#phoenixdOptionsMessage');
       let pendingAction;
       const updateOptionsMessage = () => {
-        const key = pendingAction === 'pause' ? 'phoenixd_management_hint'
-          : historyOption.checked ? 'confirm_remove_history' : 'confirm_remove';
+        if (!pendingAction) return;
+        const {wallet, action} = pendingAction;
+        const key = wallet === 'lnd'
+          ? action === 'add' ? 'add_lnd_hint'
+          : action === 'pause' ? 'lnd_binding_warning'
+          : action === 'remove' ? 'remove_lnd_hint' : 'resume_lnd_hint'
+          : action === 'pause' ? 'phoenixd_management_hint'
+          : action === 'resume' ? 'resume_phoenixd_hint'
+          : 'confirm_remove';
         optionsMessage.dataset.backendText = key;
         optionsMessage.textContent = t(key);
       };
-      function showOptions(action) {
-        pendingAction = action;
+      function showOptions(wallet, action, snapshot, bindings) {
+        pendingAction = {wallet, action, snapshot, bindings};
         options.returnValue = '';
-        historyOption.checked = false;
-        panel.querySelector('#deletePhoenixdPublications').checked = false;
-        panel.querySelector('#hidePhoenixdAliases').checked = Boolean(current.phoenixd.alias_pages_hidden);
-        panel.querySelector('#hidePhoenixdAliasesOption').hidden = action !== 'pause';
-        panel.querySelector('#deletePhoenixdHistoryOption').hidden = action !== 'remove';
-        panel.querySelector('#deletePhoenixdPublicationsOption').hidden = action !== 'remove';
+        panel.querySelector('#phoenixdOptionsTitle').textContent = wallet === 'lnd' ? 'LND' : 'Phoenixd';
+        const list = panel.querySelector('#backendBindings');
+        list.replaceChildren();
+        list.hidden = !bindings;
+        if (bindings) {
+          for (const [key, value] of [['lnd_offers', bindings.offers], ['lnd_aliases', bindings.aliases],
+            ['lnd_addresses', bindings.addresses], [null, bindings.nwc]]) {
+            const item = document.createElement('li');
+            const label = document.createElement('span');
+            if (key) label.dataset.backendText = key;
+            label.textContent = key ? t(key) : 'NWC';
+            item.append(label, document.createTextNode(' · ' + (Array.isArray(value) ? value.join(', ') || '–' : value)));
+            list.append(item);
+          }
+        }
+        panel.querySelector('#backendRemovePrivacyHint').hidden = action !== 'remove';
+        panel.querySelector('#hideLndAliases').checked = snapshot.lnd?.alias_pages_hidden !== false;
+        panel.querySelector('#hideLndAliasesOption').hidden = wallet !== 'lnd' || action !== 'pause';
+        panel.querySelector('#hidePhoenixdAliases').checked = Boolean(snapshot.phoenixd?.alias_pages_hidden);
+        panel.querySelector('#hidePhoenixdAliasesOption').hidden = wallet !== 'phoenixd' || action !== 'pause';
         const confirm = panel.querySelector('#confirmPhoenixdAction');
         confirm.dataset.action = action;
-        confirm.dataset.backendText = action === 'pause' ? 'pause_phoenixd' : 'remove_phoenixd';
+        confirm.dataset.backendText = `${action}_${wallet}`;
         confirm.textContent = t(confirm.dataset.backendText);
         updateOptionsMessage();
         options.showModal();
       }
-      historyOption.onchange = updateOptionsMessage;
       options.addEventListener('close', () => {
-        if (options.returnValue === 'confirm') void manage(pendingAction);
+        const action = pendingAction;
+        pendingAction = undefined;
+        if (options.returnValue === 'confirm' && action) void manage(action);
       });
-      panel.querySelector('#pausePhoenixdBtn').onclick = () => current.phoenixd.paused ? manage('resume') : showOptions('pause');
-      panel.querySelector('#removePhoenixdBtn').onclick = () => showOptions('remove');
+      let previewLoading = false;
+      async function previewOptions(wallet, action, button) {
+        if (!current || options.open || previewLoading) return;
+        const snapshot = current;
+        if (wallet === 'lnd' && snapshot.lnd?.enabled !== false && ['pause', 'remove'].includes(action)
+            && phoenixEnabled() && snapshot.active !== snapshot.phoenixd.id) {
+          showResult(t('lnd_select_phoenix'), true);
+          return;
+        }
+        previewLoading = true;
+        button.disabled = true;
+        try {
+          const preview = await api('/api/setup/lightning-backend/' + wallet);
+          if (current !== snapshot || wallet === 'phoenixd' && (
+            snapshot.phoenixd.id !== preview.backend_id
+            || (snapshot.phoenixd.revision ?? null) !== preview.revision
+          )) showResult(t('lnd_error_stale'), true);
+          else if (!options.open)
+            showOptions(wallet, action, snapshot, wallet === 'lnd' ? preview : preview.bindings);
+        } catch (error) { showResult(error.message, error); }
+        finally { previewLoading = false; button.disabled = false; }
+      }
+      panel.querySelector('#toggleLnd').onclick = event =>
+        previewOptions('lnd', current?.lnd?.removed ? 'add'
+          : current?.lnd?.enabled === false ? 'resume' : 'pause', event.currentTarget);
+      panel.querySelector('#removeLnd').onclick = event =>
+        previewOptions('lnd', 'remove', event.currentTarget);
+      panel.querySelector('#pausePhoenixdBtn').onclick = event => current?.phoenixd &&
+        previewOptions('phoenixd', current.phoenixd.paused ? 'resume' : 'pause', event.currentTarget);
+      panel.querySelector('#removePhoenixdBtn').onclick = event => current?.phoenixd &&
+        previewOptions('phoenixd', 'remove', event.currentTarget);
     }
     const payButton = document.getElementById('payOfferBtn');
     if (payButton) {
@@ -331,13 +674,15 @@
           <button type="button" class="secondary" data-lnurl-inspect data-backend-text="inspect"></button></div>
           <p role="status" aria-live="polite" id="phoenixLnurlResult" style="margin:0;overflow-wrap:anywhere"></p>
         </div>`;
-      payButton.parentElement.insertAdjacentElement('afterend', tools);
+      payButton.closest('.row').insertAdjacentElement('afterend', tools);
       tools.querySelector('[data-lnurl-inspect]').onclick = async () => {
         const result = tools.querySelector('#phoenixLnurlResult');
         result.style.cssText = 'margin:0;overflow-wrap:anywhere';
         result.textContent = t('working');
         try {
-          const info = await api('/api/lightning/lnurl-inspect', {backend_id: window.LightningBackend.id,
+          const backendId = window.LightningBackend.id;
+          if (!backendId) throw new Error(t('unavailable'));
+          const info = await api('/api/lightning/lnurl-inspect', {backend_id: backendId,
             lnurl: tools.querySelector('input').value.trim(), action: 'withdraw'});
           result.textContent = `${t('inspect_result')}: ${info.host} · HTTP ${info.http_status} · ${info.tag || info.content_type}` +
             (info.callback_host ? ` · Callback: ${info.callback_host}` : '') +
@@ -348,9 +693,12 @@
       tools.querySelector('[data-lnurl-scan]').onclick = () => window.dispatchEvent(new Event('lightning:scan-lnurl'));
       window.addEventListener('lightning:lnurl-scanned', async () => {
         try {
-          const info = await api('/api/lightning/lnurl-info', {backend_id: window.LightningBackend.id,
+          const backendId = window.LightningBackend.id;
+          if (!backendId) throw new Error(t('unavailable'));
+          const info = await api('/api/lightning/lnurl-info', {backend_id: backendId,
             lnurl: tools.querySelector('input').value.trim(), action: 'auth'});
-          if (info.action === 'auth') tools.querySelector('[data-lnurl-action="auth"]').click();
+          if (window.LightningBackend.id === backendId && info.action === 'auth')
+            tools.querySelector('[data-lnurl-action="auth"]').click();
         } catch (error) { tools.querySelector('#phoenixLnurlResult').textContent = error.message; }
       });
       tools.querySelectorAll('[data-lnurl-action]').forEach(button => {
@@ -360,14 +708,17 @@
           result.style.cssText = 'margin:0;overflow-wrap:anywhere';
           result.textContent = t('working');
           const backendId = window.LightningBackend.id;
+          const lnurl = tools.querySelector('input').value.trim();
           try {
+            if (!backendId) throw new Error(t('unavailable'));
             if (button.dataset.lnurlAction === 'auth') {
               const info = await api('/api/lightning/lnurl-info', {backend_id: backendId,
-                lnurl: tools.querySelector('input').value.trim(), action: 'auth'});
+                lnurl, action: 'auth'});
               if (!window.confirm(`${t('auth')}: ${info.domain}?`)) { result.textContent = ''; return; }
+              if (window.LightningBackend.id !== backendId) throw new Error(t('lnd_error_stale'));
             }
             await api('/api/lightning/lnurl-action', {backend_id: backendId,
-              lnurl: tools.querySelector('input').value.trim(), action: button.dataset.lnurlAction});
+              lnurl, action: button.dataset.lnurlAction});
             const message = t(button.dataset.lnurlAction === 'auth' ? 'auth_done' : 'lnurl_done');
             result.textContent = message;
             result.style.cssText += ';color:#8fe388;padding:12px;border:1px solid #365648;border-radius:8px;background:rgba(143,227,136,.06)';
@@ -388,8 +739,6 @@
     try {
       await refresh();
       if (setup) {
-        document.getElementById('lightningBackendSelect').value = current.active === 'lnd-default' ? 'lnd-default' : 'phoenixd';
-        document.getElementById('phoenixdUrl').value = current.phoenixd?.url || '';
         updateSelection();
         if (location.hash === '#lightningBackendPanel') {
           const scrollToBackend = () => requestAnimationFrame(() => document.getElementById('lightningBackendPanel').scrollIntoView({block: 'start'}));

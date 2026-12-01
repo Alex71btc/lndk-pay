@@ -1,0 +1,261 @@
+"""Durable NWC spending reservations. SQLite, never JSON, owns new usage.
+
+Every reservation commits with FULL synchronous durability before submission.
+Unresolved debits carry across periods; terminal resolution is monotonic. The
+caller supplies verified backend evidence and never retries a payment here.
+"""
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import re
+import time
+
+MAX_SAT = 21_000_000 * 100_000_000
+PERIODS = {'none', 'day', 'week', 'month'}
+
+
+class BudgetError(ValueError):
+    pass
+
+
+class BudgetExceeded(BudgetError):
+    pass
+
+
+class BudgetDuplicate(BudgetError):
+    pass
+
+
+def period_key(period, now=None):
+    moment = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+    if period == 'day':
+        return moment.strftime('%Y-%m-%d')
+    if period == 'week':
+        iso = moment.isocalendar()
+        return f'{iso.year}-W{iso.week:02d}'
+    if period == 'month':
+        return moment.strftime('%Y-%m')
+    if period == 'none':
+        return ''
+    raise BudgetError('Invalid NWC budget period')
+
+
+def init_db(conn):
+    tables = {'nwc_budget_accounts', 'nwc_budget_usage', 'nwc_budget_reservations', 'nwc_budget_meta'}
+    existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} & tables
+    if existing and existing != tables:
+        raise BudgetError('Incomplete NWC budget database; restore the complete app backup')
+    conn.execute('''CREATE TABLE IF NOT EXISTS nwc_budget_accounts (
+        connection_id TEXT PRIMARY KEY, backend_id TEXT NOT NULL,
+        period TEXT NOT NULL, created_at INTEGER NOT NULL)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS nwc_budget_usage (
+        connection_id TEXT NOT NULL, backend_id TEXT NOT NULL,
+        period_key TEXT NOT NULL, spent_sat INTEGER NOT NULL CHECK(spent_sat>=0),
+        PRIMARY KEY(connection_id,period_key))''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS nwc_budget_reservations (
+        event_id TEXT PRIMARY KEY, connection_id TEXT, backend_id TEXT NOT NULL,
+        payment_hash TEXT NOT NULL, amount_sat INTEGER NOT NULL CHECK(amount_sat>0),
+        node_id TEXT NOT NULL, network TEXT NOT NULL, period_key TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('reserved','settled','released')),
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        failure_baseline TEXT NOT NULL, in_flight INTEGER NOT NULL CHECK(in_flight IN (0,1)))''')
+    conn.execute('''CREATE UNIQUE INDEX IF NOT EXISTS nwc_budget_one_payment
+        ON nwc_budget_reservations(backend_id,payment_hash)
+        WHERE state IN ('reserved','settled')''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS nwc_budget_meta (
+        name TEXT PRIMARY KEY, value TEXT NOT NULL)''')
+
+
+def _integer(value):
+    if type(value) is not int or not 0 <= value <= MAX_SAT:
+        raise BudgetError('Invalid NWC budget amount')
+    return value
+
+
+class BudgetStore:
+    def __init__(self, db, connections=None):
+        self.db = db
+        if connections is None:
+            from backend.nwc import load_connection_metadata
+            connections = load_connection_metadata
+        self.connections = connections
+
+    @contextmanager
+    def transaction(self):
+        with closing(self.db()) as conn:
+            conn.execute('PRAGMA synchronous=FULL')
+            conn.execute('BEGIN IMMEDIATE')
+            try:
+                # Schema is created by app initialization. A missing or damaged
+                # table during operation must fail closed, not reset usage.
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def _ensure(self, conn, now):
+        items = self.connections()
+        for item in items:
+            ident = item['id']
+            backend = item.get('backend_id', 'lnd-default')
+            limits = item.get('limits') or {}
+            period = limits.get('budget_period') or 'none'
+            if not isinstance(ident, str) or not ident or period not in PERIODS:
+                raise BudgetError('Invalid NWC budget identity')
+            account = conn.execute('SELECT * FROM nwc_budget_accounts WHERE connection_id=?', (ident,)).fetchone()
+            if account:
+                if account['backend_id'] != backend or account['period'] != period:
+                    raise BudgetError('NWC budget binding changed')
+                continue
+            conn.execute('INSERT INTO nwc_budget_accounts VALUES (?,?,?,?)', (ident, backend, period, now))
+            usage = item.get('usage') or {}
+            spent = _integer(usage.get('spent_sat') or 0)
+            key = usage.get('period_key') or ''
+            if not isinstance(key, str) or len(key) > 32:
+                raise BudgetError('Invalid legacy NWC budget period')
+            if spent and not key:
+                raise BudgetError('Legacy NWC usage has no period')
+            if key:
+                conn.execute('INSERT INTO nwc_budget_usage VALUES (?,?,?,?)', (ident, backend, key, spent))
+        if not conn.execute("SELECT 1 FROM nwc_budget_meta WHERE name='legacy-v1'").fetchone():
+            # Old versions did not record a connection ID for uncertain NWC
+            # payments. A unique name can identify it; otherwise hold the debit
+            # against connections of this backend, never an unrelated wallet.
+            rows = conn.execute('''SELECT * FROM tx_history WHERE direction='outgoing'
+                AND status IN ('pending','unknown') AND (method='nwc' OR origin='nwc')''').fetchall()
+            from backend import app as owner, lightning_backends
+            settings = lightning_backends.state(owner.load_config())
+            for row in rows:
+                if not re.fullmatch('[a-f0-9]{64}', row['payment_hash']):
+                    raise BudgetError('Legacy NWC payment cannot be safely identified')
+                amount = _integer(row['amount_sat'])
+                if not amount:
+                    raise BudgetError('Legacy NWC payment amount is unknown')
+                candidates = [item for item in items if item.get('backend_id', 'lnd-default') == row['backend_id']
+                              and item.get('name') == row['counterparty']]
+                ident = candidates[0]['id'] if len(candidates) == 1 else None
+                try:
+                    raw = json.loads(row['raw_json'] or '{}')
+                except (ValueError, TypeError):
+                    raw = {}
+                if not isinstance(raw, dict):
+                    raw = {}
+                if row['backend_id'] == 'lnd-default':
+                    node = raw.get('lnd_node_id') or settings['lnd'].get('node_id') or ''
+                    network = raw.get('lnd_network') or settings['lnd'].get('network') or ''
+                else:
+                    phoenix = settings.get('phoenixd') or {}
+                    node = (phoenix.get('node_id') if phoenix.get('id') == row['backend_id'] else None)
+                    node = node or next((node for node, backend in settings.get('detached_phoenixd', {}).items()
+                                         if backend == row['backend_id']), '')
+                    network = ''
+                event = 'legacy-' + hashlib.sha256(f"{row['backend_id']}:{row['payment_hash']}".encode()).hexdigest()
+                conn.execute('''INSERT INTO nwc_budget_reservations VALUES
+                    (?,?,?,?,?,?,?,?, 'reserved',?,?,'unverifiable',0)''',
+                    (event, ident, row['backend_id'], row['payment_hash'], amount, node, network, '', now, now))
+            conn.execute("INSERT INTO nwc_budget_meta VALUES ('legacy-v1','1')")
+        return items
+
+    def ensure(self):
+        with self.transaction() as conn:
+            self._ensure(conn, int(time.time()))
+
+    def recover_at_startup(self):
+        # Called before any worker starts in the supported single-instance app.
+        # A process interrupted between reservation and response cannot retry.
+        with self.transaction() as conn:
+            self._ensure(conn, int(time.time()))
+            conn.execute("UPDATE nwc_budget_reservations SET in_flight=0 WHERE state='reserved'")
+
+    def uncertain(self, event_id):
+        with self.transaction() as conn:
+            conn.execute("UPDATE nwc_budget_reservations SET in_flight=0 WHERE event_id=? AND state='reserved'", (event_id,))
+
+    def _summary(self, conn, item, now):
+        ident, backend = item['id'], item.get('backend_id', 'lnd-default')
+        limits = item.get('limits') or {}
+        key = period_key(limits.get('budget_period') or 'none', now)
+        spent = conn.execute('SELECT spent_sat FROM nwc_budget_usage WHERE connection_id=? AND period_key=?',
+                             (ident, key)).fetchone()
+        reserved = conn.execute('''SELECT COALESCE(SUM(amount_sat),0) FROM nwc_budget_reservations
+            WHERE state='reserved' AND (connection_id=? OR (connection_id IS NULL AND backend_id=?))''',
+            (ident, backend)).fetchone()[0]
+        used = (spent[0] if spent else 0) + reserved
+        return {'period_key': key, 'spent_sat': used, 'reserved_sat': reserved}
+
+    def summary(self, item, *, now=None):
+        now = int(time.time()) if now is None else now
+        with self.transaction() as conn:
+            self._ensure(conn, now)
+            return self._summary(conn, item, now)
+
+    def reserve(self, matched, event_id, payment_hash, amount_sat, node_id, network, failure_baseline='unverifiable', *, now=None):
+        now = int(time.time()) if now is None else now
+        if (not re.fullmatch('[a-f0-9]{64}', event_id) or not re.fullmatch('[a-f0-9]{64}', payment_hash)
+                or not re.fullmatch('0[23][a-f0-9]{64}', node_id) or not isinstance(network, str) or not network):
+            raise BudgetError('NWC payment identity could not be verified')
+        amount_sat = _integer(amount_sat)
+        if not amount_sat:
+            raise BudgetError('Invalid NWC payment amount')
+        with self.transaction() as conn:
+            items = self._ensure(conn, now)
+            item = next((item for item in items if item['id'] == matched.get('id')), None)
+            if (not item or not item.get('enabled', True) or not (item.get('permissions') or {}).get('pay_invoice')
+                    or any(item.get(field) != matched.get(field) for field in
+                           ('backend_id', 'client_pubkey', 'wallet_service_pubkey'))):
+                raise BudgetError('NWC connection changed or payment permission revoked')
+            backend = item.get('backend_id', 'lnd-default')
+            limits = item.get('limits') or {}
+            maximum = _integer(limits.get('max_payment_sat') or 0)
+            if maximum and amount_sat > maximum:
+                raise BudgetExceeded('Invoice exceeds connection payment limit')
+            previous = conn.execute('''SELECT 1 FROM nwc_budget_reservations WHERE event_id=? OR
+                (backend_id=? AND payment_hash=? AND state IN ('reserved','settled'))''',
+                (event_id, backend, payment_hash)).fetchone()
+            history = conn.execute('''SELECT 1 FROM tx_history WHERE backend_id=? AND direction='outgoing'
+                AND payment_hash=? AND status IN ('pending','unknown','settled')''', (backend, payment_hash)).fetchone()
+            if previous or history:
+                raise BudgetDuplicate('Payment already submitted; no automatic retry')
+            usage = self._summary(conn, item, now)
+            limit = _integer(limits.get('budget_amount_sat') or 0)
+            if (limits.get('budget_period') or 'none') != 'none' and limit and usage['spent_sat'] + amount_sat > limit:
+                raise BudgetExceeded('Budget exceeded, including unresolved payments from earlier periods')
+            conn.execute('''INSERT INTO nwc_budget_reservations VALUES (?,?,?,?,?,?,?,?, 'reserved',?,?,?,1)''',
+                (event_id, item['id'], backend, payment_hash, amount_sat, node_id, network,
+                 usage['period_key'], now, now, failure_baseline))
+        return event_id
+
+    def resolve(self, event_id, state, *, now=None):
+        """Called only with definitive rejection or verified terminal evidence."""
+        if state not in {'settled', 'released'}:
+            raise BudgetError('Invalid NWC payment resolution')
+        now = int(time.time()) if now is None else now
+        with self.transaction() as conn:
+            row = conn.execute('SELECT * FROM nwc_budget_reservations WHERE event_id=?', (event_id,)).fetchone()
+            if not row:
+                raise BudgetError('NWC reservation missing')
+            if row['state'] != 'reserved':
+                if row['state'] != state:
+                    raise BudgetError('Conflicting NWC payment resolution')
+                return
+            if state == 'settled':
+                accounts = conn.execute('''SELECT * FROM nwc_budget_accounts WHERE connection_id=? OR
+                    (? IS NULL AND backend_id=?)''', (row['connection_id'], row['connection_id'], row['backend_id'])).fetchall()
+                for account in accounts:
+                    # A late success replaces its carried reservation with one
+                    # debit in the resolution period. No reset or double charge.
+                    key = period_key(account['period'], now)
+                    conn.execute('''INSERT INTO nwc_budget_usage VALUES (?,?,?,?)
+                        ON CONFLICT(connection_id,period_key) DO UPDATE SET spent_sat=spent_sat+excluded.spent_sat''',
+                        (account['connection_id'], row['backend_id'], key, row['amount_sat']))
+            conn.execute('UPDATE nwc_budget_reservations SET state=?,updated_at=? WHERE event_id=? AND state=\'reserved\'',
+                         (state, now, event_id))
+
+    def pending(self, backend_id=None, *, ready_only=False):
+        with self.transaction() as conn:
+            self._ensure(conn, int(time.time()))
+            return [dict(row) for row in conn.execute('''SELECT * FROM nwc_budget_reservations
+                WHERE state='reserved' AND (? IS NULL OR backend_id=?) AND (?=0 OR in_flight=0)
+                ORDER BY created_at,event_id''', (backend_id, backend_id, int(ready_only)))]

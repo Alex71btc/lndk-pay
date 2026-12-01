@@ -1,9 +1,10 @@
-/* Shared authenticated incoming-payment notifications. */
+/* Shared authenticated Lightning and on-chain notifications. */
 (() => {
   'use strict';
   if (!['/pay', '/app'].includes(location.pathname)) return;
   if (window.__bolt12PaymentNotificationsStarted) return;
   window.__bolt12PaymentNotificationsStarted = true;
+  window.Bolt12OnchainNotifications = true;
   const paymentToastRegion = document.createElement('div');
   paymentToastRegion.className = 'paymentToastRegion';
   paymentToastRegion.setAttribute('aria-live', 'polite');
@@ -242,6 +243,74 @@
 
         return Number.isNaN(date.getTime()) ? null : date;
       }
+  const ONCHAIN_SEEN_KEY='bolt12pay.onchain-toast.state.v1';
+  let onchainCursor=null,onchainSupported=true;
+  const onchainSeen=new Set();
+  const onchainUpdatesSeen=new Set();
+  function readOnchainState() {
+    try {
+      const saved=JSON.parse(paymentToastStorage?.getItem(ONCHAIN_SEEN_KEY)||'null');
+      if(Array.isArray(saved?.ids)) for(const id of saved.ids) if(typeof id==='string') onchainSeen.add(id);
+      if(onchainCursor===null && Number(saved?.checkedAt)>=Date.now()-30000 && Number.isSafeInteger(saved?.cursor)) onchainCursor=saved.cursor;
+    }catch(_) {}
+  }
+  function showOnchainToast(event) {
+    const keys={received:'notice.onchain.received',confirmed:'notice.onchain.confirmed',
+      lightning_available:'notice.onchain.available',sent:'notice.onchain.sent',sent_confirmed:'notice.onchain.sent_confirmed'};
+    if(!keys[event.stage]) return;
+    let masked=false;
+    try {masked=localStorage.getItem('bolt12pay.wallet.privacy.hidden')==='1';}catch(_) {}
+    const titleText=window.__t(masked?'notice.onchain.private':keys[event.stage],{amount:plainSatsValue(event.amount_sat)});
+    const button=document.createElement('button');button.type='button';
+    button.className='paymentToast'+(event.direction==='outgoing'?' paymentToastOutgoing':'');
+    button.setAttribute('aria-label',titleText);
+    const title=document.createElement('span');title.className='paymentToastTitle';title.textContent=titleText;
+    const category=document.createElement('span');category.className='paymentToastCategory';
+    category.textContent=window.__t('notice.onchain.category')+' · '+
+      window.__t(event.backend_id==='lnd-default'?'backend.name_lnd':'backend.name_phoenixd')+' · '+event.network;
+    button.appendChild(title);button.appendChild(category);
+    const timer=window.setTimeout(()=>button.remove(),10000);
+    button.addEventListener('click',()=>{
+      window.clearTimeout(timer);button.remove();
+      window.location.assign('/pay?view=onchain&event='+encodeURIComponent(event.id));
+    });
+    paymentToastRegion.appendChild(button);
+    while(paymentToastRegion.children.length>3) paymentToastRegion.children[0].remove();
+  }
+  async function pollOnchain() {
+    if(!onchainSupported || stopped) return;
+    readOnchainState();
+    const response=await fetch('/api/wallet/notifications'+(onchainCursor===null?'':'?after='+onchainCursor),{credentials:'same-origin',cache:'no-store'});
+    if(response.status===404) {onchainSupported=false;return;}
+    if([401,403].includes(response.status)) {stopped=true;paymentToastRegion.replaceChildren();return;}
+    if(!response.ok) return;
+    const data=await response.json();
+    if(!Number.isSafeInteger(data.cursor)||data.cursor<0) return;
+    const process=()=>{
+      if(document.hidden) return;
+      readOnchainState();
+      for(const event of data.items || []) {
+        if(!/^[a-f0-9]{64}$/.test(event.id || '') || !/^[a-f0-9]{64}$/.test(event.txid || '')) continue;
+        const recent=Number(event.created_at)*1000>=Math.max(incomingPaymentPageOpenedAt-5000,Date.now()-30000);
+        // Every visible view updates its wallet even if another tab claimed
+        // the toast. This signal contains no amount or address.
+        if(recent && !onchainUpdatesSeen.has(event.id)) {
+          onchainUpdatesSeen.add(event.id);
+          const {id,backend_id,network,txid,stage}=event;
+          window.dispatchEvent(new CustomEvent('wallet:onchain-notification',{detail:{id,backend_id,network,txid,stage}}));
+        }
+        if(onchainSeen.has(event.id)) continue;
+        onchainSeen.add(event.id);
+        if(recent) showOnchainToast(event);
+      }
+      onchainCursor=data.cursor;
+      for(const id of Array.from(onchainSeen).slice(0,-250)) onchainSeen.delete(id);
+      for(const id of Array.from(onchainUpdatesSeen).slice(0,-250)) onchainUpdatesSeen.delete(id);
+      try {paymentToastStorage?.setItem(ONCHAIN_SEEN_KEY,JSON.stringify({cursor:onchainCursor,checkedAt:Date.now(),ids:Array.from(onchainSeen).slice(-250)}));}catch(_) {}
+    };
+    if(typeof navigator!=='undefined' && navigator.locks?.request) await navigator.locks.request(ONCHAIN_SEEN_KEY,process);
+    else process();
+  }
   let stopped = false;
   let polling = false;
   let pollTimer;
@@ -278,6 +347,7 @@
           process();
         }
       }
+      await pollOnchain();
     } catch (_) { /* Retry transient network errors, never invent events. */ }
     finally {
       polling = false;

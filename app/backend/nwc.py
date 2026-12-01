@@ -25,28 +25,86 @@ def _derive_nostr_pubkey_from_privkey_hex(privkey_hex: str) -> str:
     return pub_uncompressed[1:33].hex()
 
 
-def _load_raw() -> list[dict[str, Any]]:
+def _load_raw(*, metadata_only=False) -> list[dict[str, Any]]:
+    if NWC_CONNECTIONS_PATH.is_symlink():
+        raise ValueError("The NWC connection store must be a regular file")
     try:
-        data = json.loads(NWC_CONNECTIONS_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        stored = json.loads(NWC_CONNECTIONS_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
-    except Exception:
-        return []
+    if not isinstance(stored, list) or not all(isinstance(item, dict) for item in stored):
+        raise ValueError("Invalid NWC connection store")
+    key = None
+    for item in stored:
+        if metadata_only:
+            item.pop("client_secret", None)
+            item.pop("client_secret_encrypted", None)
+            continue
+        if "client_secret_encrypted" in item:
+            from backend.app import _decrypt_nostr_secret
+            if key is None:
+                key = _client_key(existing=True)
+            item["client_secret"] = _decrypt_nostr_secret(
+                item.pop("client_secret_encrypted"), key, _client_field(item)
+            )
+    return stored
+
+
+def load_connection_metadata():
+    return _load_raw(metadata_only=True)
+
+
+def _client_field(item):
+    return f"nwc-client:{item['id']}:{item.get('backend_id', 'lnd-default')}"
+
+
+def _client_key(*, existing=False):
+    import hashlib
+    import hmac
+    from backend.app import CONFIG_DIR, _load_secret_store_raw
+    from backend.local_secret_key import load_key
+    metadata = _load_secret_store_raw().get("_encryption")
+    local_envelope = isinstance(metadata, dict) and metadata.get("provider") == "local-file-v1"
+    master = load_key(CONFIG_DIR / "nostr-master.key", existing_store=existing or local_envelope)
+    return hmac.new(master, b"bolt12-pay:nwc-client-keys:v1", hashlib.sha256).digest()
 
 
 def _save_raw(items: list[dict[str, Any]]) -> None:
+    from backend.app import _encrypt_nostr_secret
+    stored = []
+    key = _client_key() if items else None
+    for item in items:
+        encoded = dict(item)
+        encoded["client_secret_encrypted"] = _encrypt_nostr_secret(
+            encoded.pop("client_secret"), key, _client_field(item)
+        )
+        stored.append(encoded)
     _ensure_parent(NWC_CONNECTIONS_PATH)
     fd, temporary = tempfile.mkstemp(prefix='.nwc-', dir=NWC_CONNECTIONS_PATH.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(items, handle, ensure_ascii=False, indent=2)
+            json.dump(stored, handle, ensure_ascii=False, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, NWC_CONNECTIONS_PATH)
+        from backend.local_secret_key import _fsync_directory
+        _fsync_directory(NWC_CONNECTIONS_PATH.parent)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def secure_client_secrets(signer_pubkey: str) -> None:
+    items = _load_raw()
+    if not items:
+        return
+    for item in items:
+        if (not signer_pubkey or signer_pubkey != item.get("wallet_service_pubkey")
+                or _derive_nostr_pubkey_from_privkey_hex(item["client_secret"]) != item.get("client_pubkey")):
+            raise ValueError("The original NWC identities could not be verified")
+    _save_raw(items)
+    if _load_raw() != items:
+        raise ValueError("Could not verify the encrypted NWC connections")
 
 
 def _find_connection_index(items: list[dict[str, Any]], connection_id: str) -> int:
@@ -57,13 +115,7 @@ def _find_connection_index(items: list[dict[str, Any]], connection_id: str) -> i
 
 
 def list_nwc_connections() -> list[dict[str, Any]]:
-    items = _load_raw()
-    cleaned: list[dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        cleaned.append(item)
-    return cleaned
+    return _load_raw()
 
 
 def get_nwc_connection(connection_id: str) -> dict[str, Any] | None:

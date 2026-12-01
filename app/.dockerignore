@@ -2,8 +2,8 @@
 .gitignore
 .env
 .env.*
-data/config.json
-data/config/secrets.json
+data/
+secrets/
 
 # Python
 __pycache__/
@@ -11,8 +11,8 @@ __pycache__/
 *.pyo
 
 # backups
-*.bak
-*.bak.*
+*.bak*
+*.before*
 *~
 
 # dev junk

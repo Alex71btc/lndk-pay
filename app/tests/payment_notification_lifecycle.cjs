@@ -17,7 +17,7 @@ function surface(path, items, status = 200, options = {}) {
   // sessionStorage is independent for every tab, localStorage is origin-wide.
   const session = options.session || new Map();
   const api = map => ({getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)});
-  const timers = [], calls = [], navigations = [], handlers = {};
+  const timers = [], calls = [], navigations = [], updates = [], handlers = {};
   let nextTimer = 0;
   const node = () => ({children:[],dataset:{},handlers:{},textContent:'',
     setAttribute(){}, appendChild(n){this.children.push(n); n.parent=this;},
@@ -25,6 +25,7 @@ function surface(path, items, status = 200, options = {}) {
     replaceChildren(){this.children=[];}, remove(){this.parent.children=this.parent.children.filter(n=>n!==this);}});
   const body = node();
   const window = {__t:(key,values={})=>`${key}:${values.amount || ''}`,
+    dispatchEvent:event=>updates.push(event),
     setTimeout:(fn,delay)=>{const id=++nextTimer;timers.push({id,fn,delay});return id;},
     clearTimeout(id){const index=timers.findIndex(t=>t.id===id);if(index>=0)timers.splice(index,1);},
     location:{assign:url=>navigations.push(url)}};
@@ -33,9 +34,18 @@ function surface(path, items, status = 200, options = {}) {
   const context = {window,location:{pathname:path},document,
     sessionStorage:api(session), localStorage:options.blockedStorage ? {getItem(){throw Error('disabled');}} : api(storage),
     navigator:{locks},
-    fetch:async url=>{calls.push(url);return {status,ok:status===200,json:async()=>({items})};},console,Date:Clock,Set,Number,String,JSON,Array,Boolean,encodeURIComponent};
+    fetch:async url=>{
+      calls.push(url);
+      if(url.startsWith('/api/wallet/notifications') && options.onchain) {
+        const after=new URL(url,'https://fixture').searchParams.get('after');
+        const events=options.onchain.items;
+        return {status,ok:status===200,json:async()=>({cursor:events.at(-1)?.seq || 0,items:after===null?[]:events.filter(event=>event.seq>Number(after))})};
+      }
+      return {status,ok:status===200,json:async()=>({items})};
+    },console,Date:Clock,Set,Number,String,JSON,Array,Boolean,encodeURIComponent,
+    CustomEvent:class{constructor(type,{detail}){this.type=type;this.detail=detail;}}};
   vm.runInNewContext(source,context);
-  return {body,timers,calls,navigations,setItems:value=>items=value,setStatus:value=>status=value,
+  return {body,timers,calls,navigations,updates,setItems:value=>items=value,setStatus:value=>status=value,
     async setHidden(hidden){document.hidden=hidden;handlers.visibilitychange?.();await settle();},
     runAgain(){vm.runInNewContext(source,context);},
     async poll(){const index=timers.findIndex(t=>t.delay===5000);assert.ok(index>=0);timers.splice(index,1)[0].fn();await settle();}};
@@ -134,5 +144,50 @@ const payment = hash => ({payment_hash:hash.repeat(64),direction:'incoming',stat
   assert.ok(navigated.body.children[0].children[0].children[1].textContent.includes('backend.name_phoenixd'));
   await navigated.poll();
   assert.equal(navigated.body.children[0].children.length,1,'delayed arrival is shown only once');
+  storage.clear();
+  const onchain={items:[]};
+  const event=(seq,stage,extra={})=>({seq,id:String(seq).padStart(64,'0'),txid:'ab'.repeat(32),backend_id:'phoenixd-fixture',network:'signet',stage,amount_sat:1234,direction:'incoming',created_at:now/1000,...extra});
+  onchain.items.push(event(1,'confirmed',{created_at:now/1000-3600}));
+  const chainA=surface('/pay',[],200,{onchain});await settle();
+  const chainB=surface('/app',[],200,{onchain});await settle();
+  assert.equal(chainA.body.children[0].children.length,0,'old on-chain history establishes the browser baseline');
+  assert.equal(chainA.updates.length,0,'baseline does not trigger wallet refreshes');
+  onchain.items.push(event(2,'received'));
+  await Promise.all([chainA.poll(),chainB.poll()]);
+  assert.equal(chainA.body.children[0].children.length+chainB.body.children[0].children.length,1,'on-chain event is claimed once across tabs');
+  for(const page of [chainA,chainB]) {
+    assert.equal(page.updates.length,1,'each visible page updates even when another page claims the toast');
+    assert.equal(page.updates[0].type,'wallet:onchain-notification');
+    assert.deepEqual(Object.keys(page.updates[0].detail).sort(),['backend_id','id','network','stage','txid'],'refresh signal excludes amounts and addresses');
+  }
+  const winner=chainA.body.children[0].children.length?chainA:chainB;
+  const receipt=winner.body.children[0].children[0];
+  assert.ok(receipt.children[0].textContent.includes('notice.onchain.received:1234'));
+  assert.ok(receipt.children[1].textContent.includes('signet'));
+  await receipt.handlers.click();
+  assert.equal(winner.navigations[0],'/pay?view=onchain&event='+event(2,'received').id);
+  onchain.items.push(event(3,'confirmed'));
+  await chainA.poll();await chainB.poll();
+  assert.equal(chainA.updates.length,2,'confirmation emits another wallet update');
+  await chainA.poll();assert.equal(chainA.updates.length,2,'repeated polling does not repeat updates');
+  const allNotices=()=>[...chainA.body.children[0].children,...chainB.body.children[0].children];
+  assert.equal(allNotices().length,1,'first block is a separate stage on the same TX');
+  assert.ok(allNotices()[0].children[0].textContent.includes('notice.onchain.confirmed'));
+  onchain.items.push(event(4,'received',{created_at:now/1000-3600}));
+  await chainA.poll();assert.equal(allNotices().length,1,'late historic imports do not toast');
+  assert.equal(chainA.updates.length,2,'late historic imports do not trigger rapid refreshes');
+  storage.set('bolt12pay.wallet.privacy.hidden','1');
+  onchain.items.push(event(5,'sent',{direction:'outgoing'}));await chainB.poll();
+  const outgoing=chainB.body.children[0].children.at(-1);
+  assert.ok(outgoing.className.includes('paymentToastOutgoing'));
+  assert.ok(outgoing.children[0].textContent.startsWith('notice.onchain.private'));
+  assert.ok(!JSON.parse(storage.get('bolt12pay.onchain-toast.state.v1')).ids.some(id=>id.includes('1234')),'deduplication stores identifiers only');
+  await chainA.setHidden(true);await chainB.setHidden(true);
+  onchain.items.push(event(6,'sent_confirmed',{direction:'outgoing'}));
+  await chainA.poll();assert.equal(allNotices().length,0,'hidden tabs never show payment details');
+  assert.equal(chainA.updates.length,2,'hidden pages do not trigger wallet updates');
+  await chainB.setHidden(false);assert.equal(chainB.body.children[0].children.length,1);
+  await chainA.setHidden(false);assert.equal(chainA.body.children[0].children.length,0,'switching tabs never replays a claimed stage');
+  chainB.setStatus(401);await chainB.poll();assert.equal(chainB.body.children[0].children.length,0);
   console.log('notification lifecycle: public exclusion, navigation, wallet ownership, click target, comments, expiry OK');
 })().catch(error=>{console.error(error);process.exitCode=1});

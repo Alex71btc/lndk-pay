@@ -57,13 +57,17 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
         page = Elements(html)
         sources = [node["src"] for tag, node in page.tags if tag == "script" and "src" in node]
         version = (APP / "VERSION").read_text().strip()
-        self.assertEqual(
-            sources,
-            [
-                f"/assets/i18n/runtime.js?v={version}",
-                f"/assets/i18n/{scope}.js?v={version}",
-            ],
-        )
+        expected = [
+            f"/assets/i18n/runtime.js?v={version}",
+            f"/assets/i18n/{scope}.js?v={version}",
+        ]
+        if scope == "landing":
+            expected[1] += "&rev=1"
+            expected.extend([
+                "/assets/csrf-fetch.js",
+                "/assets/header-nav.js?v=1",
+            ])
+        self.assertEqual(sources, expected)
         self.assertIn(f'window.Bolt12I18n.use("{scope}")', html.split("</head>")[0])
         self.assertTrue(any("data-i18n-language" in node for _, node in page.tags))
         for language in ("en", "de", "es", "fr", "pl"):
@@ -86,6 +90,73 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(node.get("data-copy-address") == "alice@bip.example" for _, node in page.tags))
             amount = next(node for _, node in page.tags if node.get("data-i18n") == "amount.fixed")
             self.assertEqual(json.loads(amount["data-i18n-params"]), {"amount": 21})
+
+    async def test_landing_navigation_depends_on_session(self):
+        for route in ("/", "/links"):
+            for configured, authenticated in (
+                (False, False),
+                (True, False),
+                (True, True),
+            ):
+                with self.subTest(
+                    route=route,
+                    configured=configured,
+                    authenticated=authenticated,
+                ):
+                    with patch.object(
+                        backend, "_is_pay_ui_configured",
+                        return_value=configured
+                    ), patch.object(
+                        backend, "_is_pay_session_valid",
+                        return_value=authenticated
+                    ):
+                        response = await self.get(route)
+
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn("no-store", response.headers["cache-control"])
+                    self.assertIn("cookie", response.headers["vary"].lower())
+                    page = self.check_catalog(response, "landing")
+
+                    self.assertTrue(any(
+                        node.get("data-copy-address") == "alice@bip.example"
+                        for _, node in page.tags
+                    ))
+
+                    if authenticated:
+                        for element in (
+                            "landingNavToggle", "landingNavPanel",
+                            "landingLogoutBtn", "landingOpenApp",
+                            "landingOpenPay",
+                        ):
+                            self.assertIn(element, page.by_id)
+
+                        self.assertNotIn("landingLoginBtn", page.by_id)
+                        self.assertEqual(
+                            page.by_id["landingOpenPay"]["href"], "/pay"
+                        )
+                        self.assertEqual(
+                            page.by_id["landingOpenApp"]["href"], "/app"
+                        )
+                    else:
+                        for element in (
+                            "landingNavToggle", "landingNavPanel",
+                            "landingLogoutBtn", "landingOpenApp",
+                            "landingOpenPay",
+                        ):
+                            self.assertNotIn(element, page.by_id)
+
+                        if configured:
+                            self.assertEqual(
+                                page.by_id["landingLoginBtn"]["href"],
+                                "/pay-login?next=/pay",
+                            )
+                            self.assertNotIn("landingSetup", page.by_id)
+                        else:
+                            self.assertEqual(
+                                page.by_id["landingSetup"]["href"],
+                                "/app?setup=1",
+                            )
+                            self.assertNotIn("landingLoginBtn", page.by_id)
 
     async def test_empty_landing_and_missing_alias_use_their_catalogs(self):
         self.config["aliases"].clear()

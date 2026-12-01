@@ -3,8 +3,13 @@ import hashlib
 import json
 import os
 import tempfile
+from threading import RLock
+
+from fastapi import HTTPException
 
 CONFIG_PATH = os.getenv("APP_CONFIG_PATH", "/data/config.json")
+_CONFIG_WRITE_LOCK = RLock()
+_UNCHANGED = object()
 
 
 DEFAULT_CONFIG = {
@@ -25,6 +30,8 @@ DEFAULT_CONFIG = {
     "lightning_backend": {"active": "lnd-default", "phoenixd": None},
     "aliases": {}
 }
+
+BACKEND_LIFECYCLE_VERSION = 1
 
 
 def _deep_merge(defaults, current):
@@ -50,7 +57,64 @@ def load_config():
     return _deep_merge(DEFAULT_CONFIG, current)
 
 
-def save_config(cfg):
+def save_config(cfg, *, expected_lnd_revision=_UNCHANGED):
+    with _CONFIG_WRITE_LOCK:
+        previous = load_config()
+        old_lnd = (previous.get("lightning_backend") or {}).get("lnd") or {}
+        new_lnd = (cfg.get("lightning_backend") or {}).get("lnd") or {}
+        if expected_lnd_revision is not _UNCHANGED:
+            if old_lnd.get("revision") != expected_lnd_revision:
+                raise HTTPException(409, "The LND settings changed. Reload before saving.")
+            # This write owns only lifecycle state and the legacy receiving pin.
+            previous["lightning_backend"] = cfg["lightning_backend"]
+            if not previous.get("public_receiving_backend_id") and cfg.get("public_receiving_backend_id"):
+                previous["public_receiving_backend_id"] = cfg["public_receiving_backend_id"]
+            cfg = previous
+        elif old_lnd.get("revision") and old_lnd != new_lnd:
+            raise HTTPException(409, "The LND settings changed. Reload before saving.")
+        _write_config(cfg)
+
+
+
+def initial_backend_setup_required(cfg):
+    settings = cfg.get("lightning_backend") or {}
+
+    # Existing installations retain their previous behaviour.
+    if "lifecycle_version" not in settings:
+        return False
+
+    if settings.get("initial_backend_setup_completed"):
+        return False
+
+    # Compatibility with configurations created before this marker.
+    lnd = settings.get("lnd") or {}
+    return not bool(
+        settings.get("active")
+        or settings.get("phoenixd")
+        or settings.get("detached_phoenixd")
+        or lnd.get("node_id")
+    )
+
+
+def _remember_initial_backend_setup(cfg):
+    settings = cfg.get("lightning_backend") or {}
+
+    if (
+        "lifecycle_version" in settings
+        and not settings.get("initial_backend_setup_completed")
+        and not initial_backend_setup_required(cfg)
+    ):
+        cfg = dict(cfg)
+        cfg["lightning_backend"] = {
+            **settings,
+            "initial_backend_setup_completed": True,
+        }
+
+    return cfg
+
+
+def _write_config(cfg):
+    cfg = _remember_initial_backend_setup(cfg)
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
 
     # Atomic, owner-only file: configuration contains backend API credentials.
@@ -61,6 +125,11 @@ def save_config(cfg):
             f.flush()
             os.fsync(f.fileno())
         os.replace(temporary, CONFIG_PATH)
+        directory = os.open(os.path.dirname(CONFIG_PATH), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -81,3 +150,20 @@ def initialize_ui_password(password: str) -> None:
 
     cfg["ui_password_hash"] = hash_ui_password(password)
     save_config(cfg)
+
+
+def initialize_backend_lifecycle(defaults_path: str) -> None:
+    """Seed a new install without rewriting any existing configuration."""
+    with _CONFIG_WRITE_LOCK:
+        if os.path.lexists(CONFIG_PATH):
+            return
+        cfg = {}
+        if os.path.isfile(defaults_path):
+            with open(defaults_path, encoding="utf-8") as defaults:
+                cfg = json.load(defaults)
+        cfg["lightning_backend"] = {
+            "lifecycle_version": BACKEND_LIFECYCLE_VERSION,
+            "active": None,
+            "lnd": {"enabled": False, "removed": True, "access_requested": False},
+        }
+        _write_config(cfg)

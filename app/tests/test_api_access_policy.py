@@ -29,10 +29,14 @@ FORMERLY_UNPROTECTED = {
 
 
 def api_routes():
-    for route in backend.app.routes:
+    seen = set()
+    for route in [*backend.app.routes, *backend._wallet_api_router.routes]:
         if isinstance(route, APIRoute) and route.path.startswith("/api/"):
             for method in sorted(route.methods - {"HEAD"}):
-                yield method, route.path
+                key = method, route.path
+                if key not in seen:
+                    seen.add(key)
+                    yield key
 
 
 def concrete(path):
@@ -79,6 +83,13 @@ class ApiAccessPolicyTests(unittest.TestCase):
         self.assertFalse(backend.PUBLIC_API_ROUTES & backend.FIRST_RUN_API_ROUTES)
         self.assertLessEqual(FORMERLY_UNPROTECTED, routes)
         self.assertFalse(FORMERLY_UNPROTECTED & backend.PUBLIC_API_ROUTES)
+
+    def test_wallet_routes_are_included_in_the_global_policy_checks(self):
+        wallet_routes = {key for key in api_routes() if key[1].startswith('/api/wallet/')}
+        self.assertGreaterEqual(len(wallet_routes), 33)
+        self.assertIn(('POST', '/api/wallet/confirm'), wallet_routes)
+        self.assertIn(('GET', '/api/wallet/acceleration/{token}'), wallet_routes)
+        self.assertFalse(wallet_routes & backend.PUBLIC_API_ROUTES)
 
     def test_every_private_route_rejects_anonymous_callers(self):
         config.initialize_ui_password(PASSWORD)
@@ -137,6 +148,26 @@ class ApiAccessPolicyTests(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_privacy_cleanup_requires_explicit_confirmation_and_current_password(self):
+        config.initialize_ui_password(PASSWORD)
+        client = self.logged_in()
+        headers = {"X-CSRF-Token": client.cookies["csrf_token"]}
+        path = "/api/setup/lightning-backend/privacy"
+        base = {"action": "schedule", "backend_id": "lnd-default"}
+        with patch.object(backend, "_privacy_store") as factory, patch.object(
+            backend, "CONFIG_JSON_PATH", Path(config.CONFIG_PATH)
+        ):
+            store = factory.return_value
+            store.read_job.return_value = {"state":"pending", "manual_dns_count":0}
+            self.assertEqual(client.post(path, json={**base,"password":PASSWORD}, headers=headers).status_code, 400)
+            self.assertEqual(client.post(path, json={**base,"password":"wrong","confirmed":True}, headers=headers).status_code, 403)
+            store.schedule.assert_not_called()
+            response = client.post(path, json={**base,"password":PASSWORD,"confirmed":True}, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            store.schedule.assert_called_once_with("lnd-default")
+            self.assertEqual(response.json()["privacy_cleanup"], "pending")
+            self.assertEqual(response.json()["privacy_manual_dns_count"], 0)
 
     def test_wildcard_cors_never_allows_credentials(self):
         response = self.client().get(

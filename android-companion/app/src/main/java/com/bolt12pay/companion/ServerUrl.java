@@ -38,6 +38,12 @@ final class ServerUrl {
         return normalizedBase + "/pay-intent#lightning=" + encodeFragmentValue(normalizedTarget);
     }
 
+    static String onchainNotification(String baseUrl, String eventId) {
+        String normalizedBase = normalize(baseUrl);
+        if (normalizedBase == null || eventId == null || !eventId.matches("[0-9a-f]{64}")) return null;
+        return normalizedBase + "/pay?view=onchain&event=" + eventId;
+    }
+
     private static String encodeFragmentValue(String value) {
         StringBuilder encoded = new StringBuilder();
         for (byte current : value.getBytes(StandardCharsets.UTF_8)) {

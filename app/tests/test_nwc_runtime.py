@@ -1,10 +1,14 @@
 import asyncio
 import json
+import sqlite3
 import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
 import backend.nwc_runtime as nwc_runtime
+from backend import app as backend
 
 
 class FakeWebSocket:
@@ -40,11 +44,12 @@ class FakeConnectionContext:
 
 class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        nwc_runtime._nwc_requests_in_flight.clear()
-        nwc_runtime._nwc_requests_seen.clear()
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.legacy_requests = directory / "nwc_processed_requests.json"
+        self.enterContext(patch.object(backend, "DB_PATH", directory / "wallet.db"))
+        self.enterContext(patch.object(nwc_runtime, "NWC_REQUEST_DEDUP_PATH", self.legacy_requests))
         nwc_runtime._nwc_pending_responses.clear()
         nwc_runtime._nwc_response_ids_by_request.clear()
-        nwc_runtime._nwc_requests_seen_loaded = True
 
     async def test_shared_subscription_contains_all_wallet_keys_and_cursor(self):
         ws = FakeWebSocket()
@@ -73,6 +78,29 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("get_balance", methods)
         self.assertIn("lookup_invoice", methods)
         self.assertIn("list_transactions", methods)
+
+    async def test_relay_only_dispatches_signed_fresh_nip47_requests(self):
+        from backend.app import _sign_nostr_event_with_privkey
+
+        now = int(time.time())
+        fields = {"kind": 23194, "created_at": now, "tags": [["p", "22" * 32]], "content": "fixture"}
+        event = _sign_nostr_event_with_privkey(fields, "01" * 32)
+        stale = _sign_nostr_event_with_privkey({**fields, "created_at": now - 90000}, "01" * 32)
+        connection = {"client_pubkey": event["pubkey"], "wallet_service_pubkey": "22" * 32}
+        dispatch = AsyncMock()
+        ws = FakeWebSocket()
+        handlers = (
+            lambda msg: nwc_runtime.handle_nwc_relay_message(ws, "wss://relay.example", [connection], msg),
+            lambda msg: nwc_runtime.handle_nwc_message(ws, connection, msg),
+        )
+        with patch.object(nwc_runtime, "_handle_request_event", dispatch):
+            for handler in handlers:
+                for rejected in ({**event, "sig": ""}, {**event, "content": "changed"}, stale):
+                    await handler(json.dumps(["EVENT", "test", rejected]))
+                dispatch.assert_not_awaited()
+                await handler(json.dumps(["EVENT", "test", event]))
+                dispatch.assert_awaited_once_with(ws, connection, event)
+                dispatch.reset_mock()
 
     async def test_closed_active_subscription_forces_reconnect(self):
         relay = "wss://relay.example"
@@ -240,13 +268,14 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_request_retries_response_without_reexecuting(self):
         event = {
-            "id": "request-id",
+            "id": "ab" * 32,
+            "created_at": int(time.time()),
             "pubkey": "11" * 32,
             "tags": [["p", "22" * 32]],
         }
         signed_response = {"id": "response-id", "kind": 23195}
         nwc_runtime._register_pending_nwc_response(event, signed_response)
-        nwc_runtime._nwc_requests_seen[event["id"]] = time.time()
+        self.assertTrue(nwc_runtime._claim_nwc_request(event["id"], event["created_at"]))
         execute = AsyncMock()
         ws = FakeWebSocket()
 
@@ -262,7 +291,7 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_event_is_executed_only_once(self):
         event = {
-            "id": "event-id",
+            "id": "ab" * 32,
             "created_at": int(time.time()),
         }
         execute = AsyncMock()
@@ -276,6 +305,70 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await nwc_runtime._handle_request_event(None, {}, event)
 
         execute.assert_awaited_once()
+
+    async def test_concurrent_requests_use_one_durable_claim(self):
+        event = {"id": "ab" * 32, "created_at": int(time.time())}
+        with patch.object(nwc_runtime, "_handle_request_event_once", new_callable=AsyncMock) as execute:
+            await asyncio.gather(
+                nwc_runtime._handle_request_event(None, {}, event),
+                nwc_runtime._handle_request_event(None, {}, event),
+            )
+        execute.assert_awaited_once()
+
+    async def test_interrupted_handler_leaves_claim_for_next_process(self):
+        event = {"id": "ab" * 32, "created_at": int(time.time())}
+
+        async def interrupted(*_):
+            with sqlite3.connect(backend.DB_PATH) as independent_connection:
+                claim = independent_connection.execute("SELECT event_id FROM nwc_request_claims").fetchone()
+            self.assertEqual(claim, (event["id"],))
+            raise asyncio.CancelledError
+
+        with patch.object(nwc_runtime, "_handle_request_event_once", side_effect=interrupted):
+            with self.assertRaises(asyncio.CancelledError):
+                await nwc_runtime._handle_request_event(None, {}, event)
+
+        with patch.object(nwc_runtime, "_handle_request_event_once", new_callable=AsyncMock) as execute:
+            await nwc_runtime._handle_request_event(None, {}, event)
+        execute.assert_not_awaited()
+
+    async def test_recent_legacy_claim_blocks_after_upgrade(self):
+        event = {"id": "ab" * 32, "created_at": int(time.time())}
+        legacy = json.dumps({event["id"]: time.time()})
+        self.legacy_requests.write_text(legacy, encoding="utf-8")
+
+        with patch.object(nwc_runtime, "_handle_request_event_once", new_callable=AsyncMock) as execute:
+            await nwc_runtime._handle_request_event(None, {}, event)
+
+        execute.assert_not_awaited()
+        self.assertEqual(self.legacy_requests.read_text(encoding="utf-8"), legacy)
+
+    async def test_dispatch_is_blocked_when_storage_fails(self):
+        event = {"id": "ab" * 32, "created_at": int(time.time())}
+        with (
+            patch.object(backend, "_db_conn", side_effect=sqlite3.OperationalError("fixture failure")),
+            patch.object(nwc_runtime, "_send_nwc_error", new_callable=AsyncMock) as send_error,
+            patch.object(nwc_runtime, "_handle_request_event_once", new_callable=AsyncMock) as execute,
+        ):
+            await nwc_runtime._handle_request_event(None, {}, event)
+
+        execute.assert_not_awaited()
+        send_error.assert_awaited_once()
+
+    async def test_full_journal_preserves_live_claims(self):
+        event = {"id": "ab" * 32, "created_at": int(time.time())}
+        other = {**event, "id": "cd" * 32}
+        with (
+            patch.object(nwc_runtime, "NWC_REQUEST_DEDUP_MAX_ITEMS", 1),
+            patch.object(nwc_runtime, "_send_nwc_error", new_callable=AsyncMock) as send_error,
+            patch.object(nwc_runtime, "_handle_request_event_once", new_callable=AsyncMock) as execute,
+        ):
+            await nwc_runtime._handle_request_event(None, {}, event)
+            await nwc_runtime._handle_request_event(None, {}, other)
+            await nwc_runtime._handle_request_event(None, {}, event)
+
+        execute.assert_awaited_once_with(None, {}, event)
+        send_error.assert_awaited_once()
 
     def test_reconnect_backoff_is_bounded_and_honors_retry_after(self):
         class RelayError(Exception):

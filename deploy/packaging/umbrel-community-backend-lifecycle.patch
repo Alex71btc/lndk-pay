@@ -1,0 +1,146 @@
+diff --git a/alex-bolt12-pay/docker-compose.yml b/alex-bolt12-pay/docker-compose.yml
+--- a/alex-bolt12-pay/docker-compose.yml
++++ b/alex-bolt12-pay/docker-compose.yml
+@@ -5,12 +5,11 @@
+     environment:
+       APP_HOST: alex-bolt12-pay_web_1
+       APP_PORT: 8081
+-      PROXY_AUTH_WHITELIST: "/,/alias,/alias/*,/.well-known,/.well-known/*,/api/lnurl,/api/lnurl/*,/api/qr,/api/qr/*,/icon.svg,/icon.png,/service-worker.js,/public.webmanifest,/pay.webmanifest,/assets,/assets/*"
++      PROXY_AUTH_WHITELIST: "/,/alias,/alias/*,/.well-known,/.well-known/*,/api/lnurl,/api/lnurl/*,/api/qr,/api/qr/*,/api/companion/pair,/api/companion/subscription,/api/companion/client,/icon.svg,/icon.png,/service-worker.js,/public.webmanifest,/pay.webmanifest,/assets,/assets/*"
+   web:
+-    image: alex71btc/bolt12-pay:0.3.32@sha256:a5d651d71f40a5e891b8f804aaea74670ec695c2cd2fbd92567b195352b59415
++    # Local acceptance candidate. A release must pin the validated image digest.
++    image: bolt12-pay:lifecycle-local
+     restart: on-failure
+-    depends_on:
+-      - lndk
+     environment:
+       APP_DATA_DIR: /data
+       APP_CONFIG_PATH: /data/config.json
+@@ -20,19 +19,22 @@
+       PAY_UI_SESSION_TTL: "1800"
+       CORS_ORIGINS: "*"
+
++      BOLT12_PAY_MANAGE_LNDK: "true"
++      BOLT12_PAY_STATIC_LND_MOUNT: "${BOLT12_PAY_STATIC_LND_MOUNT:-false}"
+       LNDK_CLI: /usr/local/bin/lndk-cli
+       LNDK_NETWORK: bitcoin
+-      LNDK_GRPC_HOST: https://lndk
++      LNDK_GRPC_HOST: https://127.0.0.1
+       LNDK_GRPC_PORT: "7000"
+       LNDK_CERT_PATH: /data/lndk/tls-cert.pem
+-      LNDK_MACAROON_PATH: /lnd/data/chain/bitcoin/${APP_BITCOIN_NETWORK}/admin.macaroon
++      LNDK_MACAROON_PATH: /lnd/data/chain/bitcoin/${BOLT12_PAY_BITCOIN_NETWORK:-mainnet}/admin.macaroon
+       LNDK_INVOICE_TIMEOUT_SECONDS: "60"
+       LNDK_TIMEOUT_SECONDS: "75"
+       ALLOW_PAY_OFFER: "true"
+
+-      LND_REST_URL: https://lightning_lnd_1:8080
++      LND_REST_URL: "${BOLT12_PAY_LND_REST_URL:-}"
++      LND_GRPC_ADDRESS: "${BOLT12_PAY_LND_GRPC_ADDRESS:-}"
+       LND_TLS_CERT_PATH: /lnd/tls.cert
+-      LND_MACAROON_PATH: /lnd/data/chain/bitcoin/${APP_BITCOIN_NETWORK}/admin.macaroon
++      LND_MACAROON_PATH: /lnd/data/chain/bitcoin/${BOLT12_PAY_BITCOIN_NETWORK:-mainnet}/admin.macaroon
+       LND_REST_INSECURE: "true"
+
+       LNURL_MIN_SENDABLE_MSAT: "1000"
+@@ -44,28 +46,6 @@
+       LNURL_ALIAS_MAP: ""
+     volumes:
+       - ${APP_DATA_DIR}/data:/data
+-      - ${APP_LIGHTNING_NODE_DATA_DIR}:/lnd:ro
+-
+-  lndk:
+-    image: alex71btc/lndk:bolt12-pay-0.3.16-multiarch@sha256:8fee8bd094d7a3e59f596ce978097655ef820a88971aad52d6aac931c1894fb6
+-    restart: on-failure
+-    entrypoint:
+-      - /bin/sh
+-      - -c
+-    command:
+-      - |
+-        echo "Waiting for LND TLS + macaroon..."
+-        while [ ! -f /lnd/tls.cert ] || [ ! -f /lnd/data/chain/bitcoin/${APP_BITCOIN_NETWORK}/admin.macaroon ]; do
+-          echo "Waiting for cert/macaroon..."
+-          sleep 5
+-        done
+-
+-        echo "Starting LNDK with retry loop..."
+-        while true; do
+-          lndk --address=https://lightning_lnd_1:10009 --cert-path=/lnd/tls.cert --macaroon-path=/lnd/data/chain/bitcoin/${APP_BITCOIN_NETWORK}/admin.macaroon --data-dir=/data/lndk --grpc-host=0.0.0.0 --grpc-port=7000
+-          echo "LNDK exited or failed. Retrying in 10s..."
+-          sleep 10
+-        done
+-    volumes:
+-      - ${APP_DATA_DIR}/data:/data
+-      - ${APP_LIGHTNING_NODE_DATA_DIR}:/lnd:ro
++      # Static on umbrelOS. Deactivate/Remove stops LND use and LNDK but
++      # cannot revoke this platform-level read-only mount.
++      - ${BOLT12_PAY_LND_MOUNT:?Missing exports.sh}:/lnd:ro
+diff --git a/alex-bolt12-pay/umbrel-app.yml b/alex-bolt12-pay/umbrel-app.yml
+--- a/alex-bolt12-pay/umbrel-app.yml
++++ b/alex-bolt12-pay/umbrel-app.yml
+@@ -22,7 +22,14 @@
+
+   BEFORE YOU INSTALL
+
+-  • Umbrel currently requires the Lightning Node app for installation.
++  • Lightning Node is optional. Phoenixd-only installation does not require LND.
++  • New BOLT12 Pay installations ask before connecting to LND.
++  • LND availability is detected when Umbrel creates the app container.
++    After installing Lightning later, recreate BOLT12 Pay through Umbrel to detect it.
++  • Phoenixd-only operation stops LND requests and the LNDK process. The
++    read-only Umbrel LND mount remains present even after removing the LND
++    integration in Setup. For mount isolation, use the standalone Phoenixd
++    deployment described in the BOLT12 Pay repository.
+   • For LND payments, your node must be synced and have an active channel.
+   • Phoenixd is optional and can run on another server.
+   • Direct BOLT12 Offers work without a domain.
+@@ -113,8 +120,7 @@
+
+   https://github.com/Alex71btc/lndk-pay/releases/tag/v0.3.32
+
+-dependencies:
+-  - lightning
++dependencies: []
+ gallery:
+   - https://raw.githubusercontent.com/Alex71btc/umbrel-community-store/master/alex-bolt12-pay/screenshots/1.png
+   - https://raw.githubusercontent.com/Alex71btc/umbrel-community-store/master/alex-bolt12-pay/screenshots/2.png
+diff --git a/alex-bolt12-pay/exports.sh b/alex-bolt12-pay/exports.sh
+new file mode 100755
+--- /dev/null
++++ b/alex-bolt12-pay/exports.sh
+@@ -0,0 +1,34 @@
++#!/usr/bin/env bash
++
++# Optional LND availability, not permission to connect.
++export BOLT12_PAY_LND_REST_URL=""
++export BOLT12_PAY_LND_GRPC_ADDRESS=""
++export BOLT12_PAY_STATIC_LND_MOUNT="false"
++export BOLT12_PAY_LND_MOUNT="${EXPORTS_APP_DIR:?}/data/lnd-unavailable"
++export BOLT12_PAY_BITCOIN_NETWORK="mainnet"
++
++bolt12_bitcoin_settings="${UMBREL_ROOT}/app-data/bitcoin/data/app/settings.json"
++
++if [ -f "$bolt12_bitcoin_settings" ]; then
++    bolt12_chain="$(jq -r '.chain // "main"' "$bolt12_bitcoin_settings")"
++    case "$bolt12_chain" in
++        main) export BOLT12_PAY_BITCOIN_NETWORK="mainnet" ;;
++        test) export BOLT12_PAY_BITCOIN_NETWORK="testnet" ;;
++        testnet4|signet|regtest)
++            export BOLT12_PAY_BITCOIN_NETWORK="$bolt12_chain" ;;
++    esac
++fi
++
++bolt12_lightning_dir="${UMBREL_ROOT}/app-data/lightning"
++bolt12_lnd_dir="${bolt12_lightning_dir}/data/lnd"
++
++if [ -f "$bolt12_lightning_dir/umbrel-app.yml" ] &&
++   [ -d "$bolt12_lnd_dir" ]; then
++    export BOLT12_PAY_LND_MOUNT="$bolt12_lnd_dir"
++    export BOLT12_PAY_LND_REST_URL="https://lightning_lnd_1:8080"
++    export BOLT12_PAY_LND_GRPC_ADDRESS="https://lightning_lnd_1:10009"
++    export BOLT12_PAY_STATIC_LND_MOUNT="true"
++fi
++
++unset bolt12_bitcoin_settings bolt12_chain
++unset bolt12_lightning_dir bolt12_lnd_dir

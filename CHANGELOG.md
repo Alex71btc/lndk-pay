@@ -2,6 +2,165 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0]
+
+### Added
+
+- Add explicit LND/Phoenixd/Dual selection for new installs, optional LND
+  lifecycle controls and an integrated LNDK supervisor. Keep legacy wallet,
+  offer, alias, NWC and Companion bindings during upgrades. Provide local
+  StartOS optional-dependency and Umbrel Phoenixd-only packaging candidates.
+- Add password-confirmed cleanup of removed backend data at the next startup,
+  with a durable journal, exact Cloudflare TXT ownership checks, safe retry,
+  and preservation of shared identities and Companion pairings.
+
+- Add a compact Payments card with matching Pay/Receive actions, directional
+  arrows and the original orange/lightning styling. Offer a receiving dialog for BOLT11 invoices,
+  existing BOLT12/BIP353 and LNURL targets, and the shared on-chain receiver.
+  Preserve original receiving wallets and require an explicit choice for combined
+  Bitcoin/Lightning requests. Recognize Bitcoin addresses and BIP21 in the main
+  payment field, clipboard and QR scanner without automatically paying.
+- Show historical and current fiat comparisons in on-chain transaction details
+  for LND and Phoenixd, using the existing rate cache and provider preferences.
+  Include fiat values, provenance and differences in on-chain CSV exports, with
+  explicit missing/pending historical rates. Share the backend switch with the
+  Console alias manager. Translate the new flows into all five UI languages.
+- Copy receiving QR codes and text with type-specific labels/toasts. Show original
+  receiving-wallet logos and create backend-bound offers or LNURL aliases directly
+  in the dialog using the existing APIs. Save new dialog offers in Generated
+  Offers, preserve standard addresses and leave DNS publication to the Alias Manager.
+  Explain HTTPS at browser pairing and reject HTTP pairing QR creation.
+
+- Replace an app-created LND payment that spent its whole UTXO without change.
+  Native PSBT coin selection adds confirmed fee inputs, preserves the original
+  recipient and amount, and returns an exact additional-cost review. Bind and
+  lease the reviewed inputs; sign and publish only after confirmation. Link the
+  old and replacement TXIDs and retain notification stages for the same payment.
+- Sign messages with the LND node identity from Wallet details, with exact UTF-8
+  content and a copyable Lightning signature. Offer the shared backend switch
+  next to the Wallet heading as well as in the Lightning payment form.
+- Make both backend switches smaller and quieter, and show backend logos in the
+  Wallet heading as well as the payment form. Copy either backend's node ID from
+  Wallet details. Close on-chain receive/send dialogs by clicking the backdrop,
+  releasing prepared inputs while protecting in-flight sends. Reuse the camera
+  and clipboard input icons and show success toasts for address copies.
+- Use overlapping squares for copying node IDs, with a translated hover label.
+  Lead the compact Wallet title with its backend logo/name and give image import a gallery
+  icon, short caption and full tooltip. Open and focus the latest transaction
+  from a submitted payment with a read-only "View in activity" action.
+
+- Start fee increases from unconfirmed on-chain history entries, with a frozen
+  review and explicit confirmation. LND uses a verified own output for CPFP or
+  replaces an existing registered child sweep with RBF, with an explicit
+  per-output fee budget. Phoenixd uses its current funding channel's CPFP call
+  and requires acknowledgement of its unavailable fee quote/budget. Persist
+  requests and distinguish acceptance, confirmation and uncertain outcomes;
+  never automatically repeat a possibly submitted fee increase.
+
+- Report Android Companion version and supported notification features when
+  pairing, renewing or opening an already paired app. Show an explicit on-chain
+  compatibility notice for old or unknown devices without blocking Lightning
+  delivery, and clear the notice once support is confirmed.
+
+- Share durable on-chain notification events between authenticated browser views
+  and encrypted Android UnifiedPush (including ntfy distributors). Distinguish
+  receipt, first confirmation, verified Phoenixd Lightning availability, accepted
+  withdrawal and withdrawal confirmation; suppress imported history and repeated
+  stages across restarts. Notification links open read-only transaction details.
+- Copy the receiving address by tapping its QR code or address, with keyboard
+  access and the existing modal clipboard fallback. Paste Bitcoin addresses or
+  complete BIP21 links into the on-chain send form, preserving exact amounts.
+
+- Read QR codes from a selected local image or screenshot, including on mobile,
+  without uploading the image or requiring camera access. Reuse the same
+  Bitcoin/Lightning routing and keep image selection available after camera errors.
+- Show accepted Phoenixd splice-outs immediately with their destination and TXID,
+  including a labelled transfer in Lightning activity. Report known withdrawal
+  fees and check block confirmations at the selected explorer. Show browser
+  notices for an accepted withdrawal and a newly observed confirmation.
+- Import a public Root CA for a saved local HTTPS explorer, including StartOS.
+  Scope trust to that explorer and Bitcoin network, retain certificate and
+  hostname verification, and share the setting across fees, history and WSS.
+  Show its SHA-256 fingerprint and allow removing the additional CA.
+- Track Phoenixd deposits through the selected Mempool/
+  Esplora explorer. Retain receiving addresses and deposit history across
+  restarts, show confirmations and transaction links, and keep tracking when
+  the browser is closed. A private explorer has no automatic public fallback.
+- Show Phoenixd splice-in progress and its funding transaction alongside each
+  tracked deposit. Confirm completion only when the deposit's exact output is
+  spent by a confirmed transaction attested as channel funding by Phoenixd;
+  show a browser notice once for a newly detected completed splice.
+- Follow Phoenixd deposits automatically while the history is collapsed, with
+  15-second explorer checks until the splice completes and two-minute checks
+  while idle. Show a clearly labelled pending balance from Phoenixd while the
+  selected explorer has not yet supplied individual transaction details.
+- Listen for new unconfirmed deposits through the selected Mempool server's
+  live address feed, retaining TXIDs and transaction details before the first
+  block. Subscribe receiving addresses before displaying them and keep normal
+  HTTP tracking as a fallback.
+
+### Fixed
+
+- Label combined BIP21 route amounts as payment amounts rather than balances;
+  use explicit On-Chain/Lightning route buttons in all five languages.
+- Keep wallet routes in the global API authentication/CSRF checks across
+  FastAPI router representations.
+- Serialize fee-increase status checks with confirmation and backend changes.
+  Diagnose blocked Cloudflare cleanup with sanitized HTTP/connection details
+  while retaining the journal and local ownership evidence.
+
+- Preserve complete notification links through login, including the on-chain
+  event ID. Load transaction details from the event's wallet independently of
+  the currently selected payment backend, including older history entries.
+- Show fresh fastest, medium, slow and economy fee suggestions in the fee-increase
+  dialog, with source/time, manual refresh and manual rate entry. Preserve manual
+  rates across updates, respect the selected output's minimum replacement rate,
+  and explain LND child rates versus the combined parent/child rate.
+- Restore gold-orange for the Lightning balance and blue for the on-chain
+  balance and Bitcoin symbol. Retain the existing purple Lightning icon.
+- Refresh the active wallet's balance and on-chain history immediately when a
+  browser notification arrives. Briefly retry delayed backend data, stop when
+  the notified stage is visible, and retain normal idle polling. Coalesce
+  event bursts and stop retries on wallet switches or hidden tabs.
+
+- Read Phoenixd outgoing history beyond the first page of old Lightning payments,
+  with a recent-payment query, bounded backfill and incremental refreshes.
+  Preserve accepted withdrawals across delayed history, errors and restarts.
+- Route Bitcoin addresses and complete BIP21 QR payloads from the general scanner
+  to the on-chain form; preserve exact amounts and existing uncertain payments.
+  Name the separate Lightning form explicitly and show progress on status checks.
+- Make StartOS certificate setup visible next to local HTTPS explorer URLs,
+  with a direct import action and certificate-error guidance in on-chain activity.
+  Show a compact saved-certificate state after import.
+- Describe spent deposits with unavailable historical channel proof without
+  suggesting that a link is still being established; do not infer splice success.
+- Use Mempool's single-address live subscription for the currently displayed
+  receive address, including saved-address selection. This respects the default
+  one-address limit instead of submitting a rejected batch. Report live transport
+  failures and TLS certificate verification errors without changing provider.
+- Re-fetch previously discovered pending transaction IDs from the newly selected
+  explorer and validate their outputs there, so a private explorer with an empty
+  pending address index can still supply a transaction it knows by ID.
+- Apply the saved explorer automatically to fees, links and Phoenixd deposit
+  tracking, without a second activation button. Share settings across backends
+  and browsers per Bitcoin network. A single switch stops automatic fee and
+  deposit queries; preserve private sources and existing opt-outs when migrating.
+- Use Mempool's supported transaction outspends API for Phoenixd splice
+  verification, including Bitcoin Core/Electrum responses that provide only
+  a spent flag. Resolve missing transaction IDs against Phoenixd's own channel
+  funding transaction and verify its exact deposit input. An unavailable saved
+  address no longer discards deposits
+  discovered at other addresses during the same scan.
+- Make wallet address and transaction copying work when the browser rejects
+  the Clipboard API, including inside receive dialogs. Saved receiving
+  addresses have their own copy buttons.
+- Show when wallet refresh is running, check the explorer immediately on
+  manual refresh, and reuse pending history requests during background polls.
+- Read unconfirmed deposits from dedicated explorer mempool or UTXO routes
+  where supported, alongside address history.
+- Label a pending splice as awaiting its transaction's confirmation and show
+  its confirmation count separately from the deposit's confirmations.
+
 ## [0.3.32] - 2026-11-26
 
 ### Fixed

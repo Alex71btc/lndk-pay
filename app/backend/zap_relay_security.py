@@ -1,12 +1,13 @@
 """Restrict sender-selected Zap receipt relays to public endpoints."""
 
 import asyncio
-import ipaddress
 import socket
 
 from websockets.exceptions import SecurityError
 from websockets.legacy.client import Connect
 from websockets.uri import parse_uri
+
+from backend.public_addresses import is_public_address as _is_public_address
 
 
 class _NoRedirectConnect(Connect):
@@ -14,32 +15,6 @@ class _NoRedirectConnect(Connect):
 
     def handle_redirect(self, uri):
         raise SecurityError("Zap relay redirects are not allowed")
-
-
-def _is_public_address(value):
-    try:
-        if "%" in value:
-            return False
-
-        address = ipaddress.ip_address(value)
-
-        if address.version == 6 and (
-            address.ipv4_mapped is not None
-            or address.sixtofour is not None
-            or address.teredo is not None
-        ):
-            return False
-
-        return (
-            address.is_global
-            and not address.is_multicast
-            and not address.is_reserved
-            and not address.is_loopback
-            and not address.is_link_local
-            and not address.is_unspecified
-        )
-    except ValueError:
-        return False
 
 
 async def _resolve_relay_addresses(host, port):

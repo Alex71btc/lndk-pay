@@ -59,7 +59,9 @@ const statuses = [];
 const elements = new Map();
 const document = { activeElement: null, getElementById: element };
 const navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 14) SamsungBrowser/25.0' };
-const window = { __t: key => key };
+const routedTargets=[];
+class CustomEvent { constructor(type, {detail}) {this.type=type;this.detail=detail;} }
+const window = { __t: key => key, dispatchEvent:event=>routedTargets.push(event) };
 function element(id) {
   if (!elements.has(id)) elements.set(id, {
     value: '', disabled: false, readOnly: false, focusCount: 0, handlers: {},
@@ -110,6 +112,23 @@ async function tap(overrides = {}) {
             [self.node, "-"], input=script, text=True, capture_output=True, timeout=10
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_bitcoin_entry_and_native_paste_preserve_the_complete_payment_request(self):
+        self.run_js("""
+const address='1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
+const uri='bitcoin:'+address+'?amount=0.00000001&label=Test&lightning=lnbc1fixture';
+assert.equal(detectPaymentType(address),'onchain');
+assert.equal(detectPaymentType(uri),'onchain');
+assert.deepEqual(detectClipboardPaymentTarget(uri),{target:uri,kind:'onchain'});
+const paste={type:'paste',clipboardData:{getData:()=>uri},preventDefault(){this.prevented=true;}};
+await payOfferInput.dispatchEvent(paste);
+assert.equal(paste.prevented,true);assert.equal(payOfferInput.value,uri);
+assert.equal(routedTargets.length,1);
+assert.equal(routedTargets[0].type,'wallet:open-onchain');
+assert.equal(routedTargets[0].detail.value,uri);
+assert.equal(normalizePaymentInput('bitcoin:?lno=lno1fixture'),'lno1fixture');
+assert.equal(detectPaymentType('bitcoin:?lno=lno1fixture'),'bolt12');
+""")
 
     def test_mobile_address_copy_prevents_focus_before_click(self):
         self.run_js("""

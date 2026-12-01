@@ -1,0 +1,522 @@
+diff --git a/.dockerignore b/.dockerignore
+index cbbc1c920181542590346c111e7dcef6ddeda8c3..72d8a24c938ea0214a986dbcddacfb6e77ef8ffd 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -9,3 +9,10 @@ startos
+ # Only the app/ subdir of the upstream submodule is needed for the build.
+ upstream/*
+ !upstream/app
++upstream/app/.env*
++upstream/app/.venv
++upstream/app/data
++upstream/app/secrets
++upstream/app/**/__pycache__
++upstream/app/**/*.bak*
++upstream/app/**/*.before*
+diff --git a/Dockerfile b/Dockerfile
+index 8785dfd8f99ab0be3e576fe6c4a55993e6ac8d19..fb56ae4b03a089f56d2adc05d6b5a38ed684fa2f 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -30,8 +30,13 @@ RUN if [ -f /app/requirements.txt ]; then \
+       pip install --no-cache-dir -r /app/requirements.txt; \
+     fi
+ 
+-# then copy the rest of the application
+-COPY upstream/app/ /app/
++# Copy only the application payload, including in local test builds.
++COPY upstream/app/VERSION /app/VERSION
++COPY upstream/app/backend /app/backend
++COPY upstream/app/frontend /app/frontend
++COPY upstream/app/assets /app/assets
++COPY upstream/app/defaults /app/defaults
++COPY upstream/app/entrypoint.sh /app/entrypoint.sh
+ COPY assets/docker_entrypoint.sh /usr/local/bin/docker_entrypoint.sh
+ COPY assets/start.sh /usr/local/bin/start.sh
+ 
+diff --git a/README.md b/README.md
+index a32ee9d6ded647e08ef7788886303050b3b036bd..46e9f6b6bb3b13ff97631075942e4d0b6ddd1b02 100644
+--- a/README.md
++++ b/README.md
+@@ -9,7 +9,7 @@
+ > upstream documentation is accurate and fully applicable — see the
+ > Documentation section of `instructions.md` for links.
+ 
+-[BOLT12 Pay](https://github.com/Alex71btc/lndk-pay) is a web front end for creating and paying BOLT12 offers through LND, with LNURL and Lightning Address support. This package builds it together with the LNDK runtime it needs, wires it to the LND on the same server, and adds one thing upstream cannot know: which of the server's addresses is the public one.
++[BOLT12 Pay](https://github.com/Alex71btc/lndk-pay) supports LND with LNDK, Phoenixd, or both. This package manages optional access to the LND node on the same server and lets the operator set the public URL.
+ 
+ - **Upstream repo:** <https://github.com/Alex71btc/lndk-pay>
+ - **Wrapper repo:** <https://github.com/Start9-Community/bolt12-pay-startos>
+@@ -48,7 +48,7 @@ One image, built here from the vendored upstream app plus the LNDK runtime it de
+ | ---------------- | ---------------------------------------- |
+ | `bolt12-pay-sub` | The only daemon — the one to `attach` to |
+ 
+-**Two processes run in that one container.** The web app serves the interface, and a background `lndk` process — the thing that actually speaks BOLT12 — runs beside it and serves gRPC on container loopback for the app to use. `start.sh` starts both and waits for LND to become reachable before starting LNDK, so a BOLT12 Pay that comes up before LND is not broken, only waiting.
++The web app serves the interface in every mode. It starts the bundled LNDK process on loopback only while the LND integration is active and the node can be verified.
+ 
+ ## Volume and Data Layout
+ 
+@@ -58,7 +58,7 @@ Two volumes, and only one of them is mounted into the container.
+ | ------------------- | ----------- | --------------------------------------------------------------------------------------- |
+ | `main`              | `/data`     | App configuration, secrets, and LNDK's data                                             |
+ | `startos`           | not mounted | Package state — the chosen primary URL, whether the package has created the UI password |
+-| LND's `public` (ro) | `/mnt/lnd`  | Only LND's `admin/` tier: its TLS certificate and admin macaroon                        |
++| LND's `public` (ro) | `/mnt/lnd`  | Optional access to LND's `admin/` tier: TLS certificate and admin macaroon              |
+ 
+ The split matters: `startos` holds a value the _package_ owns and the application must never see directly, so it is deliberately kept out of the container. What reaches the app is the derived environment, not the file.
+ 
+@@ -69,7 +69,7 @@ Two models.
+ | File                   | Format | Modelled                                         | Written by                                        |
+ | ---------------------- | ------ | ------------------------------------------------ | ------------------------------------------------- |
+ | `store.json`           | JSON   | Yes — `FileHelper.json`                          | Set Primary URL, Create UI Password, init         |
+-| `config.json` (`main`) | JSON   | Only `ui_password_hash` — the rest is upstream's | The application; the package writes the hash only |
++| `config.json` (`main`) | JSON   | UI password hash and LND access state | The application and StartOS initialization |
+ 
+ ### `config.json`
+ 
+@@ -87,15 +87,13 @@ Everything else the application configures, it configures itself, inside the web
+ 
+ ## Dependencies
+ 
+-One, and it is required.
++LND is an optional dependency enabled by the LND access state in the app config.
+ 
+ | Dependency | Required | Health checks required | Mounted                                           | Why                               |
+ | ---------- | -------- | ---------------------- | ------------------------------------------------- | --------------------------------- |
+-| LND        | Yes      | `lnd`                  | `public` (`admin/` tier), read-only at `/mnt/lnd` | Creating and paying BOLT12 offers |
++| LND        | Optional | `lnd`                  | `public` (`admin/` tier), read-only at `/mnt/lnd` | Creating and paying BOLT12 offers |
+ 
+-The package reaches **both** of LND's interfaces over the internal bridge — REST and gRPC — and injects the resolved addresses into `start.sh`. The mounted certificate validates both legs, because it is a full chain ending in the server's root CA, which also signed what the REST proxy presents.
+-
+-**LND binds neither until its wallet has been unlocked at least once.** Until then each address resolves to nothing and the package **omits the variable** rather than writing a placeholder; `start.sh` blocks on its own wait for the certificate and macaroon, the health check stays red, and `main` heals onto the real addresses with a single restart once LND binds.
++When access is requested, the package resolves LND REST and gRPC over the internal bridge. It mounts the credential tier once both addresses are available. Until then the web interface and any Phoenixd connection are available. Remove revokes the package dependency and rebuilds the container without the LND mount.
+ 
+ **BOLT12 needs onion messages on LND**, which LND advertises natively from 0.21 onward. The dependency range admits only such versions, so the package configures nothing on LND.
+ 
+@@ -125,9 +123,7 @@ Private payment comments are optional and disabled in the Companion by default.
+ 
+ ## Installation and First-Run Flow
+ 
+-**A critical task asks for Create UI Password**, and the service does not start until it has run. The action shows the admin password once; the web interface asks for it, and upstream's setup wizard then covers the rest of setup — its own password field is optional and replaces this password if filled in. After that the service waits for LND and serves its interface.
+-
+-**LND must be installed and unlocked** before BOLT12 Pay is useful; installed first or second does not matter, since the package heals onto LND's addresses when they appear.
++Run **Create UI Password**, start the service and choose a mode in the web interface. Fresh installs start without LND access. Updates and restores continue to use the saved backend state, with legacy StartOS installs retaining their LND integration.
+ 
+ LNURL and Lightning Address are **opt-in**: the package does not force a primary URL at install, because a server with no public address has no honest value to choose. Set one when — and if — the user wants to receive payments at an address.
+ 
+@@ -215,7 +211,7 @@ volumes:
+   startos: not mounted into the container # holds store.json
+ file_models:
+   - store.json # on the startos volume: primaryUrl, uiPasswordSet
+-  - config.json # upstream's, on main; only ui_password_hash is written
++  - config.json # on main, including the backed-up backend lifecycle state
+ startos_managed_env_vars:
+   - LND_REST_URL # resolved from lnd; omitted until lnd binds
+   - LND_GRPC_ADDRESS # resolved from lnd; omitted until lnd binds
+@@ -224,7 +220,7 @@ startos_managed_env_vars:
+   - PUBLIC_LNURL_ADDRESS
+   - PUBLIC_BIP353_ADDRESS
+ dependencies:
+-  - lnd # required, kind: running, read-only mount of its public admin/ tier at /mnt/lnd
++  - lnd # optional, kind: running, read-only public admin tier at /mnt/lnd when requested
+ interfaces:
+   ui: { type: ui, port: 8081 }
+ actions:
+diff --git a/assets/start.sh b/assets/start.sh
+index 6ea6ea565faf1c7b6000e8b23c0ba2590c3c382e..f6a4c5c4a75429aa243a3c16184abb196ac0d2f2 100755
+--- a/assets/start.sh
++++ b/assets/start.sh
+@@ -1,38 +1,26 @@
+ #!/bin/sh
+ set -eu
+ 
+-echo "START9 BOLT12 PAY SCRIPT"
+-
+-mkdir -p /data
+-mkdir -p /data/lndk
+-mkdir -p /data/config
+-
+ export APP_DATA_DIR=/data
+ export APP_CONFIG_PATH=/data/config.json
+ export CONFIG_JSON_PATH=/data/config.json
+ export SECRETS_JSON_PATH=/data/config/secrets.json
+ 
+-export HOST=0.0.0.0
+-export PORT=8081
+ export PYTHONPATH=/app
+-
+-# LND is a required StartOS dependency, reached over the StartOS LXC bridge.
+-# LND_REST_URL (REST) and LND_GRPC_ADDRESS (gRPC) are injected by the StartOS
+-# service — its `lnd.startos` DNS name is gone. LND's public admin/ tier (TLS
+-# cert + admin macaroon) is mounted read-only at /mnt/lnd.
+-export LND_DIR=/mnt/lnd
+-export LND_TLS_CERT_PATH="$LND_DIR/tls.cert"
+-export LND_MACAROON_PATH="$LND_DIR/admin.macaroon"
+-export LND_REST_INSECURE=true
+-
+-export LNDK_CLI=/usr/local/bin/lndk-cli
+-export LNDK_NETWORK=bitcoin
+-export LNDK_GRPC_HOST=https://127.0.0.1
+-export LNDK_GRPC_PORT=7000
+-export LNDK_CERT_PATH=/data/lndk/tls-cert.pem
+-export LNDK_MACAROON_PATH="$LND_MACAROON_PATH"
+-export LNDK_INVOICE_TIMEOUT_SECONDS=60
+-export LNDK_TIMEOUT_SECONDS=75
++export BOLT12_PAY_LND_ACCESS_MANAGED=true
++
++if [ -n "${LND_REST_URL:-}" ] && [ -n "${LND_GRPC_ADDRESS:-}" ]; then
++  export BOLT12_PAY_MANAGE_LNDK=true
++  export LND_TLS_CERT_PATH=/mnt/lnd/tls.cert
++  export LND_MACAROON_PATH=/mnt/lnd/admin.macaroon
++  export LND_REST_INSECURE=true
++  export LNDK_CLI=/usr/local/bin/lndk-cli
++  export LNDK_NETWORK=bitcoin
++  export LNDK_GRPC_HOST=https://127.0.0.1
++  export LNDK_GRPC_PORT=7000
++  export LNDK_CERT_PATH=/data/lndk/tls-cert.pem
++  export LNDK_MACAROON_PATH="$LND_MACAROON_PATH"
++fi
+ export ALLOW_PAY_OFFER=true
+ 
+ export LNURL_MIN_SENDABLE_MSAT=1000
+@@ -45,41 +33,5 @@ export LNURL_ALIAS_MAP=""
+ 
+ export PAY_UI_COOKIE_SECURE=true
+ 
+-echo "Checking binaries..."
+-command -v lndk
+-command -v lndk-cli
+-command -v curl
+-
+-echo "Waiting for LND TLS cert and macaroon at ${LND_DIR}..."
+-while [ ! -f "$LND_TLS_CERT_PATH" ] || [ ! -f "$LND_MACAROON_PATH" ]; do
+-  echo "Waiting for cert/macaroon from lnd..."
+-  sleep 5
+-done
+-
+-echo "Starting LNDK background loop against ${LND_GRPC_ADDRESS}..."
+-(
+-  while true; do
+-    if ! curl -ksS --connect-timeout 3 "${LND_REST_URL}/v1/getinfo" >/dev/null 2>&1; then
+-      echo "LND REST not ready yet at ${LND_REST_URL}, retrying..."
+-      sleep 5
+-      continue
+-    fi
+-
+-    echo "Starting LNDK against ${LND_GRPC_ADDRESS}..."
+-    lndk \
+-      --address="${LND_GRPC_ADDRESS}" \
+-      --cert-path="$LND_TLS_CERT_PATH" \
+-      --macaroon-path="$LND_MACAROON_PATH" \
+-      --data-dir=/data/lndk \
+-      --grpc-host=0.0.0.0 \
+-      --grpc-port=7000
+-
+-    echo "LNDK exited or failed. Retrying in 10s..."
+-    sleep 10
+-  done
+-) &
+-
+ cd /app
+-
+-echo "Starting BOLT12 Pay on ${HOST}:${PORT}"
+-exec uvicorn backend.app:app --host "${HOST}" --port "${PORT}"
++exec /bin/sh /app/entrypoint.sh
+diff --git a/instructions.md b/instructions.md
+index 3bd69bf8f8d7b33eb3c3ef3be4655480642ba677..a56654cbf57ef478e732cf0d2ed66e57f06c5198 100644
+--- a/instructions.md
++++ b/instructions.md
+@@ -12,7 +12,7 @@
+ 
+ ## Before you start
+ 
+-BOLT12 offers require onion-message support on your LND node. BOLT12 Pay requires **LND 0.21.6-beta:3 or newer**, which advertises onion messages natively and shares the credentials this package needs, so there is nothing to configure on LND.
++For LND or Dual, use **LND 0.21.6-beta:3 or newer**, which enables onion messages and shares credentials with StartOS dependents. For Phoenixd only, have a reachable Phoenixd server and its API password.
+ 
+ ### Requirements for BOLT12 offers
+ 
+@@ -23,10 +23,11 @@ Creating BOLT12 offers also requires:
+ 
+ ## Getting set up
+ 
+-1. Install and fully sync **LND** (0.21.6-beta:3 or newer).
+-2. Install **BOLT12 Pay**, then run **Create UI Password** from the Actions tab and save the password it shows. BOLT12 Pay does not start until you have.
+-3. Start BOLT12 Pay. It connects to LND automatically over the internal network using the credentials LND shares with it, mounted read-only — no macaroon copying required.
+-4. Open the **Web UI** interface, sign in with that password, and finish the setup wizard. You can leave its password fields empty to keep the password you have.
++1. Install **BOLT12 Pay**, then run **Create UI Password** from the Actions tab and save the password it shows.
++2. Start BOLT12 Pay, open the **Web UI**, and choose **LND + LNDK**, **Phoenixd only**, or **Dual** in Setup.
++3. For LND or Dual, install and unlock LND, then confirm **Add LND**. StartOS restarts BOLT12 Pay to grant access. Open Setup again and confirm **Add LND** to verify the node and finish the connection.
++
++**Deactivate** stops LND use and LNDK. **Resume** verifies the original node. **Remove** removes the integration and triggers a restart to revoke the mount. Saved wallet ownership, history and public address bindings are preserved.
+ 
+ If you lose the password, run **Reset UI Password** for a new one. Existing browser sessions are signed out. Sign in with the new password and unlock NWC again if you need to manage connections.
+ 
+@@ -84,4 +85,4 @@ The Web UI is the application itself — create offers, generate payment pages,
+ 
+ Public Alias pages do not create BOLT11 invoices when someone opens or refreshes them. A visitor can generate one optional fallback invoice only if an older wallet needs it.
+ 
+-If you enable Nostr Zap notifications, BOLT12 Pay encrypts the Notification nsec and private app signer. Your LND node unlocks them automatically after every StartOS, LND, or application restart; no extra password or manual unlock is required.
++If you enable Nostr Zap notifications, BOLT12 Pay encrypts the notification nsec and private app signer. Fresh installations use a local application key. Existing LND-encrypted installations keep their keys and migrate to local encryption during verified LND deactivation or removal.
+diff --git a/startos/dependencies.ts b/startos/dependencies.ts
+index aa5acdea88526b2d65e912dc600e76428c7cb1cd..95246c48dc7b9fe296c2e9ea0c37c762057ae129 100644
+--- a/startos/dependencies.ts
++++ b/startos/dependencies.ts
+@@ -1,15 +1,20 @@
+ import { depLndDescription } from './manifest/i18n'
++import { lndAccessRequested } from './fileModels/config.json'
+ import { sdk } from './sdk'
+ 
+-const lnd = sdk.Dependency.required('lnd', {
++export const lndVersionRange = '>=0.21.6-beta:3'
++
++const lnd = sdk.Dependency.optional('lnd', {
+   description: depLndDescription,
+   metadata: {
+     title: 'LND',
+     icon: 'https://raw.githubusercontent.com/Start9Labs/lnd-startos/6a24e93761aa9046d427d0e62021defcaf9b47f3/icon.svg',
+   },
+-  versionRange: '>=0.21.6-beta:3',
++  versionRange: lndVersionRange,
+   kind: 'running',
+   healthChecks: ['lnd'],
++  enabled: async ({ effects }) =>
++    (await lndAccessRequested.const(effects)) === true,
+ }).withInit(async (effects) => {
+   // Earlier versions raised this onion-messages task against pre-0.21 LND.
+   await sdk.action.clearTask(effects, 'lnd:autoconfig')
+diff --git a/startos/fileModels/config.json.ts b/startos/fileModels/config.json.ts
+index ba9154fde10dd382a52461c900f4801598eac7fa..403e53f6fadb4770976b90b43dbc9c71a8417d2f 100644
+--- a/startos/fileModels/config.json.ts
++++ b/startos/fileModels/config.json.ts
+@@ -1,12 +1,35 @@
+ import { FileHelper, z } from '@start9labs/start-sdk'
+ import { sdk } from '../sdk'
+ 
+-// The application's own config, read and written by upstream; only the UI password hash is modelled.
++// Preserve upstream settings and credentials when writing the initial config.
+ const shape = z.looseObject({
+   ui_password_hash: z.string().optional().catch(undefined),
++  lightning_backend: z
++    .looseObject({
++      lifecycle_version: z.literal(1).optional(),
++      active: z.string().nullable().optional(),
++      lnd: z
++        .looseObject({
++          access_requested: z.boolean().optional(),
++          removed: z.boolean().optional(),
++        })
++        .optional(),
++    })
++    .optional(),
+ })
+ 
+ export const configJson = FileHelper.json(
+   { base: sdk.volumes.main, subpath: '/config.json' },
+   shape,
+ )
++
++export const lndAccessRequested = configJson.read((config) => {
++  const backend = config.lightning_backend
++  const lnd = backend?.lnd
++  // Legacy StartOS releases always had LND attached. A missing config file
++  // (including a failed read) does not grant access.
++  return (
++    lnd?.access_requested ??
++    (backend?.lifecycle_version === undefined && lnd?.removed !== true)
++  )
++})
+diff --git a/startos/init/index.ts b/startos/init/index.ts
+index 648a82a805b1234194a5034e71768053a027cdfc..65199ab855a877505e101ce3a47a9b09a4ef603b 100644
+--- a/startos/init/index.ts
++++ b/startos/init/index.ts
+@@ -6,10 +6,23 @@ import { actions } from '../actions'
+ import { restoreInit } from '../backups'
+ import { taskSetPrimaryUrl } from './taskSetPrimaryUrl'
+ import { taskUiPassword } from './taskUiPassword'
++import { configJson } from '../fileModels/config.json'
++
++const seedBackendSetup = sdk.setupOnInit(async (effects, kind) => {
++  if (kind !== 'install' || (await configJson.read().once())) return
++  await configJson.merge(effects, {
++    lightning_backend: {
++      lifecycle_version: 1,
++      active: null,
++      lnd: { enabled: false, removed: true, access_requested: false },
++    },
++  })
++})
+ 
+ export const init = sdk.setupInit(
+   restoreInit,
+   versionGraph,
++  seedBackendSetup,
+   setInterfaces,
+   actions,
+   dependencies,
+diff --git a/startos/main.ts b/startos/main.ts
+index 916f7840f5118306206e16d52ae9bfc33474556f..acee6e440f13730721c6631ddaf9fdb98b268a15 100644
+--- a/startos/main.ts
++++ b/startos/main.ts
+@@ -1,6 +1,11 @@
++import { ExtendedVersion, VersionRange } from '@start9labs/start-sdk'
++import { lndVersionRange } from './dependencies'
+ import { sdk } from './sdk'
+ import { primaryUrl } from './primaryUrl'
+ import { lndBridgeEnv, lnurlEnv, uiPort } from './utils'
++import { lndAccessRequested } from './fileModels/config.json'
++
++const compatibleLnd = VersionRange.parse(lndVersionRange)
+ 
+ export const main = sdk.setupMain(async ({ effects }) => {
+   console.info('Starting BOLT12 Pay!')
+@@ -11,26 +16,43 @@ export const main = sdk.setupMain(async ({ effects }) => {
+ 
+   // LND's `lnd.startos` DNS name is gone in 2.0; resolve its REST + gRPC over
+   // the LXC bridge and hand them to start.sh. Re-runs main if either moves.
+-  const lndEnv = await lndBridgeEnv(effects)
++  const requested = await lndAccessRequested.const(effects)
++  // Earlier LND versions have a public volume without its admin tier.
++  const hasCredentialTier =
++    requested &&
++    (await sdk
++      .getServiceManifest(effects, 'lnd', (m) =>
++        Boolean(
++          m &&
++          m.volumes.includes('public') &&
++          compatibleLnd.satisfiedBy(ExtendedVersion.parse(m.version)),
++        ),
++      )
++      .const())
++  const addresses = hasCredentialTier ? await lndBridgeEnv(effects) : {}
++  const ready = Boolean(addresses.LND_REST_URL && addresses.LND_GRPC_ADDRESS)
++  const lndEnv = ready ? addresses : {}
++  const mainMount = sdk.Mounts.of().mountVolume({
++    volumeId: 'main',
++    subpath: null,
++    mountpoint: '/data',
++    readonly: false,
++  })
++  const mounts = ready
++    ? mainMount.mountDependency({
++        dependencyId: 'lnd',
++        volumeId: 'public',
++        subpath: 'admin',
++        mountpoint: '/mnt/lnd',
++        readonly: true,
++      })
++    : mainMount
+ 
+   return sdk.Daemons.of(effects).addDaemon('primary', {
+     subcontainer: sdk.SubContainer.of(
+       effects,
+       { imageId: 'main' },
+-      sdk.Mounts.of()
+-        .mountVolume({
+-          volumeId: 'main',
+-          subpath: null,
+-          mountpoint: '/data',
+-          readonly: false,
+-        })
+-        .mountDependency({
+-          dependencyId: 'lnd',
+-          volumeId: 'public',
+-          subpath: 'admin',
+-          mountpoint: '/mnt/lnd',
+-          readonly: true,
+-        }),
++      mounts,
+       'bolt12-pay-sub',
+     ),
+     exec: {
+diff --git a/startos/manifest/i18n.ts b/startos/manifest/i18n.ts
+index 4ad014ec712df12f414a0791e88890957f5a4e0d..a2f63a7926efd9f80e1d936bee39538d85059d08 100644
+--- a/startos/manifest/i18n.ts
++++ b/startos/manifest/i18n.ts
+@@ -9,15 +9,15 @@ export const short = {
+ 
+ export const long = {
+   en_US:
+-    'BOLT12 Pay brings BOLT12 Offers to your StartOS LND node using an integrated LNDK runtime. Create and receive Lightning payments with BOLT12, BIP353, LNURL, Nostr, Zaps and NWC. Connect an existing Phoenixd wallet as an alternative or additional payment backend. Switch between LND and Phoenixd while preserving wallet assignments, payment history and NWC connections. The StartOS package requires LND; Phoenixd is optional and may run on another server.',
++    'BOLT12 Pay brings BOLT12 Offers to your StartOS LND node using an integrated LNDK runtime. Create and receive Lightning payments with BOLT12, BIP353, LNURL, Nostr, Zaps and NWC. Connect an existing Phoenixd wallet as an alternative or additional payment backend. Switch between LND and Phoenixd while preserving wallet assignments, payment history and NWC connections. On new installations, choose LND + LNDK, Phoenixd only, or both. StartOS grants access to LND only after you choose it.',
+   de_DE:
+-    'BOLT12 Pay erweitert deinen StartOS-LND-Node mithilfe der integrierten LNDK-Laufzeit um BOLT12 Offers. Empfange und sende Lightning-Zahlungen mit BOLT12, BIP353, LNURL, Nostr, Zaps und NWC. Verbinde eine bestehende Phoenixd-Wallet als alternatives oder zusätzliches Zahlungsbackend. Wechsle zwischen LND und Phoenixd, ohne Wallet-Zuordnungen, Zahlungshistorie oder NWC-Verbindungen zu verlieren. Das StartOS-Paket benötigt LND; Phoenixd ist optional und kann auf einem anderen Server laufen.',
++    'BOLT12 Pay erweitert deinen StartOS-LND-Node mithilfe der integrierten LNDK-Laufzeit um BOLT12 Offers. Empfange und sende Lightning-Zahlungen mit BOLT12, BIP353, LNURL, Nostr, Zaps und NWC. Verbinde eine bestehende Phoenixd-Wallet als alternatives oder zusätzliches Zahlungsbackend. Wechsle zwischen LND und Phoenixd, ohne Wallet-Zuordnungen, Zahlungshistorie oder NWC-Verbindungen zu verlieren. Wähle bei der Neuinstallation LND + LNDK, nur Phoenixd oder beide. StartOS gewährt den LND-Zugriff erst nach deiner Auswahl.',
+   es_ES:
+-    'BOLT12 Pay añade ofertas BOLT12 a tu nodo LND de StartOS mediante el entorno LNDK integrado. Envía y recibe pagos Lightning con BOLT12, BIP353, LNURL, Nostr, Zaps y NWC. Conecta una cartera Phoenixd existente como backend alternativo o adicional. Cambia entre LND y Phoenixd manteniendo las asignaciones de cartera, el historial de pagos y las conexiones NWC. El paquete StartOS requiere LND; Phoenixd es opcional y puede ejecutarse en otro servidor.',
++    'BOLT12 Pay añade ofertas BOLT12 a tu nodo LND de StartOS mediante el entorno LNDK integrado. Envía y recibe pagos Lightning con BOLT12, BIP353, LNURL, Nostr, Zaps y NWC. Conecta una cartera Phoenixd existente como backend alternativo o adicional. Cambia entre LND y Phoenixd manteniendo las asignaciones de cartera, el historial de pagos y las conexiones NWC. En la instalación, elige LND + LNDK, solo Phoenixd o ambos. StartOS concede acceso a LND después de que lo elijas.',
+   fr_FR:
+-    'BOLT12 Pay ajoute les offres BOLT12 à votre nœud LND StartOS grâce au moteur LNDK intégré. Envoyez et recevez des paiements Lightning avec BOLT12, BIP353, LNURL, Nostr, Zaps et NWC. Connectez un portefeuille Phoenixd existant comme backend alternatif ou supplémentaire. Passez de LND à Phoenixd tout en conservant les associations de portefeuilles, l’historique des paiements et les connexions NWC. Le paquet StartOS nécessite LND ; Phoenixd est facultatif et peut fonctionner sur un autre serveur.',
++    'BOLT12 Pay ajoute les offres BOLT12 à votre nœud LND StartOS grâce au moteur LNDK intégré. Envoyez et recevez des paiements Lightning avec BOLT12, BIP353, LNURL, Nostr, Zaps et NWC. Connectez un portefeuille Phoenixd existant comme backend alternatif ou supplémentaire. Passez de LND à Phoenixd tout en conservant les associations de portefeuilles, l’historique des paiements et les connexions NWC. À l’installation, choisissez LND + LNDK, Phoenixd uniquement ou les deux. StartOS accorde l’accès à LND après votre choix.',
+   pl_PL:
+-    'BOLT12 Pay dodaje oferty BOLT12 do węzła LND w StartOS dzięki zintegrowanemu LNDK. Wysyłaj i odbieraj płatności Lightning przez BOLT12, BIP353, LNURL, Nostr, Zaps i NWC. Podłącz istniejący portfel Phoenixd jako alternatywny lub dodatkowy backend płatności. Przełączaj się między LND i Phoenixd, zachowując przypisania portfeli, historię płatności i połączenia NWC. Pakiet StartOS wymaga LND; Phoenixd jest opcjonalny i może działać na innym serwerze.',
++    'BOLT12 Pay dodaje oferty BOLT12 do węzła LND w StartOS dzięki zintegrowanemu LNDK. Wysyłaj i odbieraj płatności Lightning przez BOLT12, BIP353, LNURL, Nostr, Zaps i NWC. Podłącz istniejący portfel Phoenixd jako alternatywny lub dodatkowy backend płatności. Przełączaj się między LND i Phoenixd, zachowując przypisania portfeli, historię płatności i połączenia NWC. Podczas instalacji wybierz LND + LNDK, tylko Phoenixd albo oba. StartOS przyznaje dostęp do LND po jego wybraniu.',
+ }
+ 
+ export const depLndDescription = {
+diff --git a/startos/versions/current.ts b/startos/versions/current.ts
+index 15c0ac06033f7deb9f20da64be54aadbc187f524..cd162857aaa413cefe180b7091389c7edbe44263 100644
+--- a/startos/versions/current.ts
++++ b/startos/versions/current.ts
+@@ -1,14 +1,19 @@
+ import { VersionInfo, IMPOSSIBLE } from '@start9labs/start-sdk'
+ 
+ export const current = VersionInfo.of({
+-  version: '0.3.32:1',
++  version: '0.3.32:2',
+ 
+   releaseNotes: {
+-    en_US: `Restored Nostr Zap receipts and native Zap notifications for LND and Phoenixd. Hardened outgoing Zap receipt relay connections. Added NWC compatibility warnings. If a connection is marked as incompatible, create a new connection, reconnect your client, verify that it works and delete the old connection. All security improvements from 0.3.31 are retained. Package downgrades are disabled for security reasons.`,
+-    de_DE: `Nostr-Zap-Receipts und native Zap-Benachrichtigungen für LND und Phoenixd wiederhergestellt. Ausgehende Relay-Verbindungen für Zap-Receipts abgesichert. NWC-Kompatibilitätswarnungen ergänzt. Erstelle bei einer inkompatiblen Verbindung eine neue Verbindung, verbinde deinen Client erneut, überprüfe die Funktion und lösche die alte Verbindung. Alle Sicherheitsverbesserungen aus 0.3.31 bleiben erhalten. Paket-Downgrades sind aus Sicherheitsgründen deaktiviert.`,
+-    es_ES: `Restaurados los recibos de Zaps de Nostr y las notificaciones nativas para LND y Phoenixd. Mayor seguridad en las conexiones salientes a relays para recibos de Zaps. Añadidas advertencias de compatibilidad NWC. Si una conexión es incompatible, crea una nueva, vuelve a conectar tu cliente, comprueba que funciona y elimina la anterior. Se mantienen todas las mejoras de seguridad de 0.3.31. Las instalaciones de versiones anteriores están deshabilitadas por motivos de seguridad.`,
+-    fr_FR: `Rétablissement des reçus de Zaps Nostr et des notifications natives pour LND et Phoenixd. Sécurisation renforcée des connexions sortantes aux relais pour les reçus de Zaps. Ajout des avertissements de compatibilité NWC. Si une connexion est incompatible, créez-en une nouvelle, reconnectez votre client, vérifiez son fonctionnement et supprimez l'ancienne connexion. Toutes les améliorations de sécurité de la version 0.3.31 sont conservées. Les retours à une version antérieure sont désactivés pour des raisons de sécurité.`,
+-    pl_PL: `Przywrócono potwierdzenia Zapów Nostr i natywne powiadomienia dla LND oraz Phoenixd. Wzmocniono bezpieczeństwo wychodzących połączeń z przekaźnikami dla potwierdzeń Zapów. Dodano ostrzeżenia o zgodności NWC. Jeśli połączenie jest niezgodne, utwórz nowe, połącz ponownie klienta, sprawdź działanie i usuń stare połączenie. Zachowano wszystkie poprawki bezpieczeństwa z wersji 0.3.31. Instalowanie starszych wersji pakietu jest zablokowane ze względów bezpieczeństwa.`,
++    en_US:
++      'Choose LND + LNDK, Phoenixd only, or both on fresh installs. Upgrades preserve existing connections.',
++    de_DE:
++      'Wähle bei der Neuinstallation LND + LNDK, nur Phoenixd oder beide. Updates erhalten bestehende Verbindungen.',
++    es_ES:
++      'Elige LND + LNDK, solo Phoenixd o ambos en instalaciones nuevas. Las actualizaciones conservan las conexiones.',
++    fr_FR:
++      'Choisissez LND + LNDK, Phoenixd uniquement ou les deux à l’installation. Les mises à jour conservent les connexions.',
++    pl_PL:
++      'Wybierz LND + LNDK, tylko Phoenixd albo oba. Aktualizacje zachowują istniejące połączenia.',
+   },
+ 
+   migrations: {
+diff --git a/startos/versions/index.ts b/startos/versions/index.ts
+index e596b0cd15abf842bd2ea8e1dd10145a8e343139..bdcc0f8ea779710d6a446fd76377c2b4e03610f5 100644
+--- a/startos/versions/index.ts
++++ b/startos/versions/index.ts
+@@ -1,7 +1,8 @@
+ import { VersionGraph } from '@start9labs/start-sdk'
+ import { current } from './current'
++import { v0_3_32_1 } from './v0.3.32_1'
+ 
+ export const versionGraph = VersionGraph.of({
+   current,
+-  other: [],
++  other: [v0_3_32_1],
+ })
+diff --git a/startos/versions/v0.3.32_1.ts b/startos/versions/v0.3.32_1.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9de89d7f1c7bc71175655855d911c2ea83b80b03
+--- /dev/null
++++ b/startos/versions/v0.3.32_1.ts
+@@ -0,0 +1,18 @@
++import { VersionInfo, IMPOSSIBLE } from '@start9labs/start-sdk'
++
++export const v0_3_32_1 = VersionInfo.of({
++  version: '0.3.32:1',
++
++  releaseNotes: {
++    en_US: `Restored Nostr Zap receipts and native Zap notifications for LND and Phoenixd. Hardened outgoing Zap receipt relay connections. Added NWC compatibility warnings. If a connection is marked as incompatible, create a new connection, reconnect your client, verify that it works and delete the old connection. All security improvements from 0.3.31 are retained. Package downgrades are disabled for security reasons.`,
++    de_DE: `Nostr-Zap-Receipts und native Zap-Benachrichtigungen für LND und Phoenixd wiederhergestellt. Ausgehende Relay-Verbindungen für Zap-Receipts abgesichert. NWC-Kompatibilitätswarnungen ergänzt. Erstelle bei einer inkompatiblen Verbindung eine neue Verbindung, verbinde deinen Client erneut, überprüfe die Funktion und lösche die alte Verbindung. Alle Sicherheitsverbesserungen aus 0.3.31 bleiben erhalten. Paket-Downgrades sind aus Sicherheitsgründen deaktiviert.`,
++    es_ES: `Restaurados los recibos de Zaps de Nostr y las notificaciones nativas para LND y Phoenixd. Mayor seguridad en las conexiones salientes a relays para recibos de Zaps. Añadidas advertencias de compatibilidad NWC. Si una conexión es incompatible, crea una nueva, vuelve a conectar tu cliente, comprueba que funciona y elimina la anterior. Se mantienen todas las mejoras de seguridad de 0.3.31. Las instalaciones de versiones anteriores están deshabilitadas por motivos de seguridad.`,
++    fr_FR: `Rétablissement des reçus de Zaps Nostr et des notifications natives pour LND et Phoenixd. Sécurisation renforcée des connexions sortantes aux relais pour les reçus de Zaps. Ajout des avertissements de compatibilité NWC. Si une connexion est incompatible, créez-en une nouvelle, reconnectez votre client, vérifiez son fonctionnement et supprimez l'ancienne connexion. Toutes les améliorations de sécurité de la version 0.3.31 sont conservées. Les retours à une version antérieure sont désactivés pour des raisons de sécurité.`,
++    pl_PL: `Przywrócono potwierdzenia Zapów Nostr i natywne powiadomienia dla LND oraz Phoenixd. Wzmocniono bezpieczeństwo wychodzących połączeń z przekaźnikami dla potwierdzeń Zapów. Dodano ostrzeżenia o zgodności NWC. Jeśli połączenie jest niezgodne, utwórz nowe, połącz ponownie klienta, sprawdź działanie i usuń stare połączenie. Zachowano wszystkie poprawki bezpieczeństwa z wersji 0.3.31. Instalowanie starszych wersji pakietu jest zablokowane ze względów bezpieczeństwa.`,
++  },
++
++  migrations: {
++    up: async () => {},
++    down: IMPOSSIBLE,
++  },
++})

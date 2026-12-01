@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
-from bolt11 import Bolt11, encode
+from bolt11 import Bolt11, decode, encode
 from bolt11.models.tags import Tags
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -53,7 +53,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         def respond(req):
             self.http_requests.append(req)
             path = req.url.path
-            if path == '/getinfo': return httpx.Response(200, json={'nodeId': NODE})
+            if path == '/getinfo': return httpx.Response(200, json={'nodeId': NODE, 'chain': 'mainnet'})
             if path == '/createinvoice': return httpx.Response(200, json={'paymentHash': HASH, 'serialized': self.invoice})
             if path == '/payinvoice':
                 if isinstance(self.pay_result, Exception): raise self.pay_result
@@ -292,9 +292,11 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         def lnd(req):
             paths.append(req.url.path)
             self.assertEqual(req.headers['Grpc-Metadata-macaroon'], 'abcd')
+            if req.url.path=='/v1/getinfo':
+                return httpx.Response(200, json={'identity_pubkey': NODE, 'chains': [{'network': 'mainnet'}]})
             if req.url.path=='/v1/invoices':
                 return httpx.Response(200,json={'r_hash':base64.b64encode(bytes.fromhex(HASH)).decode(),'payment_request':self.invoice})
-            if req.url.path=='/v1/channels/transactions': return httpx.Response(404,json={'code':5})
+            if req.url.path=='/v1/channels/transactions': return httpx.Response(404,json={'code':5,'message':'Not Found'})
             if req.url.path=='/v2/router/send': return httpx.Response(200,json={'result':{'payment_hash':HASH,'status':'SUCCEEDED','value_sat':21,'fee_sat':1}})
             raise AssertionError(req.url.path)
         with patch.object(app_module,'LND_REST_URL','https://lnd.test'), patch.object(app_module,'LND_REST_INSECURE',True), patch.object(app_module,'_read_macaroon_hex',return_value='abcd'), patch('backend.app.httpx.AsyncClient',side_effect=lambda **kw:self.client_factory(transport=httpx.MockTransport(lnd),**kw)):
@@ -304,6 +306,197 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows),2)
         self.assertEqual({r['direction']:r['status'] for r in rows},{'incoming':'pending','outgoing':'settled'})
         self.assertIn('/v2/router/send',paths)
+
+    def use_lnd_transport(self, handler, *, node=NODE):
+        calls = []
+        async def respond(req):
+            calls.append((req.method, req.url.path))
+            if req.url.path == '/v1/getinfo':
+                return httpx.Response(200, json={'identity_pubkey': node, 'chains': [{'network': 'mainnet'}]})
+            return await handler(req)
+        self.enterContext(patch.object(app_module, 'LND_REST_URL', 'https://lnd.test'))
+        self.enterContext(patch.object(app_module, 'LND_REST_INSECURE', True))
+        self.enterContext(patch.object(app_module, '_read_macaroon_hex', return_value='abcd'))
+        self.enterContext(patch('backend.app.httpx.AsyncClient', side_effect=lambda **kw:
+                               self.client_factory(transport=httpx.MockTransport(respond), **kw)))
+        return calls
+
+    async def test_self_payment_through_lightning_address_never_creates_pending(self):
+        self.invoice = invoice(21_000_000)
+        async def unexpected(req):
+            self.fail(f'Self-payment reached {req.url.path}')
+        calls = self.use_lnd_transport(unexpected, node=decode(self.invoice).payee)
+        cfg = config.load_config()
+        cfg['lightning_backend']['active'] = backends.LND_ID
+        config.save_config(cfg)
+        with (patch.object(app_module, 'require_pay_auth'),
+              patch.object(app_module, '_resolve_lnurl_invoice', AsyncMock(return_value={
+                  'payment_request': self.invoice, 'lnurlp_url': 'https://fixture.example',
+              })) as resolve):
+            with self.assertRaisesRegex(HTTPException, 'Selbstzahlungen') as error:
+                await app_module.pay_address(app_module.PayAddressRequest(
+                    target='self@example.com', amount_sat=21_000, payment_method='lnurl'), request())
+            self.assertEqual(error.exception.status_code, 400)
+            self.assertEqual(resolve.await_args.kwargs['amount_sat'], 21_000)
+        self.assertEqual(decode(self.invoice).amount_msat, 21_000_000)
+        self.assertEqual(calls, [('GET', '/v1/getinfo')])
+        self.assertEqual(app_module.list_tx_history(), [])
+
+    async def test_nwc_self_invoice_is_rejected_and_does_not_spend_budget(self):
+        from backend import nwc_runtime
+
+        async def unexpected(req):
+            self.fail(f'Self-payment reached {req.url.path}')
+        self.use_lnd_transport(unexpected, node=decode(self.invoice).payee)
+        with (patch.object(nwc_runtime, '_budget_store') as budget,
+              patch.object(nwc_runtime, '_send_nwc_error', AsyncMock()) as reject):
+            await nwc_runtime._handle_pay_invoice_request(None, {}, {
+                'permissions': {'pay_invoice': True}, 'backend_id': backends.LND_ID,
+            }, {'invoice': self.invoice})
+        budget.return_value.reserve.assert_not_called()
+        self.assertIn('Selbstzahlungen', reject.await_args.args[-1])
+        self.assertEqual(app_module.list_tx_history(), [])
+
+    async def test_lnd_rejected_and_uncertain_rest_outcomes(self):
+        async def respond(req):
+            self.assertEqual(req.url.path, '/v1/channels/transactions')
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        calls = self.use_lnd_transport(respond)
+        cases = [
+            (httpx.Response(400, json={'code': 3, 'message': 'self-payments not allowed'}), 'failed'),
+            (httpx.Response(400, json={'code': 3, 'message': 'invalid payment request'}), 'failed'),
+            (httpx.Response(403, json={'code': 7, 'message': 'permission denied'}), 'failed'),
+            (httpx.Response(200, json={'payment_hash': HASH, 'status': 'FAILED'}), 'failed'),
+            (httpx.ConnectTimeout('before sending'), 'failed'),
+            (httpx.Response(404, json={'code': 5, 'message': "payment isn't initiated"}), 'pending'),
+            (httpx.Response(200, json={'payment_hash': 'ab'*32, 'status': 'FAILED'}), 'pending'),
+            (httpx.Response(200, json={'payment_hash': HASH, 'status': 'IN_FLIGHT'}), 'pending'),
+            (httpx.Response(502, text='bad gateway'), 'pending'),
+            (httpx.ReadTimeout('after sending'), 'pending'),
+        ]
+        for reply, expected in cases:
+            with self.subTest(expected=expected, reply=reply):
+                with app_module._db_conn() as conn:
+                    conn.execute('DELETE FROM tx_history')
+                calls.clear()
+                with self.assertRaises(HTTPException):
+                    await app_module._pay_bolt11_invoice(payment_request=self.invoice)
+                payment, = app_module.list_tx_history()
+                self.assertEqual(payment['status'], expected)
+                self.assertEqual(payment['amount_sat'], 21)
+                self.assertEqual(calls.count(('POST', '/v1/channels/transactions')), 1)
+
+    async def test_already_paid_is_resolved_as_settled_only_with_matching_tracking(self):
+        async def respond(req):
+            if req.method == 'POST':
+                return httpx.Response(409, json={'code': 6, 'message': 'invoice is already paid'})
+            self.assertTrue(req.url.path.startswith('/v2/router/track/'))
+            return tracked
+        calls = self.use_lnd_transport(respond)
+        for tracked, expected in [
+            (httpx.Response(404, json={'code': 5, 'message': "payment isn't initiated"}), 'pending'),
+            (httpx.Response(200, json={'result': {'status': 'SUCCEEDED', 'payment_hash': HASH}}), 'settled'),
+        ]:
+            with app_module._db_conn() as conn:
+                conn.execute('DELETE FROM tx_history')
+            with self.assertRaisesRegex(HTTPException, 'bereits bezahlt') as error:
+                await app_module._pay_bolt11_invoice(payment_request=self.invoice)
+            self.assertEqual(error.exception.status_code, 400)
+            self.assertEqual(app_module.list_tx_history()[0]['status'], expected)
+        self.assertEqual(sum(method == 'POST' for method, _ in calls), 2)
+
+    async def test_keysend_self_and_terminal_router_reply(self):
+        async def respond(req):
+            payload = json.loads(req.content)
+            h = base64.b64decode(payload['payment_hash']).hex()
+            self.assertEqual(payload['fee_limit_sat'], '123')
+            return httpx.Response(200, text='\n'.join(json.dumps({'result': {
+                'payment_hash': h, 'status': status,
+            }}) for status in ['IN_FLIGHT', 'FAILED']))
+        calls = self.use_lnd_transport(respond)
+        with self.assertRaisesRegex(HTTPException, 'Selbstzahlungen'):
+            await app_module._pay_keysend(node_id=NODE, amount_sat=21)
+        self.assertEqual(app_module.list_tx_history(), [])
+        with self.assertRaisesRegex(HTTPException, 'payment failed'):
+            await app_module._pay_keysend(node_id='03'+'44'*32, amount_sat=21, fee_limit_sat=123)
+        row, = app_module.list_tx_history()
+        self.assertEqual((row['method'], row['status']), ('keysend', 'failed'))
+        self.assertEqual(calls.count(('POST', '/v2/router/send')), 1)
+
+    async def test_cancelled_submission_remains_pending_and_duplicate_is_blocked(self):
+        started = asyncio.Event()
+        async def respond(req):
+            started.set()
+            await asyncio.Event().wait()
+        calls = self.use_lnd_transport(respond)
+        payment = asyncio.create_task(app_module._pay_bolt11_invoice(payment_request=self.invoice))
+        await asyncio.wait_for(started.wait(), 3)
+        with self.assertRaisesRegex(HTTPException, 'LND is busy'):
+            with backends.lnd_maintenance():
+                self.fail('Maintenance overlapped the send')
+        with self.assertRaisesRegex(HTTPException, 'Payment already submitted'):
+            await app_module._pay_bolt11_invoice(payment_request=self.invoice)
+        payment.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await payment
+        self.assertEqual(app_module.list_tx_history()[0]['status'], 'pending')
+        self.assertEqual(sum(method == 'POST' for method, _ in calls), 1)
+
+    async def test_lnd_bolt12_timeout_persists_uncertain_result_without_lnurl_retry(self):
+        cfg = config.load_config()
+        cfg['lightning_backend']['active'] = backends.LND_ID
+        config.save_config(cfg)
+        payload = app_module.PayAddressRequest(target='alice@example.com', amount_sat=21, payment_method='auto')
+        with (patch.object(app_module, 'require_pay_auth'),
+              patch.object(app_module, '_normalize_offer_or_hrn', return_value='lno1test'),
+              patch.object(app_module, '_run_command', side_effect=HTTPException(504, 'CLI timed out')) as send,
+              patch.object(app_module, '_pay_address_via_lnurl', AsyncMock()) as lnurl):
+            for _ in range(2):
+                with self.assertRaises(HTTPException) as error:
+                    await app_module.pay_address(payload, request())
+                self.assertEqual(error.exception.status_code, 409)
+            send.assert_called_once()
+            lnurl.assert_not_awaited()
+        payment, = app_module.list_tx_history(backend_id=backends.LND_ID)
+        self.assertEqual((payment['status'], payment['method'], payment['counterparty']),
+                         ('pending', 'bolt12', 'alice@example.com'))
+
+    async def test_lndk_invoice_stage_rejection_is_terminal_without_payment_fallback(self):
+        cfg = config.load_config()
+        cfg['lightning_backend']['active'] = backends.LND_ID
+        config.save_config(cfg)
+        payload = app_module.PayAddressRequest(target='alice@example.com', amount_sat=21, payment_method='auto')
+        with (patch.object(app_module, 'require_pay_auth'),
+              patch.object(app_module, '_normalize_offer_or_hrn', return_value='lno1test'),
+              patch.object(app_module, '_run_command', side_effect=HTTPException(
+                  502, 'ERROR (INVOICE_TIMEOUT): No invoice received')) as send,
+              patch.object(app_module, '_pay_address_via_lnurl', AsyncMock()) as lnurl):
+            with self.assertRaises(HTTPException):
+                await app_module.pay_address(payload, request())
+            send.assert_called_once()
+            lnurl.assert_not_awaited()
+        payment, = app_module.list_tx_history(backend_id=backends.LND_ID)
+        self.assertEqual((payment['status'], payment['raw_json']['lndk_rejection']),
+                         ('failed', 'INVOICE_TIMEOUT'))
+
+    async def test_lnd_history_import_does_not_guess_bolt11_or_resolve_local_submissions(self):
+        attempt = {'payment_hash': HASH, 'direction': 'outgoing', 'tx_type': 'invoice',
+                   'method': 'nwc', 'counterparty': '', 'amount_sat': 21,
+                   'memo': '', 'identifier': self.invoice}
+        app_module._record_lnd_submission(attempt, node_id=NODE, network='mainnet')
+        imported_hash = 'ee'*32
+        with (patch.object(app_module, '_list_invoices', AsyncMock(return_value={})),
+              patch.object(app_module, '_list_payments', AsyncMock(return_value={'payments': [
+                  {'payment_hash': HASH, 'status': 'FAILED'},
+                  {'payment_hash': imported_hash, 'status': 'IN_FLIGHT', 'value_sat': '21'},
+              ]}))):
+            self.assertEqual(await app_module._sync_lnd_tx_history_once(), 1)
+        payments = {row['payment_hash']: row for row in app_module.list_tx_history()}
+        self.assertEqual(payments[HASH]['status'], 'pending')
+        self.assertEqual(payments[HASH]['raw_json']['lnd_node_id'], NODE)
+        self.assertEqual(payments[imported_hash]['method'], 'unknown')
 
     async def test_pending_retry_wins_over_older_failed_attempt(self):
         self.outgoing=[self.raw('outgoing',isPaid=False,completedAt=None,createdAt=1700000002000),self.raw('outgoing',isPaid=False)]
@@ -349,9 +542,17 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             async with self.client_factory(transport=httpx.ASGITransport(app=app_module.app),base_url='http://test') as client:
                 denied=await client.post('/api/setup/lightning-backend/test',json={})
                 self.assertEqual(denied.status_code,401)
+                denied=await client.post('/api/setup/lightning-backend/lnd',json={'action':'pause'})
+                self.assertEqual(denied.status_code,401)
+                denied=await client.post('/api/lightning/lnd/reconcile',json={'payment_hash':HASH})
+                self.assertEqual(denied.status_code,401)
                 session = app_module._create_pay_session(app_module._get_effective_ui_password_hash())
                 client.cookies.set('pay_session',session)
                 denied=await client.post('/api/setup/lightning-backend/test',json={})
+                self.assertEqual(denied.status_code,403)
+                denied=await client.post('/api/setup/lightning-backend/lnd',json={'action':'resume'})
+                self.assertEqual(denied.status_code,403)
+                denied=await client.post('/api/lightning/lnd/reconcile',json={'payment_hash':HASH})
                 self.assertEqual(denied.status_code,403)
                 client.cookies.set('csrf_token','test')
                 client.headers['X-CSRF-Token']='test'
@@ -926,14 +1127,21 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_phoenix_nwc_invoice_payment_and_history_ignore_spending_selector(self):
         from backend import nwc_runtime
-        connection = {'backend_id': INSTANCE['id'], 'permissions': {'get_info': True, 'pay_invoice': True, 'get_balance': True}}
+        from backend import nwc
+        connection = {'id': 'nwc-selector-fixture', 'backend_id': INSTANCE['id'],
+            'client_pubkey': 'a' * 64, 'wallet_service_pubkey': 'b' * 64,
+            'permissions': {'get_info': True, 'pay_invoice': True, 'get_balance': True}}
+        path = app_module.APP_DATA_DIR / 'config/nwc_connections.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([connection]))
+        self.enterContext(patch.object(nwc, 'NWC_CONNECTIONS_PATH', path))
         cfg = config.load_config()
         cfg['lightning_backend']['active'] = 'lnd-default'
         config.save_config(cfg)
         with patch.object(nwc_runtime, '_send_nwc_success', AsyncMock()) as success, patch.object(nwc_runtime, '_send_nwc_error', AsyncMock()) as error, patch.object(app_module, '_create_bolt11_invoice', side_effect=AssertionError('LND accessed')):
             await nwc_runtime._handle_make_invoice_request(None, {}, connection, {'amount': 21000})
             self.assertEqual(success.call_args.args[-1]['payment_hash'], HASH)
-            await nwc_runtime._handle_pay_invoice_request(None, {}, connection, {'invoice': self.invoice})
+            await nwc_runtime._handle_pay_invoice_request(None, {'id': 'a' * 64}, connection, {'invoice': self.invoice})
             self.assertEqual(success.call_args.args[-1]['preimage'], PREIMAGE)
             self.assertEqual(success.call_args.args[-1]['fees_paid'], 1000)
             await nwc_runtime._handle_list_transactions_request(None, {}, connection, {})

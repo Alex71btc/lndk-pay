@@ -56,5 +56,21 @@
     <string name="push_save_server_first">Enregistrez d’abord votre serveur HTTPS BOLT12 Pay.</string>
     <string name="push_finish_browser_pairing">Terminer l\'association dans le navigateur</string>
     <string name="push_refresh_status">Actualiser le statut</string>
+    <string name="push_report_pending">Transmission de la version de Companion…</string>
+    <string name="push_report_success">Version de Companion transmise avec succès.</string>
+    <string name="push_report_failed">Impossible de transmettre la version. Vérifiez l’adresse HTTPS enregistrée et la connexion, puis réessayez.</string>
+    <string name="push_report_server_required">Enregistrez d’abord une adresse HTTPS valide.</string>
+    <string name="push_report_not_paired">Cet appareil n’est pas associé.</string>
+    <string name="push_report_tls_failed">Impossible de vérifier le certificat HTTPS ou la connexion TLS. Utilisez une adresse HTTPS de confiance.</string>
     <string name="push_manage_pairing">Gérer l\'association</string>
+    <string name="push_onchain_received_title">₿ %1$s sats reçus on-chain</string>
+    <string name="push_onchain_confirmed_title">Réception on-chain confirmée : %1$s sats</string>
+    <string name="push_onchain_available_title">Dépôt maintenant disponible sur Lightning</string>
+    <string name="push_onchain_sent_title">Retrait on-chain accepté : %1$s sats</string>
+    <string name="push_onchain_sent_confirmed_title">Retrait on-chain confirmé : %1$s sats</string>
+    <string name="push_onchain_private_title">Activité on-chain mise à jour</string>
+    <string name="push_method_onchain">On-chain</string>
+    <string name="push_onchain_channel_name">On-chain</string>
+    <string name="push_onchain_channel_description">Activité on-chain mise à jour</string>
+    <string name="push_onchain_private_body">Activité on-chain mise à jour</string>
 </resources>

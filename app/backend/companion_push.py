@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from py_vapid import Vapid
 from pywebpush import WebPushException, webpush_async
 
+from backend.public_addresses import is_public_address
+
 
 PAIRING_TTL_SECONDS = 10 * 60
 BROWSER_ACTION_TTL_SECONDS = 10 * 60
@@ -55,13 +57,7 @@ class _PublicOnlyResolver(aiohttp.abc.AbstractResolver):
         if not records:
             raise OSError("Push endpoint did not resolve")
         for record in records:
-            try:
-                address = ipaddress.ip_address(record["host"])
-            except ValueError as exc:
-                raise UnsafePushEndpointError(
-                    "Push endpoint resolved to an invalid address"
-                ) from exc
-            if not address.is_global:
+            if not is_public_address(record["host"]):
                 raise UnsafePushEndpointError(
                     "Push endpoint resolved to a non-public address"
                 )
@@ -81,6 +77,8 @@ class _NoRedirectSession:
 
 
 async def secure_webpush_async(**kwargs):
+    # aiohttp bypasses the resolver for IP literals. Recheck saved endpoints too.
+    _validate_push_destination(kwargs["subscription_info"]["endpoint"])
     connector = aiohttp.TCPConnector(resolver=_PublicOnlyResolver())
     async with aiohttp.ClientSession(connector=connector) as session:
         return await webpush_async(
@@ -247,6 +245,45 @@ def init_db(db_path: Path | str) -> None:
             );
             """
         )
+        columns={row[1] for row in connection.execute('PRAGMA table_info(companion_devices)')}
+        if 'client_info' not in columns:
+            connection.execute('ALTER TABLE companion_devices ADD COLUMN client_info TEXT')
+
+
+ONCHAIN_COMPANION_VERSION = "1.2.0"
+ONCHAIN_COMPANION_CODE = 18
+ONCHAIN_CAPABILITY = "onchain_v1"
+
+
+def validate_client_info(client):
+    if client is None: return None
+    if not isinstance(client,dict) or set(client)!={'version_name','version_code','capabilities'}:
+        raise ValueError('Invalid Companion version information')
+    version,code,caps=client['version_name'],client['version_code'],client['capabilities']
+    if not isinstance(version,str) or not re.fullmatch(r'[A-Za-z0-9.+_-]{1,40}',version):
+        raise ValueError('Invalid Companion version')
+    if type(code) is not int or not 1<=code<=2147483647:
+        raise ValueError('Invalid Companion version code')
+    if not isinstance(caps,list) or len(caps)>16 or any(not isinstance(cap,str) or not re.fullmatch(r'[a-z0-9_]{1,40}',cap) for cap in caps):
+        raise ValueError('Invalid Companion capabilities')
+    return {'version_name':version,'version_code':code,'capabilities':sorted(set(caps))}
+
+
+def client_compatibility(client):
+    if client is None: return 'unknown'
+    return 'ready' if client['version_code']>=ONCHAIN_COMPANION_CODE and ONCHAIN_CAPABILITY in client['capabilities'] else 'update_required'
+
+
+def report_client(db_path,device_token,client,*,now=None):
+    info=validate_client_info(client)
+    if info is None: raise ValueError('Missing Companion version information')
+    timestamp=int(time.time()) if now is None else int(now)
+    with _connect(db_path) as connection:
+        device=_device_for_token(connection,device_token)
+        if device is None: raise PermissionError('Unknown companion device')
+        connection.execute('UPDATE companion_devices SET client_info=?,last_seen_at=? WHERE id=?',
+                           (json.dumps(info,separators=(',',':')),timestamp,device['id']))
+    return {'onchain_support':client_compatibility(info)}
 
 
 def phoenixd_push_start(db_path: Path | str, backend_id: str) -> int:
@@ -427,7 +464,8 @@ def decrypt_browser_action(
             "operation", "issued_at", "action_nonce", "device_token",
         },
     }.get(operation)
-    if required is None or set(payload) != required:
+    optional={'client'} if operation in {'pair','renew'} else set()
+    if required is None or not required<=set(payload) or set(payload)-required-optional:
         raise ValueError("Invalid encrypted browser action")
 
     timestamp = int(time.time()) if now is None else int(now)
@@ -458,6 +496,7 @@ def decrypt_browser_action(
     if len(str(payload.get("auth", ""))) > 200:
         raise ValueError("Invalid encrypted browser action")
 
+    if 'client' in payload: payload['client']=validate_client_info(payload['client'])
     return payload
 
 
@@ -499,37 +538,42 @@ def release_browser_action(db_path: Path | str, action_nonce: str) -> None:
         )
 
 
+def _validate_push_destination(endpoint: str) -> str:
+    endpoint = str(endpoint or "").strip()
+    if not endpoint or len(endpoint) > 1000:
+        raise UnsafePushEndpointError("Invalid push endpoint")
+    try:
+        parsed = urlparse(endpoint)
+        hostname = parsed.hostname
+        parsed.port  # Reject invalid ports before passing the URL to aiohttp.
+    except ValueError as exc:
+        raise UnsafePushEndpointError("Invalid push endpoint") from exc
+    if (
+        parsed.scheme.lower() != "https"
+        or not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
+        raise UnsafePushEndpointError("Push endpoint must be a clean HTTPS URL")
+    if hostname.rstrip(".").lower() == "localhost" or "%" in hostname:
+        raise UnsafePushEndpointError("Local push endpoints are not accepted")
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        pass  # DNS names are validated by the connector at the point of use.
+    else:
+        if not is_public_address(hostname):
+            raise UnsafePushEndpointError("Private-network push endpoints are not accepted")
+    return endpoint
+
+
 def validate_subscription(
     endpoint: str,
     p256dh: str,
     auth: str,
 ) -> dict[str, str]:
-    endpoint = str(endpoint or "").strip()
-    if not endpoint or len(endpoint) > 1000:
-        raise ValueError("Invalid push endpoint")
-    parsed = urlparse(endpoint)
-    if (
-        parsed.scheme.lower() != "https"
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.fragment
-    ):
-        raise ValueError("Push endpoint must be a clean HTTPS URL")
-    if parsed.hostname.lower() == "localhost":
-        raise ValueError("Local push endpoints are not accepted")
-    try:
-        address = ipaddress.ip_address(parsed.hostname)
-    except ValueError:
-        address = None
-    if address is not None and (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_unspecified
-    ):
-        raise ValueError("Private-network push endpoints are not accepted")
+    endpoint = _validate_push_destination(endpoint)
 
     public_key = _decode_base64url(str(p256dh or "").strip(), "p256dh")
     auth_secret = _decode_base64url(str(auth or "").strip(), "auth")
@@ -578,7 +622,9 @@ def register_device(
     auth: str,
     now: int | None = None,
     include_rollback: bool = False,
+    client: dict | None = None,
 ) -> dict[str, Any]:
+    client=validate_client_info(client)
     timestamp = int(time.time()) if now is None else int(now)
     subscription = validate_subscription(endpoint, p256dh, auth)
     device_name = " ".join(str(name or "Android Companion").split())[:80]
@@ -640,6 +686,9 @@ def register_device(
             ),
         )
 
+        connection.execute('UPDATE companion_devices SET client_info=? WHERE id=?',
+                           (json.dumps(client) if client is not None else None,device_id))
+
     result = {
         "id": device_id,
         "name": device_name,
@@ -672,7 +721,9 @@ def update_device_subscription(
     auth: str,
     now: int | None = None,
     include_rollback: bool = False,
+    client: dict | None = None,
 ) -> dict[str, Any]:
+    client=validate_client_info(client)
     timestamp = int(time.time()) if now is None else int(now)
     subscription = validate_subscription(endpoint, p256dh, auth)
     with _connect(db_path) as connection:
@@ -699,6 +750,8 @@ def update_device_subscription(
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Push endpoint is already paired") from exc
+        if client is not None:
+            connection.execute('UPDATE companion_devices SET client_info=? WHERE id=?',(json.dumps(client),device['id']))
     result = {"id": device["id"], "name": device["name"], "enabled": True}
     if include_rollback:
         result["_rollback"] = dict(device)
@@ -731,7 +784,7 @@ def rollback_device_change(
             UPDATE companion_devices
             SET name = ?, token_hash = ?, endpoint = ?, p256dh = ?, auth = ?,
                 enabled = ?, created_at = ?, updated_at = ?, last_seen_at = ?,
-                last_success_at = ?, last_error = ?
+                last_success_at = ?, last_error = ?, client_info = ?
             WHERE id = ? AND token_hash = ?
             """,
             (
@@ -746,6 +799,7 @@ def rollback_device_change(
                 previous["last_seen_at"],
                 previous["last_success_at"],
                 previous["last_error"],
+                previous.get("client_info"),
                 current["id"],
                 current["token_hash"],
             ),
@@ -787,7 +841,7 @@ def list_devices(db_path: Path | str) -> list[dict[str, Any]]:
         rows = connection.execute(
             """
             SELECT id, name, endpoint, enabled, created_at, updated_at,
-                   last_seen_at, last_success_at, last_error
+                   last_seen_at, last_success_at, last_error, client_info
             FROM companion_devices
             ORDER BY created_at DESC
             """
@@ -795,6 +849,10 @@ def list_devices(db_path: Path | str) -> list[dict[str, Any]]:
     devices = []
     for row in rows:
         item = dict(row)
+        raw_client=item.pop('client_info')
+        try: item['client']=validate_client_info(json.loads(raw_client)) if raw_client else None
+        except (ValueError,TypeError): item['client']=None
+        item['onchain_support']=client_compatibility(item['client'])
         item["enabled"] = bool(item["enabled"])
         item["push_service"] = urlparse(str(item.pop("endpoint"))).hostname or ""
         devices.append(item)
@@ -988,6 +1046,40 @@ def queue_settled_payment(
             """,
             (timestamp - 7 * 24 * 60 * 60,),
         )
+    return True
+
+
+def queue_onchain_event(db_path: Path | str, event: dict[str, Any], *, now: int | None = None) -> bool:
+    """Queue the ledger's existing event ID through encrypted UnifiedPush.
+
+    No transaction address, node ID, raw metadata or credentials leave the app.
+    ntfy is supported as the paired device's existing UnifiedPush distributor.
+    """
+    from backend.wallet_notifications import STAGES
+    if event.get('stage') not in STAGES or not re.fullmatch('[a-f0-9]{64}',str(event.get('id',''))):
+        raise ValueError('Invalid on-chain event')
+    if not re.fullmatch('[a-f0-9]{64}',str(event.get('txid',''))) or event.get('network') not in {'mainnet','testnet','testnet4','signet','regtest'}:
+        raise ValueError('Invalid on-chain transaction')
+    backend=event['backend_id']
+    if type(event.get('amount_sat')) is not int or not 0<event['amount_sat']<=2100000000000000 or event.get('direction') not in {'incoming','outgoing'}:
+        raise ValueError('Invalid on-chain amount')
+    if backend!='lnd-default' and not backend.startswith('phoenixd-'):
+        raise ValueError('Invalid notification wallet')
+    timestamp=int(time.time()) if now is None else int(now)
+    payload=json.dumps({'version':1,'type':'onchain_event','event_id':event['id'],
+        'stage':event['stage'],'amount_sat':event['amount_sat'],'direction':event['direction'],
+        'backend':'lnd' if backend=='lnd-default' else 'phoenixd','network':event['network'],
+        'txid':event['txid']},separators=(',',':'))
+    with _connect(db_path) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        inserted=connection.execute('''INSERT OR IGNORE INTO companion_push_events
+            (id,payment_hash,payload,created_at) VALUES (?,?,?,?)''',
+            (event['id'],backend+':onchain:'+event['id'],payload,event['created_at'])).rowcount
+        if not inserted: return False
+        connection.execute('''INSERT OR IGNORE INTO companion_push_deliveries
+            (event_id,device_id,status,attempts,next_attempt_at)
+            SELECT ?,id,'pending',0,? FROM companion_devices WHERE enabled=1 AND created_at<=?''',
+            (event['id'],timestamp,event['created_at']))
     return True
 
 

@@ -1,5 +1,10 @@
 ## Setup Guide
 
+This directory is an older installation example. The current optional-LND /
+Phoenixd-only source candidate and platform requirements are documented in
+[deploy/packaging](../../deploy/packaging/README.md). Do not use this example as
+the release packaging source.
+
 ### Step 1 — Install
 
 Install BOLT12 Pay from the Umbrel Community App Store.

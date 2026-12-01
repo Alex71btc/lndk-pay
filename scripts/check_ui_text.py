@@ -22,10 +22,10 @@ ATTRIBUTES = ("aria-label", "title", "placeholder", "alt")
 VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 # Product names, units, protocol identifiers, and literal documentation examples.
 TECHNICAL = {
-    "BOLT12 Pay", "BOLT12", "BOLT11", "BIP353", "LNURL", "LND", "NWC", "Nostr",
+    "BOLT12 Pay", "BOLT12", "BOLT11", "BIP353", "LNURL", "LND", "Phoenixd", "NWC", "Nostr", "Kraken", "Coinbase", "CoinGecko",
     "BOLT12 Pay Server", "⚡ Lightning BOLT12 Pay", "bolt12",
     "WebLN", "Cloudflare", "Umbrel", "StartOS", "DNS", "TXT", "HTTPS", "QR",
-    "sats", "sat", "msat", "msats", "lnbc...", "lno...", "lnurl1...",
+    "sats", "sat", "sat/vB", "msat", "msats", "BTC", "EUR", "USD", "lnbc...", "lno...", "lnurl1...",
     "bolt12@example.com", "lnurl@yourdomain.com", "user@domain",
     "Apps → lightning → data → lnd → lnd.conf",
     "[protocol] protocol.custom-message=513 protocol.custom-nodeann=39 protocol.custom-init=39",
@@ -33,6 +33,8 @@ TECHNICAL = {
     "get_info: • get_balance: • pay_invoice:",
 }
 FAMILIES = {
+    ('pay', 'wallet.status_' + SLOT): {'wallet.status_' + suffix for suffix in
+        ('prepared', 'sending', 'unknown', 'broadcast', 'confirmed', 'pending', 'conflicted', 'failed', 'cancelled', 'expired')},
     ("pay", "contact.type." + SLOT): {
         "contact.type." + suffix for suffix in ("lightning_address", "bolt12", "lnurl", "bip353", "nostr", "node", "other")
     },
@@ -234,6 +236,8 @@ def check_repository(root):
     for scope in ("pay", "console"):
         checker.javascript(path, scope, (root / path).read_text())
     path = Path("app/assets/channel-liquidity.js")
+    checker.javascript(path, "pay", (root / path).read_text())
+    path = Path("app/assets/wallet.js")
     checker.javascript(path, "pay", (root / path).read_text())
     server_fragments(checker, root)
     android(checker, root)

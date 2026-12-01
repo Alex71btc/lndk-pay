@@ -1,5 +1,6 @@
 """Execute selection and activity merging logic in Node without a live wallet."""
 import re
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -14,6 +15,274 @@ def run(script):
 
 
 class BackendUiTests(unittest.TestCase):
+    def test_offer_origins_survive_backend_switch_and_all_five_languages(self):
+        html = (APP/'frontend/admin/index.html').read_text()
+        render = html[html.index('      function renderOfferHistoryItems('):
+                      html.index('      async function readJsonOrThrow(',html.index('      function renderOfferHistoryItems('))]
+        console = (APP/'frontend/public/index.html').read_text()
+        origin = console[console.index('    function showOfferOrigin('):console.index("    let currentLnurl = '';")]
+        catalogs = {language:json.loads((APP/'i18n/pay'/f'{language}.json').read_text())
+                    for language in ('en','de','es','fr','pl')}
+        run(r'''
+const assert=require('node:assert/strict');
+const catalogs=''' + json.dumps(catalogs) + r''';
+let language='en';
+const node=()=>({children:[],dataset:{},style:{},appendChild(child){this.children.push(child);},
+  append(...children){this.children.push(...children);},addEventListener(){},
+  set innerHTML(value){this.children=[];}});
+const historyList=node(),originNode=node();
+const document={createElement:node,getElementById:()=>originNode};
+const window={LightningBackend:{id:'lnd-default'},__t:(key,params={})=>
+  (catalogs[language][key]||key).replace(/\{(\w+)\}/g,(_,name)=>params[name])};
+const setLabel=(element,key,params)=>{element.dataset.i18n=key;element.dataset.i18nParams=JSON.stringify(params);
+  element.textContent=window.__t(key,params);};
+const formatHistoryDate=value=>value;
+''' + render + origin + r'''
+const items=[{id:'legacy',offer:'lno1old'}, {id:'phoenix',offer:'lno1phoenix',backend_id:'phoenixd-original'}];
+for(language of Object.keys(catalogs)) {
+  for(const active of ['lnd-default','phoenixd-different']) {
+    window.LightningBackend.id=active;
+    renderOfferHistoryItems(items);
+    assert.ok(historyList.children[0].children[0].textContent.endsWith(window.__t('history.original_backend',{backend:'LND'})));
+    assert.ok(historyList.children[1].children[0].textContent.endsWith(window.__t('history.original_backend',{backend:'Phoenixd'})));
+    for (const [index, backend] of ['LND','Phoenixd'].entries()) {
+      const marker=window.__t('history.original_backend',{backend});
+      assert.equal(historyList.children[index].children[0].textContent.split(marker).length-1,1);
+    }
+  }
+  showOfferOrigin('Phoenixd');showOfferOrigin('Phoenixd');
+  assert.equal(originNode.hidden,false);
+  assert.equal(originNode.textContent,window.__t('history.original_backend',{backend:'Phoenixd'}));
+  assert.deepEqual(JSON.parse(originNode.dataset.i18nParams),{backend:'Phoenixd'});
+  showOfferOrigin('');assert.equal(originNode.hidden,true);
+}
+''')
+
+    def test_lifecycle_confirmation_cancel_race_and_visible_payment_error(self):
+        source = (APP/'assets/lightning-backend.js').read_text()
+        api = source[source.index('  const api ='):source.index('  window.LightningBackend =')]
+        logic = source[source.index("      const result = panel.querySelector('#backendResult');"):
+                       source.index('    const payButton')]
+        run(r'''
+const assert = require('node:assert/strict');
+const t = key => key === 'lnd_error_payments' ? 'Localized pending payments' : key;
+const calls = [];
+let failure;
+async function fetch(path, config) {
+  calls.push([path, config]);
+  if (config.method === 'POST') {
+    return {ok:false, json:async () => failure};
+  }
+  if (path.endsWith('/phoenixd')) return {ok:true,json:async()=>({backend_id:'phoenixd-test',revision:'phoenix',
+    bindings:{offers:1,aliases:[],addresses:[],nwc:[]}})};
+  return {ok:true, json:async () => ({offers:1, aliases:['<alias>'], addresses:[], nwc:['Wallet']})};
+}
+const cookie = () => 'test';
+class Element {
+  constructor() {this.dataset = {}; this.children = []; this.open = false; this.events = {};}
+  append(...nodes) {this.children.push(...nodes);}
+  replaceChildren() {this.children = [];}
+  toggleAttribute(key, set) {this[key] = set;}
+  addEventListener(name, callback) {this.events[name] = callback;}
+  showModal() {this.open = true;}
+  close(value) {this.returnValue = value; this.open = false; this.events.close();}
+}
+const nodes = new Map();
+const panel = {querySelector: selector => {
+  if (!nodes.has(selector)) nodes.set(selector, new Element());
+  return nodes.get(selector);
+}, querySelectorAll: () => []};
+const document = {createElement: () => new Element(), createTextNode: text => ({text})};
+const window = {addEventListener() {}};
+let current = {active:'phoenixd-test', lnd:{enabled:true, revision:'lnd'},
+  phoenixd:{id:'phoenixd-test', revision:'phoenix'}};
+const phoenixEnabled = () => true;
+const expectedState = () => ({});
+const updateSelection = () => {};
+let refresh = async () => {};
+''' + api + 'if (true) {\n' + logic + r'''
+(async () => {
+  const call = id => panel.querySelector(id);
+  const open = async () => call('#toggleLnd').onclick({currentTarget: call('#toggleLnd')});
+  const options = call('#phoenixdOptions');
+  await open();
+  assert.equal(options.open, true);
+  assert.equal(call('#backendBindings').children[1].children[1].text, ' · <alias>');
+  options.close('cancel');
+  assert.equal(calls.filter(([, config]) => config.method).length, 0);
+
+  await open();
+  current = {...current};
+  options.close('confirm');
+  assert.equal(calls.filter(([, config]) => config.method).length, 0);
+  assert.equal(call('#backendResult').textContent, 'lnd_error_stale');
+
+  await open();
+  call('#hideLndAliases').checked = false;
+  failure = {detail:{code:'lnd_error_payments',message:'pending payment'}};
+  options.close('confirm');
+  await new Promise(resolve => setImmediate(resolve));
+  const sent = JSON.parse(calls.at(-1)[1].body);
+  assert.equal(sent.hide_alias_pages, false);
+  assert.equal(sent.revision, 'lnd');
+  assert.deepEqual(sent.bindings.aliases, ['<alias>']);
+  assert.equal(call('#backendResult').textContent, 'Localized pending payments');
+  assert.equal(call('#backendActivityLink').hidden, false);
+
+  failure = {detail:{code:'future_error',message:'Specific explanation from the server'}};
+  await assert.rejects(api('/unused', {}), /Specific explanation from the server/);
+
+  await call('#removePhoenixdBtn').onclick({currentTarget:call('#removePhoenixdBtn')});
+  assert.equal(options.open,true);
+  assert.equal(call('#backendRemovePrivacyHint').hidden,false);
+  assert.equal(call('#phoenixdOptionsMessage').textContent,'confirm_remove');
+  options.close('confirm');
+  await new Promise(resolve=>setImmediate(resolve));
+  const removal=JSON.parse(calls.at(-1)[1].body);
+  assert.equal(removal.action,'remove');
+  assert.equal('delete_history' in removal,false);
+  assert.equal('delete_publications' in removal,false);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+''')
+
+    def test_wallet_identity_is_inline_between_title_and_controls(self):
+        source = (APP/'frontend/admin/index.html').read_text()
+        header = source.split('<div class="walletToolbar">', 1)[1].split('<div id="walletContents">', 1)[0]
+        ids = ['walletTitle', 'walletBackendIcon', 'walletBackendSwitch', 'walletPrivacyToggle', 'walletRefresh']
+        positions = [header.index(f'id="{name}"') for name in ids]
+        self.assertEqual(positions, sorted(positions))
+        for name in ids:
+            self.assertEqual(source.count(f'id="{name}"'), 1)
+        self.assertNotIn('id="walletNodeAlias"', header)
+        details = source.split('<details class="walletDetails" id="walletDetails">', 1)[1].split('</details>', 1)[0]
+        self.assertIn('id="walletNodeAlias"', details)
+        self.assertEqual(source.count('id="walletNodeAlias"'), 1)
+        self.assertLess(details.index('id="walletNodeAlias"'), details.index('id="walletBreakdown"'))
+        css = (APP/'assets/wallet.css').read_text()
+        self.assertIn('html[data-wallet-collapsed="1"] .walletHeaderIdentity', css)
+
+    def test_wallet_header_uses_the_shared_backend_switch(self):
+        source=(APP/'assets/lightning-backend.js').read_text()
+        shared=source[source.index('  let current = null;'):source.index('  function render()')]
+        header=source[source.index("    const walletSwitch=document.getElementById('walletBackendSwitch');"):source.index("    document.querySelectorAll('[data-phoenix-tools]')")]
+        refresh=source[source.index('  async function refresh()'):source.index('  async function init()')]
+        self.assertIn('switchButton.onclick = () => switchBackend(switchButton',source)
+        run('''
+const assert=require('node:assert/strict');
+const calls=[],events=[],headerButton={setAttribute(k,v){this[k]=v;}},paymentButton={},message={},identity={};
+const document={getElementById:id=>id==='walletBackendSwitch'?headerButton:id==='walletBackendIdentity'?identity:message,
+ querySelectorAll:()=>[headerButton,paymentButton]};
+const window={LightningBackend:{id:null},dispatchEvent:event=>events.push(event)};
+class CustomEvent{constructor(type,{detail}){this.type=type;this.detail=detail;}}
+const t=key=>key;
+let saved={active:'lnd-default',lnd_configured:true,phoenixd:{id:'phoenixd-ui'}},fail=false;
+async function api(url,payload){calls.push({url,payload});if(fail)throw new Error('offline');
+ if(payload){assert.equal(payload.expected_backend_id,saved.active);saved={...saved,active:payload.active==='phoenixd'?'phoenixd-ui':'lnd-default'};}
+ return saved;}
+''' + shared + '''
+function render(){const phoenix=current?.active!=='lnd-default';
+''' + header + '''
+}
+''' + refresh + '''
+(async()=>{
+ await refresh();assert.equal(identity.hidden,false);assert.equal(headerButton.hidden,false);assert.equal(headerButton.title,'switch_phoenix');
+ await Promise.all([headerButton.onclick(),headerButton.onclick()]);
+ assert.equal(calls.filter(call=>call.payload).length,1,'double clicks switch once');
+ assert.equal(window.LightningBackend.id,'phoenixd-ui');assert.equal(headerButton.title,'switch_lnd');
+ await headerButton.onclick();assert.equal(window.LightningBackend.id,'lnd-default');
+ assert.equal(events.filter(event=>event.type==='lightning:backend-changed').length,3);
+ fail=true;await headerButton.onclick();assert.equal(message.textContent,'offline');
+ assert.equal(window.LightningBackend.id,'lnd-default');assert.equal(headerButton.disabled,false);
+ current={active:'lnd-default',lnd_configured:true,phoenixd:{paused:true}};render();assert.equal(headerButton.hidden,true);
+ current={active:'phoenixd-ui',lnd_configured:false,phoenixd:{}};render();assert.equal(headerButton.hidden,true);assert.equal(identity.hidden,true);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+''')
+
+    def test_pay_configure_link_and_offline_recovery_follow_connected_wallet_count(self):
+        source = (APP/'assets/lightning-backend.js').read_text()
+        logic = source[source.index('  let current = null;'):source.index('  function updateSelection()')]
+        run('''
+const assert = require('node:assert/strict');
+function element() {
+  return { children: [], dataset: {}, style: {}, closest: () => null, setAttribute() {},
+    append(...nodes) { this.children.push(...nodes); },
+    set textContent(value) { this.text = value; this.children = []; },
+    get textContent() { return this.text; } };
+}
+const label=element(),aliasLabel=element();aliasLabel.dataset.backendSwitchOnly='';
+const document={getElementById:()=>null, createElement:()=>element(), createTextNode:text=>({text}),
+  querySelectorAll:selector=>selector==='[data-lightning-backend-label]'?[label,aliasLabel]:[]};
+const t=key=>key;
+const updateSelection=()=>{};
+''' + logic + '''
+function links(node) { return [node.href?node:null,...(node.children||[]).flatMap(links)].filter(Boolean); }
+current={active:'phoenixd-test',lnd_configured:true,lnd:{enabled:false},
+  phoenixd:{id:'phoenixd-test'},phoenixd_reachable:true};
+render();
+assert.deepEqual(links(label),[]);assert.equal(aliasLabel.hidden,true);
+current.phoenixd_reachable=false;
+render();
+assert.equal(links(label)[0].textContent,'recovery');
+assert.equal(links(label)[0].href,'/app?setup=1#lightningBackendPanel');
+current={...current,lnd:{enabled:true},lnd_reachable:true,phoenixd_reachable:true};
+render();
+assert.equal(links(label)[0].textContent,'configure');
+assert.equal(aliasLabel.hidden,false);
+assert.equal(aliasLabel.children.filter(node=>node.dataset?.lightningBackendSwitch!==undefined).length,1);
+current.phoenixd.paused=true;render();assert.equal(aliasLabel.hidden,true);
+''')
+
+    def test_address_flow_does_not_post_with_missing_or_changed_backend(self):
+        source = (APP/'frontend/admin/index.html').read_text()
+        function = source[source.index('      async function payAddressFlow()'):
+                          source.index('      async function decodeOffer()')]
+        run('''
+const assert = require('node:assert/strict');
+const window = {LightningBackend:{id:null}, __t:key => key};
+const payOfferInput = {value:'alice@example.test'}, payAmountInput = {value:'21'};
+const payerNoteInput = {value:''}, payOfferBtn = {};
+const normalizePaymentInput = x => x;
+const setUiText = () => {};
+const messages = [];
+const setStatus = key => messages.push(key);
+const getCookie = () => 'test';
+let resolveMethod;
+let lookups = 0;
+const resolveAddressPaymentMethod = () => {
+  lookups += 1;
+  return new Promise(resolve => {resolveMethod=resolve;});
+};
+const posts = [];
+const fetch = async (path, params) => {
+  posts.push(JSON.parse(params.body));
+  return {};
+};
+const readJsonOrThrow = async () => ({});
+const safeJsonParse = () => null;
+const getLnurlSuccessActionText = () => '';
+const renderSuccessOutput = () => {};
+const formatSats = value => value;
+''' + function + '''
+(async () => {
+  await payAddressFlow();
+  assert.deepEqual(messages, ['backend.unavailable']);
+  assert.equal(lookups, 0);
+  window.LightningBackend.id = 'lnd-default';
+  const stale = payAddressFlow();
+  window.LightningBackend.id = null;
+  resolveMethod('lnurl');
+  await stale;
+  assert.equal(posts.length, 0);
+  assert.equal(messages.at(-1), 'backend.lnd_error_stale');
+  window.LightningBackend.id = 'phoenixd-test';
+  const payment = payAddressFlow();
+  resolveMethod('bolt12');
+  await payment;
+  assert.equal(posts[0].backend_id, 'phoenixd-test');
+  assert.equal(posts[0].amount_sat, 21);
+})().catch(error => {console.error(error); process.exitCode=1;});
+''')
+
     def test_setup_starts_with_backend_and_keeps_version_footer_last(self):
         setup = (APP / 'frontend/public/index.html').read_text()
         script = (APP / 'assets/lightning-backend.js').read_text()
@@ -55,20 +324,49 @@ assert.ok(labels({method:'bolt12',backend_id:'phoenixd-test'}).methodLabel.endsW
 
     def test_selection_hides_credentials_without_changing_saved_backend(self):
         source = (APP/'assets/lightning-backend.js').read_text()
-        function = source[source.index('  function updateSelection()'):source.index('  async function refresh()')]
+        functions = source[source.index('  let current = null;'):source.index('  function render()')]
+        selection = source[source.index('  function updateSelection()'):source.index('  async function init()')]
         run('''
 const assert = require('node:assert/strict');
-let current = {active:'lnd-default'};
 const t = key => key;
 const inputs = [{value:'http://phoenixd:9740'},{value:'saved-draft'}];
 const phoenixOption = {};
+const lndOption = {};
+const modeOptions = {'lnd':{}, 'dual':{}};
 const elements = {
- lightningBackendSelect:{value:'lnd-default', querySelector:()=>phoenixOption},
+ lightningBackendSelect:{value:'lnd-default', querySelector:k=>k.includes('lnd-default')?lndOption:phoenixOption},
+ lightningInstallMode:{value:'',querySelector:k=>modeOptions[k.split('"')[1]]},
+ lightningModeField:{}, lightningSelectionField:{},
  phoenixdFields:{querySelectorAll:()=>inputs}, lndBackendHint:{}, backendUnsaved:{},
- phoenixdManagement:{}, pausePhoenixdBtn:{dataset:{}}, phoenixdPaused:{}
+ phoenixdManagement:{}, pausePhoenixdBtn:{dataset:{}}, removePhoenixdBtn:{}, phoenixdPaused:{}, phoenixdOffline:{},
+ lndManagement:{}, lndStatus:{}, toggleLnd:{}, removeLnd:{}, saveBackendBtn:{},
+ phoenixdUrl:inputs[0], phoenixdPassword:inputs[1],
 };
 const document = {getElementById:id=>elements[id]};
-''' + function + '''
+const window={LightningBackend:{},dispatchEvent(){}};
+class CustomEvent {}
+let next;
+const api=async()=>next;
+const render=()=>updateSelection();
+''' + functions + selection + '''
+(async()=>{
+current = {lifecycle_version:1,active:null,lnd_configured:true,lnd:{enabled:false,removed:true}};
+updateSelection();
+assert.equal(elements.lightningModeField.hidden,false);
+assert.equal(elements.lightningSelectionField.hidden,true);
+assert.equal(elements.lndManagement.hidden,true);
+assert.equal(elements.saveBackendBtn.disabled,true);
+assert.equal(elements.phoenixdFields.hidden,true);
+elements.lightningInstallMode.value='phoenixd';
+updateSelection();
+assert.equal(elements.phoenixdFields.hidden,false);
+assert.equal(elements.saveBackendBtn.disabled,false);
+current.lnd_configured=false;
+elements.lightningInstallMode.value='dual';
+updateSelection();
+assert.equal(modeOptions.dual.disabled,true);
+assert.equal(elements.saveBackendBtn.disabled,true);
+current = {active:'lnd-default',lnd_configured:true};
 updateSelection();
 assert.equal(elements.phoenixdFields.hidden,true);
 assert.equal(inputs[0].disabled,true);
@@ -79,7 +377,7 @@ assert.equal(inputs[0].disabled,false);
 assert.equal(inputs[0].value,'http://phoenixd:9740');
 assert.equal(current.active,'lnd-default');
 assert.equal(elements.backendUnsaved.textContent,'unsaved');
-current.active='phoenixd-test'; updateSelection();
+current.active='phoenixd-test'; current.phoenixd={id:'phoenixd-test'}; updateSelection();
 assert.equal(elements.backendUnsaved.textContent,'');
 current = {active:'lnd-default', phoenixd:{id:'phoenixd-test', paused:true}};
 elements.lightningBackendSelect.value='lnd-default'; updateSelection();
@@ -87,6 +385,25 @@ assert.equal(phoenixOption.disabled,true);
 assert.equal(elements.phoenixdManagement.hidden,false);
 assert.equal(elements.pausePhoenixdBtn.textContent,'resume_phoenixd');
 assert.equal(elements.phoenixdPaused.hidden,false);
+next={active:'lnd-default',lnd_configured:false,lnd_installed:false};
+await refresh();
+assert.equal(elements.lightningBackendSelect.value,'phoenixd');
+assert.equal(lndOption.disabled,true);
+assert.match(lndOption.textContent,/lnd_missing/);
+assert.equal(connectedCount(),0);
+urlDirty=true; selectionDirty=true;
+inputs[0].value='http://draft:9740';
+next={active:'phoenixd-test',lnd_configured:true,lnd_installed:true,lnd:{enabled:false},
+   phoenixd:{id:'phoenixd-test',url:'http://saved:9740'},phoenixd_reachable:true};
+await refresh();
+assert.equal(connectedCount(),1);
+assert.match(lndOption.textContent,/lnd_disabled/);
+assert.equal(elements.toggleLnd.textContent,'resume_lnd');
+assert.equal(inputs[0].value,'http://draft:9740');
+assert.equal(inputs[1].value,'saved-draft');
+current.phoenixd_reachable=false;
+assert.equal(connectedCount(),0);
+})().catch(error=>{console.error(error);process.exitCode=1;});
 ''')
 
     def test_activity_keeps_both_backend_rows_when_loading_and_refreshing(self):
@@ -98,6 +415,9 @@ const hash='a'.repeat(64);
 const lnd={backend_id:'lnd-default',direction:'incoming',payment_hash:hash};
 const phoenix={backend_id:'phoenixd-test',direction:'outgoing',payment_hash:hash};
 let txHistoryItems=[lnd],txHistoryHasMore=true,txHistoryScope=0;
+let txHistoryTransferRevision=null;
+let txHistoryMutationRequest=null;
+let txHistoryTransfersPartial=false,txHistoryTransfersUnavailable=false;
 const TX_HISTORY_PAGE_SIZE=50;
 let next={items:[phoenix],has_more:false};
 let fetchTxHistoryPage=async()=>next;
@@ -119,6 +439,69 @@ let fetchTxHistoryPage=async()=>next;
  finishOldRequest({items:[lnd],has_more:false});
  assert.equal(await oldRequest,null);
  assert.deepEqual(txHistoryItems,[phoenix]);
+
+ // A changed transfer revision must restart pagination.
+ const splice={
+   backend_id:'phoenixd-test',
+   type:'transfer',
+   direction:'incoming',
+   payment_hash:null,
+   onchain_txid:'b'.repeat(64)
+ };
+
+ txHistoryTransferRevision='old';
+ txHistoryItems=[phoenix];
+ txHistoryHasMore=true;
+
+ const offsets=[];
+ fetchTxHistoryPage=async(offset)=>{
+   offsets.push(offset);
+   return {
+     items:[splice,lnd],
+     has_more:false,
+     transfer_revision:'new'
+   };
+ };
+
+ await loadMoreTxHistory();
+ assert.deepEqual(offsets,[1,0]);
+ assert.deepEqual(txHistoryItems,[splice,lnd]);
+ assert.equal(txHistoryTransferRevision,'new');
+ assert.equal(txHistoryHasMore,false);
+
+ // Refresh must not duplicate transfers without payment hashes.
+ await loadTxHistory();
+ assert.deepEqual(txHistoryItems,[splice,lnd]);
+
+ // A five-second refresh and Load more must update the shared list in order.
+ txHistoryItems=[phoenix];
+ txHistoryTransferRevision='stable';
+ txHistoryHasMore=true;
+ const concurrentOffsets=[];
+ let finishRefresh;
+ fetchTxHistoryPage=offset=>{
+   concurrentOffsets.push(offset);
+   if(offset===0) return new Promise(resolve=>{finishRefresh=resolve});
+   return Promise.resolve({items:[lnd],has_more:false,transfer_revision:'stable'});
+ };
+ const refreshRequest=loadTxHistory();
+ const moreRequest=loadMoreTxHistory();
+ finishRefresh({items:[phoenix],has_more:true,transfer_revision:'stable'});
+ await Promise.all([refreshRequest,moreRequest]);
+ assert.deepEqual(concurrentOffsets,[0,1]);
+ assert.deepEqual(txHistoryItems,[phoenix,lnd]);
+
+ // Repeated Load more actions while one request is in flight are coalesced.
+ txHistoryItems=[phoenix];txHistoryHasMore=true;
+ let finishMore;
+ fetchTxHistoryPage=()=>new Promise(resolve=>{finishMore=resolve});
+ const firstMore=loadMoreTxHistory();
+ const secondMore=loadMoreTxHistory();
+ assert.equal(firstMore,secondMore);
+ finishMore({items:[lnd],has_more:false,transfer_revision:'stable'});
+ await firstMore;
+ assert.deepEqual(txHistoryItems,[phoenix,lnd]);
+
 })().catch(e=>{console.error(e);process.exitCode=1});
 ''')
 
@@ -128,7 +511,10 @@ let fetchTxHistoryPage=async()=>next;
         run('''
 const assert = require('node:assert/strict');
 process.env.TZ = 'Europe/Berlin';
-let submit, requested, filename;
+let submit, requested, filename, exportStatus='partial';
+let txHistoryScope=0;
+let txHistoryTransfersPartial=false;
+let txHistoryTransfersUnavailable=false;
 const button = {disabled:false};
 const fields = {
  txHistoryExportForm:{addEventListener:(name,fn)=>{submit=fn},querySelector:()=>button},
@@ -144,7 +530,11 @@ const document = {
 const window = {__t:key=>key};
 const fetch = async (path) => {
  requested = new URL(path,'http://localhost');
- return new Response('wallet\\r\\nPhoenixd\\r\\n',{headers:{'content-type':'text/csv'}});
+ return new Response('wallet\\r\\nPhoenixd\\r\\n',{headers:{
+  'content-type':'text/csv',
+  'X-Activity-Transfers-Partial':String(exportStatus==='partial'),
+  'X-Activity-Transfers-Unavailable':String(exportStatus==='unavailable'),
+ }});
 };
 ''' + handler + '''
 (async()=>{
@@ -155,6 +545,26 @@ const fetch = async (path) => {
  assert.equal(params.get('before'),String(Date.parse('2026-03-29T22:00:00Z')/1000));
  assert.equal(filename,'bolt12-pay-activity.csv');
  assert.equal(button.disabled,false);
+ assert.equal(fields.txHistoryExportStatus.textContent,'history.export_phoenix_partial');
+ assert.equal(fields.txHistoryExportStatus.hidden,false);
+
+ // Identical activity and export warnings must not be duplicated.
+ txHistoryTransfersPartial=true;
+ await submit({preventDefault(){},submitter:button});
+ assert.equal(fields.txHistoryExportStatus.hidden,true);
+ assert.equal(fields.txHistoryExportStatus.textContent,'');
+
+ // A stronger export warning must still be visible.
+ exportStatus='unavailable';
+ await submit({preventDefault(){},submitter:button});
+ assert.equal(fields.txHistoryExportStatus.textContent,'history.export_phoenix_unavailable');
+ assert.equal(fields.txHistoryExportStatus.hidden,false);
+
+ // An already visible unavailable warning needs no repetition.
+ txHistoryTransfersUnavailable=true;
+ await submit({preventDefault(){},submitter:button});
+ assert.equal(fields.txHistoryExportStatus.hidden,true);
+
  fields.txHistoryExportFrom.value='2026-03-30';
  await submit({preventDefault(){},submitter:button});
  assert.equal(fields.txHistoryExportStatus.textContent,'history.export_invalid_dates');

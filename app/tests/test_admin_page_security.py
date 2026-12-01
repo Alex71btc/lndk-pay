@@ -42,6 +42,18 @@ def parse(html):
     return collector.tags, "".join(collector.text)
 
 
+class PayLoginTargetTests(unittest.TestCase):
+    def test_preserves_local_console_and_pay_notification_targets(self):
+        for target in ("/app?setup=1", "/pay?notification=abc&wallet=onchain#activity"):
+            with self.subTest(target=target):
+                self.assertEqual(backend._pay_login_target(target), target)
+
+    def test_rejects_targets_outside_the_allowed_local_paths(self):
+        for target in ("https://example.test/app", "//example.test/app", "app", "/api/status", ""):
+            with self.subTest(target=target):
+                self.assertEqual(backend._pay_login_target(target), "/pay")
+
+
 class AdminPageCspTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
@@ -105,6 +117,7 @@ class ActivityRowRenderingTests(unittest.TestCase):
     def render(self, items):
         html = PAY_PAGE.read_text(encoding="utf-8")
         escape = re.search(r"^      function escapeContactHtml\(value\) \{.*?^      \}", html, re.M | re.S).group()
+        identity = re.search(r"^      function txHistoryIdentity\(item\) \{.*?^      \}", html, re.M | re.S).group()
         start = html.index("      function renderTxHistoryItems(items) {")
         stop = html.index("      let txHistoryRefreshTimer = null;", start)
         script = r"""
@@ -116,12 +129,14 @@ const document = {
 };
 const window = {__t: (key, values) => key + (values ? JSON.stringify(values) : '')};
 let txHistoryHasMore = false;
+const txHistoryTransfersUnavailable = false, txHistoryTransfersPartial = false;
+const txHistoryScope = 0, txHistoryMutationRequest = null;
 const loadedContacts = [];
 const formatTxTimestamp = (item) => ({iso: String(item.created_at), text: String(item.created_at)});
 const plainSatsValue = (value) => String(value);
 const detectClipboardPaymentTarget = () => null;
 console.time = console.timeEnd = () => {};
-""" + escape + "\n" + html[start:stop] + """
+""" + escape + "\n" + identity + "\n" + html[start:stop] + """
 renderTxHistoryItems(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
 process.stdout.write(JSON.stringify(rows));
 """

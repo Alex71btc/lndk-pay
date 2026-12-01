@@ -102,6 +102,18 @@ class BrowserActionTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_encrypted_pairing_accepts_optional_validated_client_info(self):
+        action={**self.pair_action,'client':{'version_name':'1.2.0','version_code':19,'capabilities':['onchain_v1']}}
+        with self.patches()[0],self.patches()[1],self.patches()[2],self.patches()[3],patch.object(companion_push,'send_pairing_confirmation',new_callable=AsyncMock):
+            await app_module.api_admin_companion_browser_action(self.request_for(action),self.request)
+        device=companion_push.list_devices(self.db)[0]
+        self.assertEqual(device['client']['version_code'],19)
+        self.assertEqual(device['onchain_support'],'ready')
+        with self.assertRaises(ValueError):
+            companion_push.decrypt_browser_action(encrypt_action(self.vapid_private_key,{**action,'extra':'ignored'}),self.vapid_private_key)
+        with self.assertRaises(ValueError):
+            companion_push.decrypt_browser_action(encrypt_action(self.vapid_private_key,{**action,'client':{'version_code':19}}),self.vapid_private_key)
+
     async def test_requires_login_before_decrypting(self):
         with (
             patch.object(app_module, "DB_PATH", self.db),

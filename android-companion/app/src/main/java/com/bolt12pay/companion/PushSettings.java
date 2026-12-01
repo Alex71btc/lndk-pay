@@ -14,6 +14,7 @@ import java.util.Set;
 final class PushSettings {
     private static final String PREFS_NAME = "bolt12_pay_push";
     private static final String KEY_PAIRING_TOKEN = "pairing_token";
+    private static final String KEY_CLIENT_INFO_SUPPORTED = "client_info_supported";
     private static final String KEY_BROWSER_PAIRING = "browser_pairing";
     private static final String KEY_PUSH_ENDPOINT = "push_endpoint";
     private static final String KEY_PUSH_P256DH = "push_p256dh";
@@ -47,6 +48,7 @@ final class PushSettings {
                 .putString(KEY_VAPID_PUBLIC_KEY, vapidPublicKey)
                 .putString(KEY_DEVICE_NAME, deviceName)
                 .putBoolean(KEY_BROWSER_PAIRING, browserPairing)
+                .putBoolean(KEY_CLIENT_INFO_SUPPORTED, false)
                 .putString(
                         KEY_BROWSER_OPERATION,
                         browserPairing ? "pair" : "")
@@ -62,6 +64,12 @@ final class PushSettings {
                 .remove(KEY_DEVICE_TOKEN)
                 .remove(KEY_LAST_ERROR)
                 .apply();
+    }
+
+    boolean clientInfoSupported() { return preferences.getBoolean(KEY_CLIENT_INFO_SUPPORTED, false); }
+
+    void setClientInfoSupported(boolean supported) {
+        preferences.edit().putBoolean(KEY_CLIENT_INFO_SUPPORTED, supported).apply();
     }
 
     boolean isBrowserPairing() {
@@ -223,6 +231,7 @@ final class PushSettings {
         preferences.edit()
                 .remove(KEY_PAIRING_TOKEN)
                 .remove(KEY_BROWSER_PAIRING)
+                .remove(KEY_CLIENT_INFO_SUPPORTED)
                 .remove(KEY_PUSH_ENDPOINT)
                 .remove(KEY_PUSH_P256DH)
                 .remove(KEY_PUSH_AUTH)

@@ -11,6 +11,51 @@ class PayFormInteractionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.html = PAY_HTML.read_text(encoding="utf-8")
 
+    def test_payment_and_offer_precede_secondary_navigation(self):
+        wallet = self.html.index('id="walletOverview"')
+        hero = self.html.index('<div class="heroGrid">')
+        payment = self.html.index('id="payForm"')
+        offer = self.html.index('id="createOfferBtn"')
+        navigation = self.html.index('<div class="topActions">')
+        remaining = self.html.index('<div class="midGrid">')
+        self.assertEqual(sorted([wallet, hero, payment, offer, navigation, remaining]),
+                         [wallet, hero, payment, offer, navigation, remaining])
+        for button in ('androidCompanionBtn', 'installBtn'):
+            self.assertEqual(self.html.count(f'id="{button}"'), 1)
+            self.assertTrue(navigation < self.html.index(f'id="{button}"') < remaining)
+        for button in ('qrActionsBtn', 'logoutBtn'):
+            self.assertEqual(self.html.count(f'id="{button}"'), 1)
+            self.assertTrue(self.html.index('<div class="pageHeaderTools" data-header-nav>') < self.html.index(f'id="{button}"') < wallet)
+        shortcut = self.html.index('id="activityShortcutBtn"')
+        self.assertEqual(self.html.count('id="activityShortcutBtn"'), 1)
+        self.assertTrue(payment < shortcut < self.html.index('</form>', payment))
+        self.assertIn('data-i18n-aria-label="nav.logout"', self.html)
+        self.assertIn('id="qrActionsBtn" type="button" aria-haspopup="dialog"', self.html)
+        companion = self.html[self.html.index('id="androidCompanionBtn"'):self.html.index('</button>', self.html.index('id="androidCompanionBtn"'))]
+        self.assertIn('/assets/icons/android-notifications.svg', companion)
+
+    def test_header_navigation_preserves_original_install_controls(self):
+
+        shared = (PROJECT_ROOT / "app/assets/header-nav.js").read_text()
+        self.assertIn('/assets/header-nav.js?v=1', self.html)
+        self.assertIn('/assets/header-nav.css?v=1', self.html)
+        self.assertIn('data-header-nav-source="installBtn"', self.html)
+        self.assertIn('data-header-nav-source="androidCompanionBtn"', self.html)
+        start = self.html.index('id="headerNavPanel"')
+        panel = self.html[start:self.html.index('</nav>', start)]
+        for route in ('/', '/app', '/app?setup=1'):
+            self.assertIn(f'href="{route}"', panel)
+        self.assertIn('aria-controls="headerNavPanel"', self.html)
+        self.assertIn('aria-expanded="false"', self.html)
+        self.assertIn('source.click();', shared)
+        self.assertIn('proxy.hidden = source.hidden;', shared)
+        self.assertIn('proxy.disabled = source.disabled;', shared)
+        self.assertIn("event.key === 'Escape'", shared)
+        self.assertIn('!panel.contains(event.target)', shared)
+        self.assertIn('new MutationObserver(sync)', shared)
+        for button in ('installBtn', 'androidCompanionBtn'):
+            self.assertEqual(self.html.count(f'id="{button}"'), 1)
+
     def test_enter_and_button_share_the_form_submit_path(self):
         self.assertIn('<form id="payForm" class="section payHero" novalidate>', self.html)
         self.assertIn('<button id="payOfferBtn" type="submit">', self.html)

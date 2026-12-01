@@ -6,12 +6,12 @@
   <title>BOLT12 Pay</title>
   <meta name="theme-color" content="#0f172a" />
   <link rel="manifest" href="/pay.webmanifest" />
-  <script src="/assets/csrf-fetch.js?v=0.3.32"></script>
-  <script src="/assets/i18n/runtime.js?v=0.3.32"></script>
-  <script src="/assets/i18n/console.js?v=0.3.32&amp;rev=7"></script>
+  <script src="/assets/csrf-fetch.js?v=0.4.0"></script>
+  <script src="/assets/i18n/runtime.js?v=0.4.0"></script>
+  <script src="/assets/i18n/console.js?v=0.4.0&amp;rev=5"></script>
   <script>Bolt12I18n.use('console');</script>
   <script
-    src="/pwa-install.js?v=0.3.32"
+    src="/pwa-install.js?v=0.4.0"
     data-manifest="/pay.webmanifest"
     data-label-ready="console.btn.install"
     data-label-checking="console.btn.install_checking"
@@ -759,16 +759,34 @@
         outline-offset: 2px;
       }
     </style>
-<link rel="stylesheet" href="/assets/payment-notifications.css?v=3">
-<script defer src="/assets/payment-notifications.js?v=0.3.32-4"></script>
-  <script src="/assets/lightning-backend.js?v=0.3.32&amp;rev=3" defer></script>
+<link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
+<script defer src="/assets/payment-notifications.js?v=0.4.0-7"></script>
+  <script src="/assets/lightning-backend.js?v=0.4.0&amp;rev=19" defer></script>
+
+<link rel="stylesheet" href="/assets/header-nav.css?v=1">
+<script defer src="/assets/header-nav.js?v=1"></script>
 </head>
 <body>
 <main class="card" id="setupCard" hidden style="position:relative;">
-  <select class="langSwitch" data-i18n-language data-i18n-aria-label="ui.language"></select>
+
+  <div class="pageHeaderTools" data-header-nav>
+    <div class="pill" data-i18n="setup.pill"></div>
+    <div class="langSwitch">
+      <button class="secondary headerIconAction" id="setupNavToggle" type="button" aria-expanded="false" aria-controls="setupNavPanel" data-i18n-title="nav.menu" data-i18n-aria-label="nav.menu" title="Navigation" aria-label="Navigation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <button class="secondary headerIconAction headerLogout" id="setupLogoutBtn" type="button" data-header-configured hidden data-i18n-title="console.btn.logout" data-i18n-aria-label="console.btn.logout" title="Logout" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg></button>
+      <select data-i18n-language data-i18n-aria-label="ui.language"></select>
+    </div>
+    <nav id="setupNavPanel" class="headerNavPanel"
+         data-i18n-aria-label="nav.menu"
+         aria-label="Navigation" hidden>
+      <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
+      <a data-header-configured hidden href="/pay"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n="console.btn.go_pay"></span></a>
+      <a data-header-configured hidden href="/app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span data-i18n="nav.console"></span></a>
+    </nav>
+  </div>
+
   <div class="headerRow">
     <div>
-      <div class="pill" data-i18n="setup.pill"></div>
 <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
   <a href="/" data-i18n-aria-label="ui.home" data-i18n-title="ui.home" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;">
     <img
@@ -1087,10 +1105,27 @@ protocol.custom-init=39</pre>
   </div>
 
 <main class="card" id="payCard" hidden style="position:relative;">
-  <select class="langSwitch" data-i18n-language data-i18n-aria-label="ui.language"></select>
+
+  <div class="pageHeaderTools" data-header-nav>
+    <div class="pill" data-i18n="console.pill"></div>
+    <div class="langSwitch">
+      <button class="secondary headerIconAction" id="consoleNavToggle" type="button" aria-expanded="false" aria-controls="consoleNavPanel" data-i18n-title="nav.menu" data-i18n-aria-label="nav.menu" title="Navigation" aria-label="Navigation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <button class="secondary headerIconAction headerLogout" id="logoutBtn" type="button" data-i18n-title="console.btn.logout" data-i18n-aria-label="console.btn.logout" title="Logout" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg></button>
+      <select data-i18n-language data-i18n-aria-label="ui.language"></select>
+    </div>
+    <nav id="consoleNavPanel" class="headerNavPanel"
+         data-i18n-aria-label="nav.menu"
+         aria-label="Navigation" hidden>
+      <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
+      <button type="button" id="goPayBtn"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n="console.btn.go_pay"></span></button>
+      <button type="button" id="openSetupBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg><span data-i18n="nav.setup"></span></button>
+      <hr data-header-nav-divider hidden>
+      <button type="button" id="consoleNavInstall" data-header-nav-source="installBtn" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span data-i18n="console.btn.install"></span></button>
+    </nav>
+  </div>
+
   <div class="topBar">
     <div class="titleBlock">
-      <div class="pill" data-i18n="console.pill"></div>
       <div class="headerRow">
 <div style="display:flex;align-items:center;gap:16px;margin-top:10px;margin-bottom:12px;">
   <a href="/" data-i18n-aria-label="ui.home" data-i18n-title="ui.home" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;">
@@ -1118,14 +1153,9 @@ protocol.custom-init=39</pre>
 
 <div class="topActions">
   <div class="topActionsRow">
-    <button class="secondary" id="installBtn" type="button" hidden data-i18n="console.btn.install"></button>
+    <span hidden><button class="secondary" id="installBtn" type="button" hidden data-i18n="console.btn.install"></button></span>
     <button class="secondary" id="copyActiveBtn" type="button" data-i18n="console.btn.copy_content"></button>
     <button class="secondary" id="walletOpenBtn" type="button" data-i18n="console.btn.wallet_open"></button>
-  </div>
-  <div class="topActionsRow topActionsRowSmall">
-    <button class="secondary" id="openSetupBtn" type="button" data-i18n="console.btn.setup"></button>
-    <button class="secondary" id="goPayBtn" type="button" data-i18n="console.btn.go_pay"></button>
-    <button class="danger" id="logoutBtn" type="button" data-i18n="console.btn.logout"></button>
   </div>
 </div>
 
@@ -1153,6 +1183,7 @@ protocol.custom-init=39</pre>
 
       <label class="label" style="margin-top:14px;" id="lnurlCurrentOfferLabel" data-i18n="lnurl.current_offer"></label>
       <div id="offerBox" data-i18n="ui.loading_offer" class="valueBox mono copyable" data-i18n-title="ui.copy_offer_qr"></div>
+      <div id="offerBackendOrigin" class="hint" hidden></div>
 
       <div class="hint">
         <span id="lnurlQrDefaultPrefix" data-i18n="lnurl.qr_prefix"></span> <span class="mono">bolt12@example.com</span>.
@@ -1208,6 +1239,7 @@ protocol.custom-init=39</pre>
     <section class="section">
       <div class="pill" id="aliasManagerTitle" data-i18n="alias.title"></div>
       <div class="sub" id="aliasManagerSubtitle" data-i18n="alias.subtitle"></div>
+      <p data-lightning-backend-label data-backend-switch-only hidden role="status"></p>
 
       <label class="label" for="aliasNameInput" id="aliasNameLabel" data-i18n="alias.name"></label>
       <input id="aliasNameInput" data-i18n-placeholder="alias.name_ph" type="text" />
@@ -1381,10 +1413,16 @@ function getCookie(name) {
     const DEFAULT_LNURL_ADDRESS = 'lnurl@yourdomain.com';
     let fallbackAddress = DEFAULT_LNURL_ADDRESS;
     let currentOffer = '';
+    function showOfferOrigin(backend) {
+      const origin = document.getElementById('offerBackendOrigin');
+      origin.hidden = !backend;
+      if (backend) setLabel(origin, 'history.original_backend', {backend});
+    }
     let currentLnurl = '';
     let activeQrMode = 'address';
     let currentInvoice = '';
     let loadedSetupBolt12Address = '';
+    let publicReceivingUnassigned = false;
     let loadedSetupDnsMode = 'none';
     let setupDeleteRecordResolver = null;
     let setupDeleteRecordPreviousFocus = null;
@@ -1595,6 +1633,7 @@ function getCookie(name) {
     }
 
     function loadBip353SetupFields(configData) {
+      publicReceivingUnassigned = configData.public_receiving_backend_id === 'unassigned';
       setupBolt12Address.value = configData.public_bolt12_address || '';
       loadedSetupBolt12Address = setupBolt12Address.value.trim().toLowerCase();
       // Existing installations need no domain change or migration step.
@@ -1905,7 +1944,7 @@ function getCookie(name) {
       }
 
       renderAppVersion(statusData.app_version);
-      if (statusData.lnd_configured === false) {
+      if (statusData.lnd_enabled === false) {
         ['legacyOnionConfig', 'nativeOnionConfig'].forEach(id => {
           const element = document.getElementById(id);
           if (element) element.style.display = 'none';
@@ -2010,7 +2049,9 @@ async function saveSetup() {
       );
     }
 
+    if (publicReceivingUnassigned && !window.confirm(window.__t('backend.privacy_reassign_confirm'))) return;
     const payload = {
+      reassign_public_receiving: publicReceivingUnassigned,
       public_bolt12_address: nextBolt12Address,
       bip353_base_domain: nextBip353Domain,
       payment_mode:
@@ -2097,10 +2138,10 @@ async function saveSetup() {
         renderAppVersion(data.version);
 
         currentAddress = data.address || '';
-        fallbackAddress = localStorage.getItem('lnurl_fallback_address')
-          || data.fallback_address
-          || DEFAULT_LNURL_ADDRESS;
+        fallbackAddress = !data.address && !data.fallback_address ? '' :
+          (localStorage.getItem('lnurl_fallback_address') || data.fallback_address || DEFAULT_LNURL_ADDRESS);
         currentOffer = data.offer || '';
+        showOfferOrigin(currentOffer ? data.offer_backend : '');
 
         setValueOrLabel(addressBox, currentAddress, 'state.no_address');
         setValueOrLabel(fallbackAddressBox, fallbackAddress, 'state.no_fallback');
@@ -2178,8 +2219,10 @@ function renderAliasList(items) {
       card.querySelector('.aliasMeta').prepend(fallback);
     }
     const wallet = document.createElement('span');
-    wallet.textContent = ' · ' + window.__t(item.backend_id && item.backend_id !== 'lnd-default' ? 'backend.name_phoenixd' : 'backend.name_lnd');
-    wallet.style.cssText = 'font:inherit;font-size:12px;color:#94a3b8';
+    setLabel(wallet, 'history.original_backend', {
+      backend:item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND'
+    });
+    wallet.style.cssText = 'display:block;margin-top:4px;font:inherit;font-size:12px;color:#94a3b8';
     card.querySelector('.aliasTitle').append(wallet);
     card.querySelector('[data-field="description"]').textContent = item.description || '-';
     const amount = item.amount_sat ? `${item.amount_sat} sats` : '';
@@ -2216,7 +2259,7 @@ function renderAliasList(items) {
     addAction('list.address_qr', () => showAliasAddressQr(item.name, bip353Address));
     addAction('list.copy_address', () => copyAliasAddress(bip353Address));
     if (item.last_offer) {
-      addAction('list.offer_qr', () => showAliasOfferQr(item.name, item.last_offer));
+      addAction('list.offer_qr', () => showAliasOfferQr(item.name, item.last_offer, item.backend_id));
       addAction('list.copy_offer', () => copyAliasOffer(item.last_offer));
     }
     addAction('list.delete', () => deleteAlias(item.name), 'danger');
@@ -2466,6 +2509,11 @@ function renderAliasList(items) {
     // Alias CRUD
     // ------------------------------------------------------------------
     async function createAlias() {
+      const backendId = window.LightningBackend?.id;
+      if (!backendId) {
+        setStatus('backend.unavailable', 'error');
+        return;
+      }
       const name = aliasNameInput.value.trim().toLowerCase();
       const description = aliasDescriptionInput.value.trim() || 'Lightning payment';
       const amountValue = aliasAmountInput.value.trim();
@@ -2476,7 +2524,7 @@ function renderAliasList(items) {
       }
 
       const payload = {
-        backend_id: window.LightningBackend?.id,
+        backend_id: backendId,
         name,
         description,
       };
@@ -2611,13 +2659,15 @@ function renderAliasList(items) {
       setStatus('alias.address_qr', 'ok', false, {name});
     }
 
-    function showAliasOfferQr(name, offer) {
+    function showAliasOfferQr(name, offer, backendId = 'lnd-default') {
       if (!offer) {
         setStatus('alias.no_offer', 'error', false, {name});
         return;
       }
 
       currentOffer = offer;
+      setValueOrLabel(offerBox, currentOffer);
+      showOfferOrigin(backendId?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND');
       renderQrForValue(offer, 'offer');
       setStatus('alias.offer_qr', 'ok', false, {name});
     }
@@ -2634,7 +2684,8 @@ function renderAliasList(items) {
     // Invoice helpers
     // ------------------------------------------------------------------
     async function createInvoice() {
-      if (!window.LightningBackend?.id) {
+      const backendId = window.LightningBackend?.id;
+      if (!backendId) {
         setStatus('backend.unavailable', 'error');
         return;
       }
@@ -2657,7 +2708,7 @@ function renderAliasList(items) {
             'X-CSRF-Token': getCookie('csrf_token')
           },
           body: JSON.stringify({
-            backend_id: window.LightningBackend?.id,
+            backend_id: backendId,
             amount_sat: Number(amountValue),
             memo: memoValue,
             expiry: 3600
@@ -2894,6 +2945,11 @@ addressBox.addEventListener('click', async () => {
     });
 
     createOfferBtn.addEventListener('click', async () => {
+      const backendId = window.LightningBackend?.id;
+      if (!backendId) {
+        setStatus('backend.unavailable', 'error');
+        return;
+      }
       const amountValue = amountInput.value.trim();
       const descriptionValue = messageInput.value.trim() || currentAddress || 'bolt12';
 
@@ -2913,7 +2969,7 @@ addressBox.addEventListener('click', async () => {
             'Content-Type': 'application/json',
             'X-CSRF-Token': getCookie('csrf_token')
           },
-          body: JSON.stringify({ ...payload, backend_id: window.LightningBackend?.id })
+          body: JSON.stringify({ ...payload, backend_id: backendId })
         });
 
         const data = await readJsonOrThrow(response);
@@ -2923,6 +2979,7 @@ addressBox.addEventListener('click', async () => {
         }
 
         currentOffer = data.offer;
+        showOfferOrigin(backendId.startsWith('phoenixd-') ? 'Phoenixd' : 'LND');
         setValueOrLabel(offerBox, currentOffer);
         renderQrForValue(currentOffer, 'offer');
 
@@ -2980,6 +3037,10 @@ goPayBtn?.addEventListener('click', () => {
   window.location.href = '/pay';
 });
 
+document.getElementById('setupLogoutBtn')?.addEventListener(
+  'click', () => logoutBtn?.click()
+);
+
 logoutBtn?.addEventListener('click', async () => {
   try {
     await fetch('/api/auth/logout', {
@@ -3019,6 +3080,9 @@ logoutBtn?.addEventListener('click', async () => {
       try {
         const forceSetup = new URLSearchParams(window.location.search).get('setup') === '1';
         const configured = await loadSetupState();
+        document.querySelectorAll('[data-header-configured]')
+          .forEach(element => { element.hidden = !configured; });
+
         let bip353Status = null;
 
         if (configured) {

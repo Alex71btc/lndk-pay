@@ -67,6 +67,7 @@ public final class PushServiceImpl extends PushService {
 
                 if (deviceToken != null) {
                     settings.saveDeviceToken(deviceToken);
+                    PushApi.reportClient(this);
                 }
                 return;
             }
@@ -91,6 +92,18 @@ public final class PushServiceImpl extends PushService {
                     UnifiedPush.unregister(this, INSTANCE_DEFAULT);
                     settings.clearRegistration();
                 }
+                return;
+            }
+
+            if ("onchain_event".equals(type)) {
+                String eventId = payload.optString("event_id");
+                String stage = payload.optString("stage");
+                String backend = payload.optString("backend");
+                String network = payload.optString("network");
+                long amount = payload.optLong("amount_sat");
+                if (!OnchainEvent.valid(eventId, stage, backend, network, payload.optString("txid"), amount)) return;
+                if (!settings.rememberEvent(eventId)) return;
+                showOnchainNotification(eventId, stage, backend, network, payload.optString("txid"), amount);
                 return;
             }
 
@@ -230,5 +243,46 @@ public final class PushServiceImpl extends PushService {
             return getString(R.string.push_method_keysend);
         }
         return getString(R.string.push_method_lightning);
+    }
+
+    private void showOnchainNotification(String eventId, String stage, String backend, String network, String txid, long amountSat) {
+        final String channelId = "onchain_activity";
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        NotificationChannel channel = manager.getNotificationChannel(channelId);
+        if (channel == null) {
+            channel = new NotificationChannel(channelId, getString(R.string.push_onchain_channel_name), NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription(getString(R.string.push_onchain_channel_description));
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+            channel.enableVibration(true);
+            manager.createNotificationChannel(channel);
+            channel = manager.getNotificationChannel(channelId);
+        }
+        int titleId;
+        switch (stage) {
+            case "confirmed": titleId = R.string.push_onchain_confirmed_title; break;
+            case "lightning_available": titleId = R.string.push_onchain_available_title; break;
+            case "sent": titleId = R.string.push_onchain_sent_title; break;
+            case "sent_confirmed": titleId = R.string.push_onchain_sent_confirmed_title; break;
+            default: titleId = R.string.push_onchain_received_title;
+        }
+        String amount = NumberFormat.getIntegerInstance().format(amountSat);
+        String title = channel != null && channel.getLockscreenVisibility() == Notification.VISIBILITY_PUBLIC
+                ? getString(R.string.push_onchain_private_title) : getString(titleId, amount);
+        String body = getString(R.string.push_method_onchain) + " · " + ("lnd".equals(backend) ? "LND" : "Phoenixd") + " · " + network;
+        String destination = ServerUrl.onchainNotification(new ServerSettings(this).load(), eventId);
+        if (destination == null) return;
+        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(destination));
+        PendingIntent pending = PendingIntent.getActivity(this, eventId.hashCode(), open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification publicVersion = new Notification.Builder(this, channelId)
+                .setSmallIcon(R.drawable.ic_notification_bolt)
+                .setContentTitle(getString(R.string.push_onchain_private_title))
+                .setContentText(getString(R.string.push_onchain_private_body))
+                .setVisibility(Notification.VISIBILITY_PUBLIC).build();
+        Notification notification = new Notification.Builder(this, channelId)
+                .setSmallIcon(R.drawable.ic_notification_bolt).setContentTitle(title).setContentText(body)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(publicVersion)
+                .setAutoCancel(true).setCategory(Notification.CATEGORY_STATUS).setContentIntent(pending).build();
+        manager.notify(backend + ":" + network + ":" + txid, 0, notification);
     }
 }

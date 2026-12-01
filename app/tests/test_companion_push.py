@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from backend import companion_push
 
@@ -38,6 +39,31 @@ class CompanionPushTests(unittest.TestCase):
             now=now + 1,
             **SUBSCRIPTION,
         )
+
+    def test_legacy_devices_migrate_and_authenticated_version_report_preserves_their_pairing(self):
+        _,device=self.pair_device()
+        with sqlite3.connect(self.db_path) as conn: conn.execute('ALTER TABLE companion_devices DROP COLUMN client_info')
+        companion_push.init_db(self.db_path)
+        self.assertEqual(companion_push.list_devices(self.db_path)[0]['onchain_support'],'unknown')
+        old={'version_name':'1.1.4','version_code':17,'capabilities':[]}
+        companion_push.report_client(self.db_path,device['device_token'],old,now=104)
+        self.assertEqual(companion_push.list_devices(self.db_path)[0]['onchain_support'],'update_required')
+        current={'version_name':'1.2.0','version_code':19,'capabilities':['onchain_v1']}
+        companion_push.report_client(self.db_path,device['device_token'],current,now=105)
+        self.assertEqual(companion_push.list_devices(self.db_path)[0]['onchain_support'],'ready')
+        self.assertIsNotNone(companion_push.device_subscription(self.db_path,device['device_token']))
+        with self.assertRaises(PermissionError): companion_push.report_client(self.db_path,'invalid',current)
+        for invalid in ({**current,'version_code':True},{**current,'capabilities':['bad<script>']},{**current,'version_name':'<b>1.2.0</b>'}):
+            with self.assertRaises(ValueError): companion_push.report_client(self.db_path,device['device_token'],invalid)
+
+    def test_subscription_rollback_restores_version_and_capabilities(self):
+        _,device=self.pair_device()
+        old={'version_name':'1.1.4','version_code':17,'capabilities':[]}
+        companion_push.report_client(self.db_path,device['device_token'],old)
+        changed=companion_push.update_device_subscription(self.db_path,device_token=device['device_token'],
+            client={'version_name':'1.2.0','version_code':19,'capabilities':['onchain_v1']},include_rollback=True,**SUBSCRIPTION)
+        companion_push.rollback_device_change(self.db_path,current_device_token=device['device_token'],previous=changed['_rollback'])
+        self.assertEqual(companion_push.list_devices(self.db_path)[0]['client'],old)
 
     def test_vapid_key_is_valid_and_stable(self):
         private_key = companion_push.generate_vapid_private_key()
@@ -469,6 +495,22 @@ class PublicOnlyResolverTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(companion_push.UnsafePushEndpointError):
             await resolver.resolve("push.example.com", 443)
+
+    async def test_multicast_dns_destination_is_rejected(self):
+        resolver = companion_push._PublicOnlyResolver(self.FakeResolver("ff0e::1"))
+
+        with self.assertRaises(companion_push.UnsafePushEndpointError):
+            await resolver.resolve("push.example.com", 443)
+
+    async def test_saved_non_public_ip_is_rejected_before_transport_setup(self):
+        subscription = {**SUBSCRIPTION, "endpoint": "https://100.64.0.1/push"}
+        with self.assertRaises(companion_push.UnsafePushEndpointError):
+            companion_push.validate_subscription(**subscription)
+
+        with patch.object(companion_push.aiohttp, "TCPConnector") as connector:
+            with self.assertRaises(companion_push.UnsafePushEndpointError):
+                await companion_push.secure_webpush_async(subscription_info=subscription)
+            connector.assert_not_called()
 
     async def test_public_dns_destination_is_allowed(self):
         resolver = companion_push._PublicOnlyResolver(self.FakeResolver("93.184.216.34"))

@@ -56,5 +56,21 @@
     <string name="push_save_server_first">Save your BOLT12 Pay HTTPS server first.</string>
     <string name="push_finish_browser_pairing">Complete pairing in browser</string>
     <string name="push_refresh_status">Refresh status</string>
+    <string name="push_report_pending">Reporting Companion version…</string>
+    <string name="push_report_success">Companion version successfully reported.</string>
+    <string name="push_report_failed">Could not report the version. Check the saved HTTPS server address and your connection, then try again.</string>
+    <string name="push_report_server_required">Save a valid HTTPS server address first.</string>
+    <string name="push_report_not_paired">This device is not paired.</string>
+    <string name="push_report_tls_failed">HTTPS certificate or TLS connection could not be verified. Use a trusted HTTPS server address.</string>
     <string name="push_manage_pairing">Manage pairing</string>
+    <string name="push_onchain_received_title">₿ %1$s sats received on-chain</string>
+    <string name="push_onchain_confirmed_title">On-chain receipt confirmed: %1$s sats</string>
+    <string name="push_onchain_available_title">Deposit now available over Lightning</string>
+    <string name="push_onchain_sent_title">On-chain withdrawal accepted: %1$s sats</string>
+    <string name="push_onchain_sent_confirmed_title">On-chain withdrawal confirmed: %1$s sats</string>
+    <string name="push_onchain_private_title">On-chain activity updated</string>
+    <string name="push_method_onchain">On-chain</string>
+    <string name="push_onchain_channel_name">On-chain</string>
+    <string name="push_onchain_channel_description">On-chain activity updated</string>
+    <string name="push_onchain_private_body">On-chain activity updated</string>
 </resources>

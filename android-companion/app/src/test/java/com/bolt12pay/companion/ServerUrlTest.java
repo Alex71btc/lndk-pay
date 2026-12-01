@@ -18,6 +18,15 @@ public final class ServerUrlTest {
     }
 
     @Test
+    public void onchainNotificationsOpenOnlyValidatedReadOnlyDetails() {
+        String id = "ab".repeat(32);
+        assertEquals("https://node.tailnet.ts.net:8443/pay?view=onchain&event=" + id,
+                ServerUrl.onchainNotification("https://node.tailnet.ts.net:8443/", id));
+        assertNull(ServerUrl.onchainNotification("http://pay.example.com", id));
+        assertNull(ServerUrl.onchainNotification("https://pay.example.com", "bad&send=true"));
+    }
+
+    @Test
     public void putsThePaymentTargetInAFragment() {
         String result = ServerUrl.paymentHandoff(
                 "https://pay.example.com", "lightning:lno1abcdef123");

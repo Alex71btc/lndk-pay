@@ -67,7 +67,9 @@ assert.equal(target.children[0].children.length,2,'empty channels do not fabrica
         nav = re.search(r'<button class="secondary activityShortcut".*?</button>',html,re.S)[0]
         actions_start = html.index('<div class="topActions">')
         self.assertLess(html.index('<h1 '), actions_start)
-        self.assertEqual(html.index(nav), html.index('<button', actions_start))
+        self.assertLess(html.index('id="payForm"'), html.index(nav))
+        self.assertLess(html.index(nav), html.index('</form>', html.index('id="payForm"')))
+        self.assertLess(html.index(nav), actions_start)
         self.assertNotIn('<nav class="activityShortcut">', html)
         self.assertIn("openPaySection('txHistorySection')", html)
         self.assertIn('/assets/icons/bolt.svg',nav)

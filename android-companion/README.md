@@ -61,3 +61,29 @@ BOLT12_PAY_SIGNING_PROPERTIES=/absolute/path/to/signing.properties ./gradlew cle
 ```
 
 The signed APK is written to `app/build/outputs/apk/release/app-release.apk`.
+
+
+### On-chain notifications and reported version
+
+Companion 1.2.1 (version code 20) includes the encrypted on-chain event type
+introduced in 1.2.0. It reports version
+name, version code and `onchain_v1` during pairing/subscription updates and on
+opening the paired app or refreshing its status. The server can show a targeted
+update hint while keeping older Lightning-only devices paired. Browser handoff
+metadata is negotiated so older server versions can retain their existing
+pairing flow. Publish the correctly signed updated APK together with the server
+feature; the development parallel test APK is not the production download.
+
+The APK bundled in this source checkout is the signed production-identity
+1.2.1 artifact. Its signing certificate matches the previous published APK;
+an ordinary update preserves settings and pairings. Source-bundle validation
+does not publish an APK or update an existing release download.
+
+
+Keep the parallel test signing identity outside temporary build directories.
+For the current local test build, `ANDROID_USER_HOME` points to the ignored
+`backups/android-companion-test-signing` directory; its debug keystore must stay
+local and must never enter a source archive, release artifact or Library upload.
+The first code-18 parallel APK used a temporary key lost at reboot. Code-19
+therefore requires one uninstall/re-pair of that test app. Subsequent parallel
+updates can reuse the retained key. Production release signing is unchanged.
