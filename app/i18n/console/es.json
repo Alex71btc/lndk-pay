@@ -1,4 +1,13 @@
 {
+  "receive.standard_dns_lookup_failed": "Cloudflare no pudo leer el registro TXT de esta dirección. Comprueba la zona y los permisos de lectura DNS del token.",
+  "receive.standard_dns_conflict": "Esta dirección tiene un registro TXT incompatible o varios registros TXT. Revísalos en Cloudflare.",
+  "receive.standard_dns_changed": "El registro TXT cambió mientras se preparaba la oferta. Vuelve a abrir Configuración o Recibir e inténtalo de nuevo.",
+  "receive.standard_offer_conflict": "La titularidad de la oferta es contradictoria o corresponde a otra wallet. Utiliza su wallet original u otra dirección predeterminada.",
+  "receive.standard_backend_unavailable": "La wallet receptora seleccionada no está disponible. Comprueba su conexión en Configuración o elige una wallet disponible.",
+  "receive.standard_offer_failed": "No se pudo crear o verificar una oferta BOLT12 en la wallet seleccionada. Comprueba su conexión y los permisos de la API.",
+  "receive.republish_requires_cloudflare": "Configura el DNS de Cloudflare antes de volver a publicar esta dirección. Aún puedes crear una oferta.",
+  "receive.dns_publication_failed": "Cloudflare no pudo confirmar la publicación DNS. Comprueba el registro DNS antes de volver a intentarlo.",
+  "receive.dns_published_save_failed": "Cloudflare confirmó la publicación, pero la aplicación no pudo guardarla localmente. Recarga y comprueba la dirección de recepción.",
   "backend.lnd_static_mount": "Este paquete de Umbrel mantiene montados los datos de LND en modo de solo lectura, incluso con la integración inactiva.",
   "backend.choose_mode": "Elige el modo Lightning",
   "backend.select_mode": "Selecciona un modo",

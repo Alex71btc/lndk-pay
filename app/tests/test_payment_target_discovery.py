@@ -1,8 +1,10 @@
 import unittest
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
+from PIL import Image, ImageChops
 
 import backend.app as app_module
 
@@ -93,6 +95,21 @@ class QrResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["x-bolt12-pay-qr-type"], "bolt12_offer")
         self.assertEqual(response.headers["x-content-type-options"], "nosniff")
         self.assertTrue(response.body.startswith(b"\x89PNG"))
+
+    async def test_dense_offer_qr_png_keeps_native_detail_and_white_quiet_zone(self):
+        offer = "lno1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l" * 34
+        response = await app_module.qr_code(offer)
+        with Image.open(BytesIO(response.body)) as png:
+            image = png.convert("L")
+        self.assertEqual(image.width, image.height)
+        self.assertGreaterEqual(image.width, 680)
+        self.assertEqual({color for _, color in image.getcolors()}, {0, 255})
+        # The existing PNG supplies four white modules at ten pixels each.
+        self.assertEqual(ImageChops.invert(image).getbbox(),
+                         (40, 40, image.width - 40, image.height - 40))
+        for offset in range(0, 70, 10):
+            tile = image.crop((40 + offset, 40, 50 + offset, 50))
+            self.assertEqual(tile.getextrema(), (0, 0))
 
 
 class PublicFallbackRateLimitTests(unittest.TestCase):

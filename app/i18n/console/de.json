@@ -1,4 +1,13 @@
 {
+  "receive.standard_dns_lookup_failed": "Cloudflare konnte den TXT-Eintrag dieser Adresse nicht lesen. Prüfe die Zone und die DNS-Leserechte des Tokens.",
+  "receive.standard_dns_conflict": "Diese Adresse hat einen inkompatiblen TXT-Eintrag oder mehrere TXT-Einträge. Prüfe die Einträge in Cloudflare.",
+  "receive.standard_dns_changed": "Der TXT-Eintrag hat sich während der Vorbereitung des Offers geändert. Öffne Setup oder Empfangen erneut und versuche es noch einmal.",
+  "receive.standard_offer_conflict": "Die Zuordnung des Offers ist widersprüchlich oder es gehört zu einer anderen Wallet. Verwende die ursprüngliche Wallet oder eine andere Standardadresse.",
+  "receive.standard_backend_unavailable": "Die ausgewählte Empfangs-Wallet ist nicht verfügbar. Prüfe ihre Verbindung im Setup oder wähle eine verfügbare Wallet.",
+  "receive.standard_offer_failed": "Das BOLT12-Offer konnte auf der ausgewählten Wallet nicht erstellt oder geprüft werden. Prüfe ihre Verbindung und die API-Berechtigungen.",
+  "receive.republish_requires_cloudflare": "Richte Cloudflare-DNS ein, bevor du diese Adresse neu veröffentlichst. Ein Offer kannst du weiterhin erstellen.",
+  "receive.dns_publication_failed": "Cloudflare konnte die DNS-Veröffentlichung nicht bestätigen. Prüfe den DNS-Eintrag vor einem weiteren Versuch.",
+  "receive.dns_published_save_failed": "Cloudflare hat die Veröffentlichung bestätigt, aber die App konnte sie lokal nicht speichern. Lade die Ansicht neu und prüfe die Empfangsadresse.",
   "backend.lnd_static_mount": "Dieses Umbrel-Paket bindet die LND-Daten auch bei inaktiver Integration schreibgeschützt ein.",
   "backend.choose_mode": "Lightning-Betriebsart wählen",
   "backend.select_mode": "Betriebsart auswählen",

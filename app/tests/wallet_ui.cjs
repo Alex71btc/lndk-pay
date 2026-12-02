@@ -75,6 +75,7 @@ let activeIntent=null,nextIntent=null,quoteNumber=0,intentConfirmationStatus='pe
 let fiatHistory={items:[]};
 let onchainFiat={value:'0.4',currency:'EUR',day:'2026-01-01',source:'Kraken',rate:'40000',basis:'daily_open'};
 let parseTargetResult=null,receiveOptionsResult=null,invoiceResult=null,offerResult=null,aliasResult=null;
+let publishedStandard=null;
 let activityFeed={items:[],incoming_detail_available:false};
 let focusedActivity=null;
 let activityFeeds=null,nextBump=null;
@@ -125,13 +126,28 @@ async function fetch(url,options={}){
   }
   else if(url.includes('/receive-options?')) {
     if(receiveOptionsResult) return await receiveOptionsResult;
-    value={backend_id:window.LightningBackend.id,standard:{offer:'lno1standard',address:'bolt12@example.com',backend_id:'lnd-default',available:true},
-      lnurl:{address:'lnurl@example.com',backend_id:'lnd-default',available:true},
-      aliases:[{name:'existing',lnurl_address:'existing@example.com',backend_id:window.LightningBackend.id},{name:'foreign',lnurl_address:'foreign@example.com',backend_id:'phoenixd-old'}],alias_creation_available:true};
+    const selected=new URL(url,'http://fixture').searchParams.get('backend_id');
+    value={backend_id:selected,standard:{offer:'lno1standard',address:'bolt12@example.com',backend_id:selected,available:true},
+      standard_assignment:{required:false,address:'',backends:[],can_republish:false},
+      bip353_aliases:[],bip353_alias_creation_available:false,
+      lnurl:{address:'lnurl@example.com',backend_id:selected,available:true},
+      aliases:[{name:'existing',lnurl_address:'existing@example.com',backend_id:selected},{name:'foreign',lnurl_address:'foreign@example.com',backend_id:'phoenixd-old'}],alias_creation_available:true};
+    if(publishedStandard) value.standard=selected===publishedStandard.backend_id
+      ? publishedStandard : {backend_id:selected,available:false};
   }
   else if(url==='/api/create-invoice') {if(invoiceResult?.then)return await invoiceResult;value=invoiceResult || {payment_request:'lnbc10n1fixture',payment_hash:'a'.repeat(64)};}
   else if(url==='/api/create-offer') {if(offerResult?.then)return await offerResult;value=offerResult || {offer:'lno1receiveoffer',raw_output:''};}
-  else if(url==='/api/alias') {if(aliasResult?.then)return await aliasResult;value=aliasResult || {backend_id:payload.backend_id,name:payload.name,lnurl_address:payload.name+'@example.com',published:false};}
+  else if(url==='/api/alias') {
+    if(aliasResult?.then)return await aliasResult;
+    value=aliasResult || {backend_id:payload.backend_id,name:payload.name,lnurl_address:payload.name+'@example.com',
+      published:payload.publish_dns,bip353_address:payload.publish_dns?payload.name+'@example.com':null,
+      last_offer:payload.publish_dns?'lno1newaliasoffer':null};
+  }
+  else if(url==='/api/receive/standard/republish') {
+    publishedStandard={offer:'lno1assigned',address:payload.address,backend_id:payload.backend_id,available:true};
+    value={ok:true,backend_id:payload.backend_id,standard:publishedStandard};
+    receiveOptionsResult=null;
+  }
   else if(url.includes('/intents?'))value={items:pendingIntents};
   else if(url.endsWith('/receive')) {
     if(payload.backend_id!=='lnd-default'&&!watched.addresses.some(a=>a.address===prepared.address))watched.addresses.push({address:prepared.address,origin:'phoenixd'});
@@ -250,12 +266,21 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     switchBackend('phoenixd-ui');await tick();
     const notices=[];window.addEventListener('lightning:toast',event=>notices.push(event.detail.message));
     el('receivePaymentBtn').click();await tick();el('receiveBolt12').onclick();
-    const values=el('receiveStandardValues').all().filter(n=>n.className==='receiveValue');
-    const qrs=el('receiveStandardValues').all().filter(n=>n.className==='receiveQr');
-    await values[0].onclick();assert.equal(copied.at(-1),'lno1standard');assert.ok(notices.at(-1).includes('toast.offer_copied'));
-    await qrs[1].onclick();assert.equal(copied.at(-1),'bolt12@example.com');assert.ok(notices.at(-1).includes('toast.address_copied'));
-    assert.equal(values[0].attributes.role,'button');assert.equal(qrs[0].attributes.tabindex,'0');
-    assert.ok(values[0].attributes['aria-label'].includes('receive.copy_offer'));
+    const standard=el('receiveStandardValues');
+    assert.equal(el('receiveStandardPanel').hidden,false);
+    assert.equal(standard.hidden,false);
+    assert.deepEqual(standard.children.filter(n=>n.tagName==='h3').map(n=>n.dataset.i18n),
+      ['receive.bip353','receive.standard_offer']);
+    assert.deepEqual(standard.children.filter(n=>n.tagName==='button' && n.dataset.i18n).map(n=>n.dataset.i18n),
+      ['btn.copy_address','receive.copy_offer']);
+    assert.ok(!standard.all().some(n=>n.tagName==='details'));
+    const values=standard.all().filter(n=>n.className==='receiveValue');
+    const qrs=standard.all().filter(n=>n.className==='receiveQr');
+    assert.deepEqual(qrs.map(n=>n.width),[192,320]);
+    await values[1].onclick();assert.equal(copied.at(-1),'lno1standard');assert.ok(notices.at(-1).includes('toast.offer_copied'));
+    await qrs[0].onclick();assert.equal(copied.at(-1),'bolt12@example.com');assert.ok(notices.at(-1).includes('toast.address_copied'));
+    assert.equal(values[1].attributes.role,'button');assert.equal(qrs[0].attributes.tabindex,'0');
+    assert.ok(values[1].attributes['aria-label'].includes('receive.copy_offer'));
     assert.equal(el('receiveBackend').hidden,true);
     assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveWallet').length,1);
     el('receiveBolt11').onclick();el('receiveInvoiceAmount').value='123';
@@ -265,6 +290,51 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.equal(copied.at(-1),'lnbc10n1fixture');assert.ok(notices.at(-1).includes('receive.invoice_copied'));
     assert.ok(invoice.attributes['aria-label'].includes('receive.copy_invoice'));
     assert.equal(el('receiveBackend').hidden,false);
+    completed=true;return;
+  }
+  if(process.argv[3]==='receive-offer-qr') {
+    switchBackend('lnd-default');await tick();
+    el('receivePaymentBtn').click();await tick();el('receiveBolt12').onclick();
+    const zoom=el('receiveOfferQrZoom'),zoomImage=el('receiveOfferQrZoomImage');
+    const checkOffer=(container,value)=>{
+      const trigger=el(container).all().find(n=>n.className==='receiveOfferQr');
+      const qr=trigger.firstElementChild;
+      assert.equal(trigger.tagName,'button');
+      assert.equal(trigger.type,'button');
+      assert.equal(trigger.attributes['aria-haspopup'],'dialog');
+      assert.equal(trigger.attributes['aria-label'],'en:receive.enlarge_qr');
+      assert.equal(qr.width,320);
+      assert.equal(qr.height,320);
+      assert.equal(qr.src,'/api/qr/'+encodeURIComponent(value));
+      trigger.click();
+      assert.equal(zoom.open,true);
+      assert.equal(zoomImage.src,qr.src);
+      return trigger;
+    };
+    const standard=checkOffer('receiveStandardValues','lno1standard');
+    assert.equal(copied.length,0);
+    el('receiveOfferQrZoomClose').click();await tick();
+    assert.equal(zoom.open,false);
+    assert.equal(document.activeElement,standard);
+    const address=el('receiveStandardValues').all().find(n=>n.className==='receiveQr' && n.width===192);
+    assert.equal(address.height,192);
+    assert.equal(address.src,'/api/qr/bolt12%40example.com');
+    await address.onclick();
+    assert.equal(copied.at(-1),'bolt12@example.com');
+    assert.equal(zoom.open,false);
+
+    await el('receiveOfferForm').onsubmit({preventDefault(){}});
+    const created=checkOffer('receiveNewOfferResult','lno1receiveoffer');
+    // Close via the native dialog path (also used by Escape).
+    zoom.close();await tick();
+    assert.equal(document.activeElement,created);
+    const copy=el('receiveNewOfferResult').all().find(n=>n.dataset.i18n==='receive.copy_offer');
+    await copy.onclick();
+    assert.equal(copied.at(-1),'lno1receiveoffer');
+    created.click();
+    switchBackend('phoenixd-ui');await tick();
+    assert.equal(zoom.open,false);
+    assert.equal(document.getElementById('receiveOfferQrZoom'),null);
     completed=true;return;
   }
   if(process.argv[3]==='receive-offer') {
@@ -289,7 +359,7 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.equal(el('receiveAliasSelect').children.length,2,'only exact active-wallet aliases are offered');
     el('receiveAliasSelect').value='existing';el('receiveAliasSelect').onchange();
     assert.ok(el('receiveAliasResult').textContent.includes('existing@example.com'));
-    assert.ok(el('receiveLnurlDefault').textContent.includes('receive.walletLND'));
+    assert.ok(el('receiveLnurlDefault').textContent.includes('receive.walletPhoenixd'));
     el('receiveAliasName').value='New';el('receiveAliasDescription').value='Address';el('receiveAliasAmount').value='';
     await el('receiveAliasForm').onsubmit({preventDefault(){}});
     assert.deepEqual(requests.find(r=>r.url==='/api/alias').payload,{backend_id:'phoenixd-ui',name:'new',description:'Address',amount_sat:null,publish_dns:false});
@@ -323,11 +393,11 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     el('receiveBolt12').onclick();
     assert.equal(el('receiveInvoicePanel').hidden,true);
     assert.equal(el('receiveStandardPanel').hidden,false);
-    assert.ok(el('receiveStandardPanel').textContent.includes('receive.walletLND'));
-    assert.ok(el('receiveStandardPanel').textContent.includes('receive.other_wallet'));
+    assert.ok(el('receiveStandardPanel').textContent.includes('receive.walletPhoenixd'));
+    assert.ok(!el('receiveStandardPanel').textContent.includes('receive.other_wallet'));
     assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr').length,2);
     assert.equal(el('receiveBackend').hidden,true);
-    const standardCopy=el('receiveStandardValues').all().find(n=>n.tagName==='button');
+    const standardCopy=el('receiveStandardValues').all().find(n=>n.dataset.i18n==='receive.copy_offer');
     await standardCopy.onclick();assert.equal(copied.at(-1),'lno1standard');
     el('receiveLnurl').onclick();assert.equal(el('receiveLnurlPanel').hidden,false);
     assert.ok(el('receiveLnurlPanel').textContent.includes('lnurl@example.com'));
@@ -350,6 +420,98 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.equal(requests.filter(r=>/\/(prepare|confirm|pay-invoice|pay-offer)$/.test(r.url)).length,0);
     completed=true;return;
   }
+  if(process.argv[3]==='receive-bip353-alias') {
+    switchBackend('phoenixd-ui');await tick();
+    receiveOptionsResult=Promise.resolve(response({
+      backend_id:'phoenixd-ui',standard:{backend_id:'phoenixd-ui',available:false},
+      standard_assignment:{required:false,address:'',backends:[],can_republish:false},
+      bip353_aliases:[{name:'existing-bip353',address:'existing-bip353@example.com',offer:'lno1existingalias',backend_id:'phoenixd-ui'},
+        {name:'other',address:'other@example.com',offer:'lno1otheralias',backend_id:'phoenixd-old'}],
+      bip353_alias_creation_available:true,lnurl:{backend_id:'phoenixd-ui',available:false},
+      aliases:[],alias_creation_available:false
+    }));
+    el('receivePaymentBtn').click();await tick();el('receiveBolt12').onclick();
+    assert.equal(el('receiveBip353Aliases').hidden,false);
+    const aliasValues=el('receiveBip353AliasValues');
+    const checkPair=(index,address,offer)=>{
+      const pair=aliasValues.children[index];
+      assert.equal(pair.tagName,'section');
+      assert.deepEqual(pair.children.filter(n=>n.tagName==='h3').map(n=>n.dataset.i18n),
+        ['receive.alternative_bip353','history.bolt12_offer']);
+      assert.deepEqual(pair.all().filter(n=>n.className==='receiveValue').map(n=>n.textContent),[address,offer]);
+      const qrs=pair.all().filter(n=>n.className==='receiveQr');
+      assert.deepEqual(qrs.map(n=>n.width),[192,320]);
+      assert.deepEqual(qrs.map(n=>n.src),[address,offer].map(value=>'/api/qr/'+encodeURIComponent(value)));
+      const copies=pair.children.filter(n=>n.tagName==='button' && n.dataset.i18n);
+      assert.deepEqual(copies.map(n=>n.dataset.i18n),['btn.copy_address','receive.copy_offer']);
+      assert.ok(!pair.all().some(n=>n.tagName==='details'));
+      return {copies,zoom:pair.children.find(n=>n.className==='receiveOfferQr')};
+    };
+    const existing=checkPair(0,'existing-bip353@example.com','lno1existingalias');
+    assert.equal(aliasValues.children.length,1);
+    await existing.copies[0].onclick();assert.equal(copied.at(-1),'existing-bip353@example.com');
+    await existing.copies[1].onclick();assert.equal(copied.at(-1),'lno1existingalias');
+    existing.zoom.click();
+    assert.equal(el('receiveOfferQrZoom').open,true);
+    assert.equal(el('receiveOfferQrZoomImage').src,'/api/qr/lno1existingalias');
+    el('receiveOfferQrZoomClose').click();await tick();
+    assert.equal(el('receiveBip353Create').hidden,false);
+    el('receiveBip353Name').value='phoenix-name';el('receiveBip353Description').value='Phoenix address';el('receiveBip353Amount').value='';
+    await el('receiveBip353Form').onsubmit({preventDefault(){}});
+    assert.deepEqual(requests.find(r=>r.url==='/api/alias').payload,{backend_id:'phoenixd-ui',name:'phoenix-name',description:'Phoenix address',amount_sat:null,publish_dns:true});
+    assert.equal(aliasValues.children.length,2);
+    checkPair(0,'existing-bip353@example.com','lno1existingalias');
+    checkPair(1,'phoenix-name@example.com','lno1newaliasoffer');
+    assert.ok(el('walletDialogMessage').textContent.includes('receive.bip353_created'));
+    completed=true;return;
+  }
+  if(process.argv[3]==='receive-standard-assignment') {
+    switchBackend('phoenixd-ui');await tick();
+    const unassigned=backend_id=>response({
+      backend_id,standard:{backend_id,available:false},
+      standard_assignment:{required:true,address:'legacy@example.com',can_republish:true,
+        backends:[{id:'lnd-default',name:'LND'},{id:'phoenixd-ui',name:'Phoenixd'}]},
+      bip353_aliases:[{address:'phoenix-alias@example.com',offer:'lno1phoenixalias',backend_id:'phoenixd-ui'}],
+      bip353_alias_creation_available:true,
+      lnurl:{backend_id,available:false},aliases:[],alias_creation_available:false
+    });
+    receiveOptionsResult=Promise.resolve(unassigned('phoenixd-ui'));
+    el('receivePaymentBtn').click();await tick();el('receiveBolt12').onclick();
+    assert.equal(el('receiveStandardAssignment').hidden,false);
+    assert.equal(el('receiveStandardValues').hidden,true);
+    assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr').length,0);
+    el('receiveAssignmentBackend').value='lnd-default';
+    await el('receiveAssignmentForm').onsubmit({preventDefault(){}});
+    assert.deepEqual(requests.find(r=>r.url==='/api/receive/standard/republish').payload,{
+      backend_id:'lnd-default',expected_backend_id:'phoenixd-ui',address:'legacy@example.com'});
+    assert.equal(el('receiveStandardAssignment').hidden,true);
+    assert.equal(el('receiveStandardValues').hidden,false);
+    assert.ok(el('walletDialogMessage').textContent.includes('receive.standard_republished'));
+    assert.ok(el('receiveStandardValues').textContent.includes('receive.walletPhoenixd'));
+    assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr').length,0);
+    assert.ok(el('receiveBip353AliasValues').textContent.includes('phoenix-alias@example.com'));
+    assert.equal(el('receiveBip353Create').hidden,false);
+    el('receiveOfferDescription').value='After assignment';
+    await el('receiveOfferForm').onsubmit({preventDefault(){}});
+    assert.equal(requests.filter(r=>r.url==='/api/create-offer').at(-1).payload.backend_id,'phoenixd-ui');
+    assert.equal(window.LightningBackend.id,'phoenixd-ui');
+    switchBackend('lnd-default');await tick();
+    el('receivePaymentBtn').click();await tick();el('receiveBolt12').onclick();
+    assert.equal(el('receiveStandardAssignment').hidden,true);
+    assert.ok(el('receiveStandardValues').textContent.includes('lno1assigned'));
+    assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr').length,2);
+
+    el('walletDialog').dismiss();await tick();
+    receiveOptionsResult=Promise.resolve(unassigned('lnd-default'));
+    el('receivePaymentBtn').click();await tick();el('receiveBolt12').onclick();
+    await el('receiveAssignmentForm').onsubmit({preventDefault(){}});
+    assert.equal(el('receiveStandardAssignment').hidden,true);
+    assert.ok(el('receiveStandardValues').textContent.includes('lno1assigned'));
+    assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr').length,2);
+    assert.ok(el('walletDialogMessage').textContent.includes('receive.standard_republished'));
+    assert.equal(window.LightningBackend.id,'lnd-default');
+    completed=true;return;
+  }
   if(process.argv[3]==='receive-stale') {
     switchBackend('lnd-default');await tick();
     let resolveOptions;
@@ -360,57 +522,43 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.equal(document.getElementById('walletDialog'),null,'wallet switch closes a receiving request');
     receiveOptionsResult=Promise.resolve(response({backend_id:'phoenixd-ui',standard:{available:false},lnurl:{available:false}}));
     el('receivePaymentBtn').click();await tick();
-    assert.ok(el('receiveStandardPanel').textContent.includes('receive.unknown_wallet'));
-    assert.equal(el('receiveStandardValues').all().filter(n=>n.tagName==='img'||n.tagName==='button').length,0);
+    assert.ok(el('receiveStandardPanel').textContent.includes('receive.no_standard'));
+    assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr'||n.tagName==='button').length,0);
     el('receiveInvoiceAmount').value='0';await el('receiveInvoiceForm').onsubmit({preventDefault(){}});
     assert.equal(requests.filter(r=>r.url==='/api/create-invoice').length,0);
-    // A configured legacy target remains explicitly unverified.
+    // An unknown legacy target is never exposed as an active receiving QR.
     el('walletDialog').dismiss();await tick();
     receiveOptionsResult=Promise.resolve(response({
       backend_id:'phoenixd-ui',
-      standard:{
-        offer:'lno1legacy',
-        address:'legacy@example.com',
-        backend_id:null,
-        available:false,
-        unverified_display:true
-      },
+      standard:{backend_id:'phoenixd-ui',available:false},
+      standard_assignment:{required:true,address:'legacy@example.com',can_republish:true,
+        backends:[{id:'lnd-default',name:'LND'},{id:'phoenixd-ui',name:'Phoenixd'}]},
       lnurl:{available:false}
     }));
     el('receivePaymentBtn').click();await tick();
     el('receiveBolt12').onclick();
 
     const legacyPanel=el('receiveStandardValues');
-    assert.ok(legacyPanel.textContent.includes('receive.unknown_wallet'));
-    assert.ok(!legacyPanel.textContent.includes('receive.walletLND'));
-    assert.ok(!legacyPanel.textContent.includes('receive.walletPhoenixd'));
-
-    const legacyDetails=legacyPanel.all().find(n=>n.tagName==='details');
-    assert.ok(legacyDetails);
-    assert.equal(legacyDetails.open,false);
-    assert.ok(legacyDetails.firstElementChild.textContent.includes('receive.unverified_show'));
-    assert.ok(legacyDetails.textContent.includes('receive.unverified_hint'));
-    assert.equal(legacyDetails.all().filter(n=>n.className==='receiveQr').length,2);
-    assert.ok(legacyDetails.textContent.includes('lno1legacy'));
-    assert.ok(legacyDetails.textContent.includes('legacy@example.com'));
+    assert.equal(legacyPanel.hidden,true);
+    assert.equal(legacyPanel.all().filter(n=>n.className==='receiveQr').length,0);
+    assert.equal(el('receiveStandardAssignment').hidden,false);
+    assert.ok(el('receiveStandardAssignment').all().some(n=>n.dataset.i18n==='receive.choose_standard_backend'));
+    assert.ok(el('receiveStandardAssignment').textContent.includes('legacy@example.com'));
+    assert.equal(el('receiveAssignmentBackend').children.length,2);
+    assert.equal(requests.filter(r=>r.url==='/api/receive/standard/republish').length,0);
 
     // Conflicting provenance must not expose receiving QR codes.
     el('walletDialog').dismiss();await tick();
     receiveOptionsResult=Promise.resolve(response({
       backend_id:'phoenixd-ui',
-      standard:{
-        offer:'lno1conflict',
-        address:'conflict@example.com',
-        backend_id:null,
-        available:false,
-        unverified_display:false
-      },
+      standard:{backend_id:'phoenixd-ui',available:false},
+      standard_assignment:{required:false,address:'',backends:[],can_republish:false},
       lnurl:{available:false}
     }));
     el('receivePaymentBtn').click();await tick();
     el('receiveBolt12').onclick();
     assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr').length,0);
-    assert.ok(el('receiveStandardValues').textContent.includes('receive.unavailable'));
+    assert.ok(el('receiveStandardValues').textContent.includes('receive.no_standard'));
     assert.equal(requests.filter(r=>r.url==='/api/create-offer').length,0);
     completed=true;return;
   }

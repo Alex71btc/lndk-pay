@@ -6,12 +6,12 @@
   <title>BOLT12 Pay</title>
   <meta name="theme-color" content="#0f172a" />
   <link rel="manifest" href="/pay.webmanifest" />
-  <script src="/assets/csrf-fetch.js?v=0.4.1"></script>
-  <script src="/assets/i18n/runtime.js?v=0.4.1"></script>
-  <script src="/assets/i18n/console.js?v=0.4.1&amp;rev=5"></script>
+  <script src="/assets/csrf-fetch.js?v=0.4.2"></script>
+  <script src="/assets/i18n/runtime.js?v=0.4.2"></script>
+  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=6"></script>
   <script>Bolt12I18n.use('console');</script>
   <script
-    src="/pwa-install.js?v=0.4.1"
+    src="/pwa-install.js?v=0.4.2"
     data-manifest="/pay.webmanifest"
     data-label-ready="console.btn.install"
     data-label-checking="console.btn.install_checking"
@@ -760,8 +760,8 @@
       }
     </style>
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
-<script defer src="/assets/payment-notifications.js?v=0.4.1-7"></script>
-  <script src="/assets/lightning-backend.js?v=0.4.1&amp;rev=19" defer></script>
+<script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
+  <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=19" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
@@ -1785,6 +1785,10 @@ function getCookie(name) {
 
       if (!response.ok) {
         const detail = data?.detail || data?.message || data?.error;
+        if (typeof detail?.code === 'string') {
+          const translated = window.__t(detail.code);
+          if (translated && translated !== detail.code) throw translatedError(detail.code);
+        }
         throw new Error(
           typeof detail === 'string'
             ? detail

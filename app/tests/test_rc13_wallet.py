@@ -73,6 +73,7 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
             return_value={'backend_id': 'lnd-default', 'network': 'mainnet'}))
         self.info = owner.PublicInfoResponse(version='test', address='bolt12@example.com',
             fallback_address='lnurl@example.com', offer='lno1standard', offer_backend='LND')
+        self.cfg['public_bolt12_address'] = self.info.address
         self.enterContext(patch.object(owner, 'public_info', return_value=self.info))
         self.enterContext(patch.object(owner, 'get_lnurl_base_domain', return_value='example.com'))
         self.enterContext(patch.object(owner, 'privacy_mode_enabled', return_value=False))
@@ -122,21 +123,27 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get('/api/wallet/receive-options', params={'backend_id': 'lnd-default'})
         self.assertFalse(response.json()['lnurl']['available'])
         self.assertTrue(response.json()['standard']['available'])
+        self.cfg['lightning_backend']['phoenixd']['paused'] = False
+        self.cfg['lightning_backend']['active'] = PHOENIX
+        response = await self.client.get('/api/wallet/receive-options', params={'backend_id': PHOENIX})
+        self.assertEqual(response.json()['standard']['address'], '')
+        self.assertEqual(response.json()['standard']['offer'], '')
 
     async def test_unknown_conflicting_and_external_receiving_owners_are_not_guessed(self):
         response = await self.client.get('/api/wallet/receive-options', params={'backend_id': 'lnd-default'})
-        self.assertIsNone(response.json()['standard']['backend_id'])
+        self.assertEqual(response.json()['standard']['backend_id'], 'lnd-default')
         self.assertFalse(response.json()['standard']['available'])
         self.cfg['aliases'] = {'alias': {'last_offer': 'lno1standard', 'backend_id': PHOENIX}}
         with owner._db_conn() as db:
             db.execute('INSERT INTO backend_objects VALUES (?,?,?)', ('offer', 'lno1standard', 'lnd-default'))
         self.info.fallback_address = 'somebody@external.example'
         response = await self.client.get('/api/wallet/receive-options', params={'backend_id': 'lnd-default'})
-        self.assertIsNone(response.json()['standard']['backend_id'])
+        self.assertEqual(response.json()['standard']['backend_id'], 'lnd-default')
+        self.assertFalse(response.json()['standard']['available'])
         self.assertIsNone(response.json()['lnurl']['backend_id'])
         self.assertFalse(response.json()['lnurl']['available'])
 
-    async def test_legacy_standard_offer_display_without_claiming_ownership(self):
+    async def test_legacy_standard_offer_requires_explicit_backend_assignment(self):
         self.cfg['public_bolt12_address'] = self.info.address
         self.cfg['public_receiving_backend_id'] = 'lnd-default'
 
@@ -146,12 +153,19 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
                 '/api/wallet/receive-options',
                 params={'backend_id': backend})
             self.assertEqual(response.status_code, 200, response.text)
-            standard = response.json()['standard']
-            self.assertIsNone(standard['backend_id'])
+            data = response.json()
+            standard = data['standard']
+            self.assertEqual(standard['backend_id'], backend)
             self.assertFalse(standard['available'])
-            self.assertTrue(standard['unverified_display'])
-            self.assertEqual(standard['offer'], self.info.offer)
-            self.assertEqual(standard['address'], self.info.address)
+            self.assertEqual(standard['offer'], '')
+            self.assertEqual(standard['address'], '')
+            self.assertTrue(data['standard_assignment']['required'])
+            self.assertEqual(data['standard_assignment']['address'], self.info.address)
+            self.assertEqual(
+                [item['id'] for item in data['standard_assignment']['backends']],
+                ['lnd-default', PHOENIX],
+            )
+            self.assertFalse(data['standard_assignment']['can_republish'])
 
     async def test_legacy_display_rejects_mismatched_address(self):
         self.cfg['public_bolt12_address'] = 'different@example.com'
@@ -160,7 +174,7 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
             '/api/wallet/receive-options',
             params={'backend_id': 'lnd-default'})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertFalse(response.json()['standard']['unverified_display'])
+        self.assertFalse(response.json()['standard_assignment']['required'])
 
     async def test_legacy_display_rejects_conflicting_provenance(self):
         self.cfg['public_bolt12_address'] = self.info.address
@@ -179,12 +193,11 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
             '/api/wallet/receive-options',
             params={'backend_id': 'lnd-default'})
         self.assertEqual(response.status_code, 200, response.text)
-        standard = response.json()['standard']
-        self.assertIsNone(standard['backend_id'])
-        self.assertFalse(standard['available'])
-        self.assertFalse(standard['unverified_display'])
+        data = response.json()
+        self.assertFalse(data['standard']['available'])
+        self.assertFalse(data['standard_assignment']['required'])
 
-    async def test_legacy_display_rejects_unavailable_receiving_backend(self):
+    async def test_unknown_standard_can_be_assigned_to_an_available_backend(self):
         self.cfg['public_bolt12_address'] = self.info.address
         self.cfg['public_receiving_backend_id'] = PHOENIX
         self.cfg['lightning_backend']['phoenixd']['paused'] = True
@@ -192,7 +205,9 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
             '/api/wallet/receive-options',
             params={'backend_id': 'lnd-default'})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertFalse(response.json()['standard']['unverified_display'])
+        assignment = response.json()['standard_assignment']
+        self.assertTrue(assignment['required'])
+        self.assertEqual(assignment['backends'], [{'id': 'lnd-default', 'name': 'LND'}])
 
     async def test_receive_options_respect_alias_provenance_and_privacy_mode(self):
         self.cfg['aliases'] = {'lnurl': {'backend_id': 'lnd-default'}}
@@ -201,6 +216,14 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(owner, 'privacy_mode_enabled', return_value=True):
             response = await self.client.get('/api/wallet/receive-options', params={'backend_id': 'lnd-default'})
         self.assertEqual(response.json()['lnurl']['address'], '')
+
+    async def test_missing_standard_dns_keeps_receive_options_available(self):
+        with patch.object(owner, 'public_info', side_effect=HTTPException(404)):
+            response = await self.client.get('/api/wallet/receive-options', params={'backend_id': 'lnd-default'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()['standard']['available'])
+        self.assertTrue(response.json()['standard_assignment']['required'])
+        self.assertFalse(response.json()['bip353_alias_creation_available'])
 
     def transaction(self, **changes):
         return {'txid': TXID, 'timestamp': 1767225600, 'amount_sat': 100000,

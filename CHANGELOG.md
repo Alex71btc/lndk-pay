@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.2]
+
+### Changed
+
+- Receive → BOLT12 shows the selected wallet’s standard offer and BIP353
+  address with QR and copy actions, plus optional offer creation.
+- For wallets without the standard offer, show their published BIP353 aliases
+  and allow direct publication of a new alias with configured Cloudflare DNS.
+- Assign an existing standard address with unknown ownership inline. The app
+  saves its receiving-wallet binding after explicit republication and keeps the
+  active payment backend selected. Receive can confirm the new record with
+  Cloudflare while public DNS still has the old record cached.
+- Keep the verified BIP353 wallet when renaming the standard address in
+  Setup. Setup and Receive use the same TXT checks for the configured name.
+
+- Unify standard and alternative BIP353 receiving addresses with the
+  address QR first and the corresponding BOLT12 offer QR below.
+- Improve BOLT12 offer QR readability with larger responsive codes
+  and a tap-to-enlarge view.
+
 ## [0.4.1]
 
 ### Fixed

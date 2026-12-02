@@ -12,6 +12,9 @@ class WalletUiTests(unittest.TestCase):
     def test_rc13b_copy_targets_are_accessible_and_use_matching_toasts(self):
         self.run_rc13_scenario('receive-copy')
 
+    def test_receive_offer_qrs_open_a_larger_view_and_keep_address_qrs_compact(self):
+        self.run_rc13_scenario('receive-offer-qr')
+
     def test_rc13b_offer_creation_uses_existing_api_and_saved_history(self):
         self.run_rc13_scenario('receive-offer')
 
@@ -26,6 +29,12 @@ class WalletUiTests(unittest.TestCase):
 
     def test_rc13_receive_ignores_stale_and_unverified_owners(self):
         self.run_rc13_scenario('receive-stale')
+
+    def test_receive_bolt12_shows_and_creates_only_bound_bip353_aliases(self):
+        self.run_rc13_scenario('receive-bip353-alias')
+
+    def test_receive_assigns_standard_address_inline_and_keeps_payment_backend(self):
+        self.run_rc13_scenario('receive-standard-assignment')
 
     def test_rc13_combined_lightning_choice_never_submits_or_switches_wallets(self):
         self.run_rc13_scenario('combined-lightning')

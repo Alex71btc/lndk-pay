@@ -1207,11 +1207,34 @@ def router(owner):
         auth(request)
         backends.selected(owner.load_config(), backend_id)
         # Resolve only the configured default; never create an offer or publish DNS.
-        info = await asyncio.to_thread(owner.public_info)
+        try:
+            info = await asyncio.to_thread(owner.public_info)
+        except HTTPException as error:
+            if error.status_code not in (400, 404, 422, 502, 504):
+                raise
+            info = owner.PublicInfoResponse(
+                version=owner.APP_VERSION, address=owner.get_public_bolt12_address(),
+                fallback_address=owner.get_public_lnurl_address(), offer='')
         cfg = owner.load_config()
         backends.selected(cfg, backend_id)
-        candidates = owner._offer_backend_candidates(info.offer, cfg)
+        configured_address = owner.get_public_bolt12_address().strip().lower()
+        standard_offer = None
+        standard_error = None
+        if configured_address == info.address.strip().lower():
+            try:
+                standard_offer = await owner._standard_receive_offer(cfg, configured_address, info.offer)
+            except HTTPException as error:
+                if not isinstance(error.detail, dict) or not error.detail.get("code"):
+                    raise
+                standard_error = error.detail["code"]
+            cfg = owner.load_config()
+            backends.selected(cfg, backend_id)
+            if configured_address != owner.get_public_bolt12_address().strip().lower():
+                standard_offer = None
+        candidates = owner._offer_backend_candidates(standard_offer, cfg)
         origin = next(iter(candidates)) if len(candidates) == 1 else None
+        if len(candidates) > 1:
+            standard_error = 'receive.standard_offer_conflict'
         address = info.fallback_address
         local_address = address.lower().endswith('@' + owner.get_lnurl_base_domain().lower()) if address and owner.get_lnurl_base_domain() else False
         lnurl_origin = None
@@ -1226,22 +1249,33 @@ def router(owner):
         aliases = [owner._build_alias_response(name, alias)
                    for name, alias in sorted((cfg.get('aliases') or {}).items())
                    if alias.get('backend_id', backends.LND_ID) == backend_id] if lnurl_enabled and available(backend_id) else []
-        configured_address = str(cfg.get('public_bolt12_address') or '').strip().lower()
-        configured_owner = cfg.get('public_receiving_backend_id')
-        # An existing configured address may be inspected without claiming
-        # ownership. Conflicting provenance must never use this fallback.
-        unverified_display = bool(
-            not candidates
-            and info.offer
-            and info.offer.startswith('lno1')
-            and configured_address
+        choices = owner._available_receiving_backends(cfg)
+        assignment_required = bool(
+            standard_offer is not None
+            and not candidates
+            and owner.HRN_RE.fullmatch(configured_address)
+            and configured_address != 'bolt12@pay.local'
             and configured_address == info.address.strip().lower()
-            and available(configured_owner)
+            and choices
         )
+        standard_available = bool((standard_offer or '').startswith('lno1')
+                                  and origin == backend_id and available(origin))
         return response({'backend_id': backend_id,
-            'standard': {'offer': info.offer, 'address': info.address,
-                         'backend_id': origin, 'available': available(origin),
-                         'unverified_display': unverified_display},
+            'standard': {'offer': standard_offer if standard_available else '',
+                         'address': info.address if standard_available else '',
+                         'backend_id': backend_id, 'available': standard_available,
+                         'error': standard_error},
+            'standard_assignment': {
+                'required': assignment_required,
+                'address': info.address if assignment_required else '',
+                'backends': choices if assignment_required else [],
+                'can_republish': assignment_required and owner._cloudflare_publication_available(cfg, configured_address),
+            },
+            'bip353_aliases': owner._receiving_bip353_aliases(
+                cfg, backend_id, configured_address) if not standard_available else [],
+            'bip353_alias_creation_available': (
+                not standard_available and available(backend_id)
+                and owner._cloudflare_publication_available(cfg, 'alias@' + owner.get_bip353_base_domain())),
             'lnurl': {'address': '' if owner.privacy_mode_enabled() else address,
                       'backend_id': lnurl_origin, 'available': available(lnurl_origin)},
             'aliases': [alias for alias in aliases if alias.get('lnurl_address')],

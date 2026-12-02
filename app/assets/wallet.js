@@ -575,7 +575,8 @@
   }
   async function receivePayment() {
     if (!state.backend || $('walletDialog')) return;
-    const backend=state.backend,epoch=state.epoch,backendName=backend==='lnd-default'?'LND':'Phoenixd';
+    const backend=state.backend,epoch=state.epoch;
+    const backendLabel=id=>id==='lnd-default'?'LND':'Phoenixd';
     const node=dialog('receive.title', `
       <div id="receiveBackend"></div>
       <div class="receiveOptions" role="group" data-i18n-aria-label="receive.method">
@@ -595,7 +596,22 @@
         <div id="receiveInvoiceResult"></div>
       </section>
       <section id="receiveStandardPanel" hidden>
+        <section id="receiveStandardAssignment" class="receiveAssignment" hidden>
+          <h3 data-i18n="receive.choose_standard_backend"></h3>
+          <p class="small" data-i18n="receive.assign_standard_hint"></p>
+          <code id="receiveAssignmentAddress" class="receiveValue"></code>
+          <form id="receiveAssignmentForm">
+            <label for="receiveAssignmentBackend" data-i18n="receive.standard_backend"></label>
+            <select id="receiveAssignmentBackend"></select>
+            <p id="receiveAssignmentUnavailable" class="small" data-i18n="receive.republish_requires_cloudflare" hidden></p>
+            <button type="submit" id="receiveRepublishStandard" data-i18n="receive.republish_standard"></button>
+          </form>
+        </section>
         <div id="receiveStandardValues"></div>
+        <section id="receiveBip353Aliases" hidden>
+          <h3 data-i18n="receive.alternative_bip353_addresses"></h3>
+          <div id="receiveBip353AliasValues"></div>
+        </section>
         <details class="receiveCreate" id="receiveOfferCreate">
           <summary id="receiveOfferSummary" data-i18n="receive.create_offer_for"></summary>
           <form id="receiveOfferForm">
@@ -606,6 +622,19 @@
             <button type="submit" id="receiveCreateOffer" data-i18n="btn.create"></button>
           </form>
           <div id="receiveNewOfferResult"></div>
+        </details>
+        <details class="receiveCreate" id="receiveBip353Create" hidden>
+          <summary id="receiveBip353Summary" data-i18n="receive.create_bip353_for"></summary>
+          <p class="small" data-i18n="receive.bip353_publication_hint"></p>
+          <form id="receiveBip353Form">
+            <label for="receiveBip353Name" data-i18n="receive.alias_name"></label>
+            <input id="receiveBip353Name" maxlength="64" autocomplete="off" required>
+            <label for="receiveBip353Description" data-i18n="receive.description"></label>
+            <input id="receiveBip353Description" maxlength="200" autocomplete="off">
+            <label for="receiveBip353Amount" data-i18n="receive.amount_optional"></label>
+            <input id="receiveBip353Amount" type="number" min="1" max="2100000000000000" step="1" inputmode="numeric">
+            <button type="submit" id="receiveCreateBip353" data-i18n="receive.create_bip353"></button>
+          </form>
         </details>
       </section>
       <section id="receiveLnurlPanel" hidden>
@@ -629,7 +658,11 @@
           </form>
         </details>
         <p><a href="/app#aliasManagerTitle" data-i18n="receive.manage_aliases"></a></p>
-      </section>`);
+      </section>
+      <dialog id="receiveOfferQrZoom" class="walletDialog receiveQrZoom" data-i18n-aria-label="receive.qr">
+        <img id="receiveOfferQrZoomImage" class="receiveQrZoomImage" data-i18n-alt="receive.qr" alt="">
+        <button id="receiveOfferQrZoomClose" type="button" class="secondary" data-i18n="wallet.close" autofocus></button>
+      </dialog>`);
     const alive=()=>epoch===state.epoch && node.isConnected && $('walletDialog')===node;
     const appApi=(path,payload)=>api(path,payload,'/api');
     const label=(element,key,params)=>{
@@ -648,10 +681,16 @@
       label(text,known?'receive.wallet':'receive.unknown_wallet',known?{backend:owner==='lnd-default'?'LND':'Phoenixd'}:undefined);
       badge.appendChild(text);parent.appendChild(badge);
     };
-    walletBadge($('receiveBackend'),backend);
-    for(const id of ['receiveOfferSummary','receiveAliasSummary']) {
-      const element=$(id);label(element,element.dataset.i18n,{backend:backendName});
-    }
+    const renderBackendLabels=()=>{
+      $('receiveBackend').replaceChildren();walletBadge($('receiveBackend'),backend);
+      for(const id of ['receiveOfferSummary','receiveAliasSummary','receiveBip353Summary']) {
+        const element=$(id);label(element,element.dataset.i18n,{backend:backendLabel(backend)});
+      }
+      const maxDescription=backend==='lnd-default'?200:128;
+      $('receiveOfferDescription').maxLength=maxDescription;
+      $('receiveBip353Description').maxLength=maxDescription;
+    };
+    renderBackendLabels();
     const options=[['receiveBolt11','receiveInvoicePanel'],['receiveBolt12','receiveStandardPanel'],['receiveLnurl','receiveLnurlPanel']];
     const select=id=>{
       for(const [button,panel] of options) {$(panel).hidden=button!==id;$(button).setAttribute('aria-pressed',String(button===id));}
@@ -659,13 +698,42 @@
     };
     for(const [button] of options) $(button).onclick=()=>select(button);
     select('receiveBolt11');
-    $('receiveOnchain').onclick=()=>{if(alive()) {node.dismiss();void receive();}};
+    $('receiveOnchain').onclick=()=>{if(alive() && !assignmentBusy) {node.dismiss();void receive();}};
+    const qrZoom=$('receiveOfferQrZoom'),qrZoomImage=$('receiveOfferQrZoomImage');
+    let qrZoomTrigger;
+    $('receiveOfferQrZoomClose').onclick=()=>qrZoom.close();
+    qrZoom.addEventListener('close',()=>{
+      if(qrZoom.open) return;
+      if(alive() && node.open && qrZoomTrigger?.isConnected) qrZoomTrigger.focus({preventScroll:true});
+      qrZoomTrigger=null;
+    });
+    node.addEventListener('close',()=>{if(qrZoom.open) qrZoom.close();});
     const copyKinds={invoice:['receive.copy_invoice','receive.invoice_copied'],offer:['receive.copy_offer','toast.offer_copied'],address:['btn.copy_address','toast.address_copied']};
     const valueBlock=(parent,value,labelKey,kind)=>{
       const heading=document.createElement('h3');label(heading,labelKey);parent.appendChild(heading);
       const output=document.createElement('code');output.className='receiveValue';output.textContent=value;parent.appendChild(output);
-      const qr=document.createElement('img');qr.alt=walletText('receive.qr');qr.dataset.i18nAlt='receive.qr';qr.width=192;qr.height=192;
-      qr.src='/api/qr/'+encodeURIComponent(value);qr.className='receiveQr';parent.appendChild(qr);
+      const qr=document.createElement('img');qr.alt=walletText('receive.qr');qr.dataset.i18nAlt='receive.qr';
+      qr.width=qr.height=kind==='offer'?320:192;
+      qr.src='/api/qr/'+encodeURIComponent(value);qr.className='receiveQr';
+      if(kind==='offer') {
+        const zoom=document.createElement('button');
+        zoom.type='button';zoom.className='receiveOfferQr';
+        zoom.dataset.i18nAriaLabel='receive.enlarge_qr';
+        zoom.dataset.i18nTitle='receive.enlarge_qr';
+        zoom.setAttribute('aria-label',walletText('receive.enlarge_qr'));
+        zoom.setAttribute('title',walletText('receive.enlarge_qr'));
+        zoom.setAttribute('aria-haspopup','dialog');
+        qr.setAttribute('aria-hidden','true');
+        zoom.appendChild(qr);parent.appendChild(zoom);
+        zoom.onclick=()=>{
+          if(!alive() || qrZoom.open) return;
+          qrZoomTrigger=zoom;
+          qrZoomImage.src=qr.src;
+          qrZoom.showModal();
+        };
+      } else {
+        parent.appendChild(qr);
+      }
       const [copyKey,toastKey]=copyKinds[kind];
       const copy=document.createElement('button');copy.type='button';copy.className='secondary';label(copy,copyKey);parent.appendChild(copy);
       let copying=false;
@@ -676,7 +744,7 @@
         finally {copying=false;if(alive()) copy.disabled=false;}
       };
       copy.onclick=performCopy;
-      for(const element of [output,qr]) {
+      for(const element of kind==='offer'?[output]:[output,qr]) {
         element.setAttribute('role','button');element.setAttribute('tabindex','0');
         element.dataset.i18nAriaLabel=copyKey;element.dataset.i18nTitle=copyKey;
         element.setAttribute('aria-label',walletText(copyKey));element.setAttribute('title',walletText(copyKey));
@@ -686,23 +754,15 @@
     };
     const show=(id,data,entries)=>{
       const panel=$(id);panel.replaceChildren();walletBadge(panel,data.backend_id);
-      if(data.backend_id && data.backend_id!==backend) {const warning=document.createElement('p');warning.className='walletWarning';label(warning,'receive.other_wallet');panel.appendChild(warning);}
-      if(id==='receiveStandardValues' && !data.available &&
-         data.unverified_display===true && entries.some(([value])=>value)) {
-        const details=document.createElement('details');
-        const summary=document.createElement('summary');
-        label(summary,'receive.unverified_show');
-        details.appendChild(summary);
-        const warning=document.createElement('p');
-        warning.className='walletWarning';
-        label(warning,'receive.unverified_hint');
-        details.appendChild(warning);
-        for(const [value,key,kind] of entries)
-          if(value) valueBlock(details,value,key,kind);
-        panel.appendChild(details);
-        return;
+      if(data.backend_id && data.backend_id!==backend) {
+        const warning=document.createElement('p');warning.className='walletWarning';
+        label(warning,'receive.other_wallet');panel.appendChild(warning);
       }
-      if(!data.available || !entries.some(([value])=>value)) {const missing=document.createElement('p');label(missing,'receive.unavailable');panel.appendChild(missing);return;}
+      if(!data.available || !entries.some(([value])=>value)) {
+        const missing=document.createElement('p');
+        label(missing,id==='receiveStandardValues'?'receive.no_standard':'receive.unavailable');
+        panel.appendChild(missing);return;
+      }
       for(const [value,key,kind] of entries) if(value) valueBlock(panel,value,key,kind);
     };
     const optionalAmount=id=>{
@@ -711,9 +771,89 @@
       if(!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(amount) || amount>2100000000000000) throw new Error(walletText('receive.invalid_amount'));
       return amount;
     };
-    let invoiceBusy=false,offerBusy=false,aliasBusy=false,aliasAllowed=false,aliases=[];
+    let invoiceBusy=false,offerBusy=false,aliasBusy=false,bip353Busy=false,assignmentBusy=false;
+    let aliasAllowed=false,aliases=[],bip353Aliases=[],assignment=null;
+    const renderAssignment=()=>{
+      const panel=$('receiveStandardAssignment'),select=$('receiveAssignmentBackend');
+      const required=assignment?.required===true;
+      panel.hidden=!required;select.replaceChildren();
+      if(!required) return;
+      $('receiveAssignmentAddress').textContent=assignment.address || '';
+      for(const choice of assignment.backends || []) {
+        const option=document.createElement('option');option.value=choice.id;option.textContent=choice.name;select.appendChild(option);
+      }
+      if((assignment.backends || []).some(choice=>choice.id===backend)) select.value=backend;
+      const enabled=assignment.can_republish===true && select.children.length>0;
+      $('receiveAssignmentUnavailable').hidden=assignment.can_republish===true;
+      $('receiveRepublishStandard').disabled=!enabled;
+    };
+    const renderBip353Aliases=()=>{
+      const panel=$('receiveBip353Aliases'),values=$('receiveBip353AliasValues');values.replaceChildren();
+      panel.hidden=!bip353Aliases.length;
+      for(const alias of bip353Aliases) {
+        const pair=document.createElement('section');
+        valueBlock(pair,alias.address,'receive.alternative_bip353','address');
+        valueBlock(pair,alias.offer,'history.bolt12_offer','offer');
+        values.appendChild(pair);
+      }
+    };
+    const renderStandard=(standard,error)=>{
+      renderAssignment();
+      $('receiveStandardValues').hidden=assignment?.required===true;
+      show('receiveStandardValues',standard || {backend_id:backend,available:false},[
+        [standard?.address,'receive.bip353','address'],
+        [standard?.offer,'receive.standard_offer','offer']]);
+      if(error) {
+        const notice=document.createElement('p');notice.className='walletWarning';
+        label(notice,error);$('receiveStandardValues').replaceChildren(notice);
+      }
+      label($('receiveOfferSummary'),standard?'receive.create_another_offer_for':'receive.create_offer_for',
+        {backend:backendLabel(backend)});
+    };
+    const applyInfo=info=>{
+      assignment=info.standard_assignment || null;
+      const standard=info.standard?.backend_id===backend && info.standard.available===true ? info.standard : null;
+      renderStandard(standard,info.standard?.error);
+      show('receiveLnurlDefault',info.lnurl || {backend_id:backend,available:false},[
+        [info.lnurl?.address,'receive.standard_lightning_address','address']]);
+      bip353Aliases=standard?[]:(info.bip353_aliases || []).filter(alias=>
+        alias.backend_id===backend && alias.address && /^lno1/.test(alias.offer || ''));
+      renderBip353Aliases();
+      $('receiveBip353Create').hidden=Boolean(standard) || info.bip353_alias_creation_available!==true;
+      aliases=(info.aliases || []).filter(alias=>alias.backend_id===backend && alias.lnurl_address);
+      renderAliases();aliasAllowed=info.alias_creation_available===true;$('receiveAliasCreate').hidden=!aliasAllowed;
+    };
+    $('receiveAssignmentForm').onsubmit=async event=>{
+      event.preventDefault();
+      if(assignmentBusy || invoiceBusy || offerBusy || aliasBusy || bip353Busy ||
+         assignment?.required!==true || assignment.can_republish!==true || !alive()) return;
+      const selected=$('receiveAssignmentBackend').value;
+      if(!(assignment.backends || []).some(choice=>choice.id===selected)) return;
+      assignmentBusy=true;$('receiveRepublishStandard').disabled=true;
+      $('walletDialogMessage').textContent=walletText('receive.republishing_standard');
+      try {
+        const result=await appApi('/receive/standard/republish',{
+          backend_id:selected,expected_backend_id:backend,address:assignment.address});
+        if(!alive()) return;
+        if(result.backend_id!==selected || result.standard?.backend_id!==selected ||
+           result.standard.available!==true) throw new Error(walletText('wallet.unavailable'));
+        assignment=null;
+        // The confirmation belongs to the target wallet. Only render its
+        // payment details when that wallet is already active.
+        const standard=selected===backend ? result.standard : null;
+        renderStandard(standard);
+        if(standard) {
+          bip353Aliases=[];renderBip353Aliases();$('receiveBip353Create').hidden=true;
+        }
+        $('walletDialogMessage').textContent=walletText('receive.standard_republished');
+      }catch(error) {if(alive()) $('walletDialogMessage').textContent=error.message;}
+      finally {
+        assignmentBusy=false;
+        if(alive() && assignment?.required===true) $('receiveRepublishStandard').disabled=assignment.can_republish!==true;
+      }
+    };
     $('receiveInvoiceForm').onsubmit=async event=>{
-      event.preventDefault();if(invoiceBusy || !alive()) return;
+      event.preventDefault();if(assignmentBusy || invoiceBusy || !alive()) return;
       try {
         const amount=optionalAmount('receiveInvoiceAmount');
         if(amount===null) throw new Error(walletText('receive.invalid_amount'));
@@ -728,7 +868,7 @@
       finally {invoiceBusy=false;if(alive()) $('receiveCreateInvoice').disabled=false;}
     };
     $('receiveOfferForm').onsubmit=async event=>{
-      event.preventDefault();if(offerBusy || !alive()) return;
+      event.preventDefault();if(assignmentBusy || offerBusy || !alive()) return;
       try {
         const amount=optionalAmount('receiveOfferAmount'),description=$('receiveOfferDescription').value.trim() || 'BOLT12 Pay';
         if(description.length>(backend==='lnd-default'?200:128)) throw new Error(walletText('wallet.invalid_target'));
@@ -743,6 +883,28 @@
       }catch(error) {if(alive()) $('walletDialogMessage').textContent=error.message;}
       finally {offerBusy=false;if(alive()) $('receiveCreateOffer').disabled=false;}
     };
+    $('receiveBip353Form').onsubmit=async event=>{
+      event.preventDefault();if(assignmentBusy || bip353Busy || $('receiveBip353Create').hidden || !alive()) return;
+      try {
+        const name=$('receiveBip353Name').value.trim().toLowerCase();
+        const description=$('receiveBip353Description').value.trim() || 'Lightning payment';
+        if(!name || description.length>$('receiveBip353Description').maxLength)
+          throw new Error(walletText('wallet.invalid_target'));
+        const amount_sat=optionalAmount('receiveBip353Amount');
+        bip353Busy=true;$('receiveCreateBip353').disabled=true;$('walletDialogMessage').textContent=walletText('wallet.loading');
+        const published=await appApi('/alias',{backend_id:backend,name,description,amount_sat,publish_dns:true});
+        if(!alive()) return;
+        if(published.backend_id!==backend || published.name!==name || published.published!==true ||
+           !published.bip353_address || !/^lno1/.test(published.last_offer || ''))
+          throw new Error(walletText('wallet.unavailable'));
+        bip353Aliases=bip353Aliases.filter(alias=>alias.name!==published.name);
+        bip353Aliases.push({name:published.name,address:published.bip353_address,offer:published.last_offer,backend_id:backend});
+        renderBip353Aliases();$('receiveBip353Create').open=false;
+        $('walletDialogMessage').textContent=walletText('receive.bip353_created');
+      }catch(error) {
+        if(alive()) $('walletDialogMessage').textContent=error.message;
+      }finally {bip353Busy=false;if(alive()) $('receiveCreateBip353').disabled=false;}
+    };
     const renderAliases=(selected='')=>{
       const select=$('receiveAliasSelect');select.replaceChildren();
       const placeholder=document.createElement('option');placeholder.value='';label(placeholder,'receive.alias_select');select.appendChild(placeholder);
@@ -755,7 +917,7 @@
       if(alias) show('receiveAliasResult',{backend_id:alias.backend_id,available:true},[[alias.lnurl_address,'receive.lightning_address','address']]);
     };
     $('receiveAliasForm').onsubmit=async event=>{
-      event.preventDefault();if(aliasBusy || !aliasAllowed || !alive()) return;
+      event.preventDefault();if(assignmentBusy || aliasBusy || !aliasAllowed || !alive()) return;
       try {
         const name=$('receiveAliasName').value.trim().toLowerCase(),description=$('receiveAliasDescription').value.trim() || 'Lightning payment';
         if(!name || description.length>200) throw new Error(walletText('wallet.invalid_target'));
@@ -773,10 +935,7 @@
     try {
       const info=await api('/receive-options?backend_id='+encodeURIComponent(backend));
       if(!alive() || info.backend_id!==backend) return;
-      show('receiveStandardValues',info.standard,[[info.standard.offer,'receive.standard_offer','offer'],[info.standard.address,'receive.bip353','address']]);
-      show('receiveLnurlDefault',info.lnurl,[[info.lnurl.address,'receive.standard_lightning_address','address']]);
-      aliases=(info.aliases || []).filter(alias=>alias.backend_id===backend && alias.lnurl_address);
-      renderAliases();aliasAllowed=info.alias_creation_available===true;$('receiveAliasCreate').hidden=!aliasAllowed;
+      applyInfo(info);
     }catch(error) {if(alive()) for(const id of ['receiveStandardValues','receiveLnurlDefault']) $(id).textContent=error.message;}
   }
 
@@ -2173,7 +2332,8 @@
     stopNotificationRefresh();
     state.epoch++;state.backend=id;state.overview=null;state.quote=null;state.activity=null;state.busy=false;state.watch=null;state.watchBusy=false;state.watchError=null;state.explorer=null;state.explorerBusy=false;state.explorerAttempts.clear();
     manualRefreshToken++;$('walletRefresh').disabled=false;$('walletRefresh').dataset.i18n='wallet.refresh';$('walletRefresh').textContent=walletText('wallet.refresh');
-    if(!$('walletDialog')?.dataset.notification) $('walletDialog')?.dismiss();state.intent=null;
+    if(!$('walletDialog')?.dataset.notification) $('walletDialog')?.dismiss();
+    state.intent=null;
     renderOverview();renderActivity();void refresh();
     if(activityVisible()) void activity();
     void refreshOtherLightningTransfers();

@@ -1750,6 +1750,12 @@ class PublishHistoryBIP353Request(BaseModel):
     alias: str = Field(min_length=1, max_length=64)
 
 
+class StandardReceivingBackendRequest(BaseModel):
+    backend_id: str = Field(min_length=1, max_length=100)
+    expected_backend_id: str = Field(min_length=1, max_length=100)
+    address: str = Field(min_length=3, max_length=320)
+
+
 class AliasDnsRepairRequest(BaseModel):
     revision: str = Field(pattern=r'^[0-9a-f]{64}$')
     aliases: list[str] = Field(min_length=1, max_length=100)
@@ -3746,6 +3752,66 @@ def _build_alias_response(name: str, alias_data: dict[str, Any]) -> dict[str, An
         "last_offer": alias_data.get("last_offer"),
     }
 
+
+def _available_receiving_backends(cfg: dict[str, Any]) -> list[dict[str, str]]:
+    result = []
+    if _lnd_is_enabled(cfg):
+        result.append({"id": lightning_backends.LND_ID, "name": "LND"})
+    phoenix = lightning_backends.connected_phoenixd(cfg)
+    if phoenix and lightning_backends.can_issue_public_invoice(cfg, phoenix.get("id")):
+        result.append({"id": phoenix["id"], "name": "Phoenixd"})
+    return result
+
+
+def _cloudflare_publication_available(cfg: dict[str, Any], address: str) -> bool:
+    if cfg.get("dns_mode") != "cloudflare":
+        return False
+    try:
+        cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+        _public_bip353_dns_name(address, cf["zone_name"])
+    except HTTPException:
+        return False
+    return True
+
+
+def _receiving_bip353_aliases(
+    cfg: dict[str, Any], backend_id: str, standard_address: str = "",
+) -> list[dict[str, str]]:
+    """Return address/offer pairs with exactly one saved owner."""
+    standard = str(standard_address or "").strip().lower()
+    targets: dict[str, dict[str, str]] = {}
+
+    def add(name: str, address: str, offer: str) -> None:
+        normalized = str(address or "").strip().lower()
+        if (
+            not HRN_RE.fullmatch(normalized)
+            or normalized == standard
+            or not str(offer or "").startswith("lno1")
+        ):
+            return
+        targets.setdefault(normalized, {})[offer] = name
+
+    for name, alias in sorted((cfg.get("aliases") or {}).items()):
+        if not isinstance(alias, dict) or not alias.get("published"):
+            continue
+        response = _build_alias_response(name, alias)
+        if response["dns_name"] and not response["dns_needs_republish"]:
+            add(name, response["bip353_address"], alias.get("last_offer"))
+
+    for publication in list_all_history_bip353():
+        address = str(publication.get("address") or "").strip().lower()
+        if publication.get("dns_name") == address.replace("@", ".user._bitcoin-payment.", 1):
+            add(publication.get("alias"), address, publication.get("offer"))
+
+    result = []
+    for address, offers in targets.items():
+        if len(offers) != 1:
+            continue
+        offer, name = next(iter(offers.items()))
+        if _offer_backend_candidates(offer, cfg) == {backend_id}:
+            result.append({"name": name, "address": address, "offer": offer, "backend_id": backend_id})
+    return result
+
 def _create_offer_internal(payload: OfferRequest) -> OfferResponse:
     args = _base_command() + ["create-offer", "--description", payload.description]
 
@@ -3943,6 +4009,25 @@ async def _cloudflare_upsert_txt_record(
         raise HTTPException(status_code=502, detail=f"Cloudflare error: {data}")
 
     return data.get("result", {})
+
+
+async def _lookup_receiving_txt(name, cloudflare):
+    try:
+        return await _cloudflare_lookup_txt_records(name=name, cloudflare_config=cloudflare)
+    except (HTTPException, httpx.HTTPError):
+        raise HTTPException(502, detail={"code": "receive.dns_publication_failed"}) from None
+
+
+async def _publish_receiving_txt(name, offer, cloudflare, records):
+    try:
+        await _cloudflare_upsert_txt_record(
+            name=name, content=build_bip353_txt_value(offer),
+            cloudflare_config=cloudflare, existing_records=records,
+        )
+    except (HTTPException, httpx.HTTPError, ValueError):
+        raise HTTPException(502, detail={"code": "receive.dns_publication_failed"}) from None
+
+
 async def _cloudflare_delete_txt_record(
     *,
     name: str,
@@ -4047,8 +4132,23 @@ def _remember_public_bip353(cfg, name, offer, backend_id, cf):
     """Retain exact publication evidence, including previous default addresses."""
     item = {'dns_name':name, 'offer':offer, 'backend_id':backend_id, 'zone_id':cf['zone_id']}
     publications = cfg.setdefault('bip353_publications', [])
-    if item not in publications:
-        publications.append(item)
+    if item in publications:
+        publications.remove(item)
+    publications.append(item)
+
+
+def _last_public_bip353_publication(cfg, name, cf):
+    return next((item for item in reversed(cfg.get("bip353_publications") or [])
+                 if item.get("dns_name") == name and item.get("zone_id") == cf["zone_id"]), None)
+
+
+def _public_bip353_backend_id(cfg, name, cf):
+    if item := _last_public_bip353_publication(cfg, name, cf):
+        backend_id = _known_offer_backend_id(item.get("offer"), cfg)
+        if backend_id and backend_id == item.get("backend_id"):
+            return backend_id
+        raise HTTPException(409, "The original BIP353 receiving wallet cannot be verified.")
+    return _public_receiving_backend_id(cfg)
 
 
 def _offer_from_cloudflare_records(records: list[dict[str, Any]]) -> Optional[str]:
@@ -4060,6 +4160,78 @@ def _offer_from_cloudflare_records(records: list[dict[str, Any]]) -> Optional[st
         ),
         None,
     )
+
+
+def _is_standard_offer_txt(record, name, offer):
+    content = _normalize_dns_txt_record(str(record.get("content") or ""))
+    return (
+        str(offer or "").startswith("lno1")
+        and str(record.get("name") or "").lower().rstrip(".") == name
+        and record.get("type") == "TXT"
+        and (content == offer or content[:8].lower() == "bitcoin:"
+             and content[8:] in (offer, "?lno=" + offer))
+    )
+
+
+async def _load_standard_txt(name, cf):
+    try:
+        records = await _cloudflare_lookup_txt_records(name=name, cloudflare_config=cf)
+    except (HTTPException, httpx.HTTPError):
+        raise HTTPException(502, detail={"code": "receive.standard_dns_lookup_failed"}) from None
+    if not records:
+        return records, ""
+    if len(records) == 1:
+        record = records[0]
+        offer = _extract_offer_from_txt_record(str(record.get("content") or ""))
+        if (_is_standard_offer_txt(record, name, offer)
+                and re.fullmatch(r"[A-Za-z0-9_-]+", str(record.get("id") or ""))):
+            return records, offer
+    raise HTTPException(409, detail={"code": "receive.standard_dns_conflict"})
+
+
+async def _standard_receive_offer(cfg, address, resolved_offer):
+    """Use the managed name when recursive DNS has no current publication evidence."""
+    if not _cloudflare_publication_available(cfg, address):
+        return resolved_offer
+    cf = _saved_cloudflare_config(cfg)
+    name = _public_bip353_dns_name(address, cf["zone_name"])
+    publication = _last_public_bip353_publication(cfg, name, cf)
+    if publication and publication.get("offer") == resolved_offer:
+        return resolved_offer
+    _, offer = await _load_standard_txt(name, cf)
+    return offer
+
+
+async def _standard_offer_for_backend(cfg, address, backend_id, offer=""):
+    if backend_id not in {choice["id"] for choice in _available_receiving_backends(cfg)}:
+        raise HTTPException(409, detail={"code": "receive.standard_backend_unavailable"})
+    try:
+        instance = lightning_backends.bound(cfg, backend_id)
+        if instance is None:
+            _lnd_node_id(await _lnd_getinfo())
+        elif offer:
+            await lightning_backends.checked_client(instance)
+        if not offer:
+            offer = (await _create_bound_offer(
+                OfferRequest(description=address[:128]), backend_id, cfg,
+            )).offer
+    except (HTTPException, httpx.HTTPError, OSError, ValueError):
+        raise HTTPException(502, detail={"code": "receive.standard_offer_failed"}) from None
+    if not offer.startswith("lno1") or _offer_backend_candidates(offer, cfg) != {backend_id}:
+        raise HTTPException(409, detail={"code": "receive.standard_offer_conflict"})
+    return offer
+
+
+async def _publish_standard_txt(name, cf, records, offer):
+    # Keep the compare-before-write check, without treating provider metadata
+    # (for example a reserialized timestamp) as a different TXT record.
+    def key(items):
+        return [(item["id"], item.get("ttl"), _normalize_dns_txt_record(item["content"]))
+                for item in items]
+    latest, _ = await _load_standard_txt(name, cf)
+    if key(latest) != key(records):
+        raise HTTPException(409, detail={"code": "receive.standard_dns_changed"})
+    await _publish_receiving_txt(name, offer, cf, latest)
 
 
 def _redacted_bip353_dns_name(dns_name: str) -> str:
@@ -4173,7 +4345,10 @@ async def _check_public_bip353_record() -> dict[str, Any]:
         dns_name=dns_name,
     )
     if status == "missing":
-        backend_id = _public_receiving_backend_id(cfg)
+        try:
+            backend_id = _public_bip353_backend_id(cfg, dns_name, cloudflare_config)
+        except HTTPException:
+            backend_id = None
         result["receiving_wallet_available"] = lightning_backends.can_issue_public_invoice(cfg, backend_id)
         result["can_recreate_with_lnd"] = _lnd_is_enabled(cfg) and backend_id != lightning_backends.LND_ID
     return result
@@ -4218,11 +4393,12 @@ async def _repair_public_bip353_record(payload: PublicBip353RepairRequest | None
                 detail="Setup changed while the BIP353 record was being checked; please try again",
             )
 
-        backend_id = _public_receiving_backend_id(cfg)
         if payload and payload.use_lnd:
             if not _lnd_is_enabled(cfg):
                 raise HTTPException(409, "LND is not enabled and configured in this installation.")
             backend_id = lightning_backends.LND_ID
+        else:
+            backend_id = _public_bip353_backend_id(cfg, dns_name, cloudflare_config)
 
         offer_response = await _create_bound_offer(
             OfferRequest(amount=None, description=address),
@@ -5851,6 +6027,35 @@ from fastapi.staticfiles import StaticFiles
 
 app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 
+
+async def _setup_standard_receiving_backend(cfg, previous_address, previous_mode, previous_cf):
+    """Keep the former BOLT12 wallet when renaming an already bound address."""
+    available = {choice["id"] for choice in _available_receiving_backends(cfg)}
+    if not previous_address or previous_address == "bolt12@pay.local":
+        default = _public_receiving_backend_id(cfg)
+        if default in available:
+            return default
+    elif previous_mode == "cloudflare":
+        try:
+            name = _public_bip353_dns_name(previous_address, previous_cf["zone_name"])
+            publication = _last_public_bip353_publication(cfg, name, previous_cf)
+            if publication:
+                offer = publication["offer"]
+            else:
+                _, offer = await _load_standard_txt(name, previous_cf)
+            owners = _offer_backend_candidates(offer, cfg)
+            if len(owners) == 1:
+                backend_id = next(iter(owners))
+                return backend_id if backend_id in available else None
+            if owners:
+                return None
+        except HTTPException:
+            # Old DNS may have been removed or its credentials replaced.
+            # Without evidence, the next address can be assigned in Receive.
+            return None
+    return next(iter(available)) if len(available) == 1 else None
+
+
 @app.post("/api/setup/config")
 @_serialize_offer_publication
 async def set_setup_config(payload: dict, request: StarletteRequest):
@@ -5878,17 +6083,9 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
         safe_payload.pop("delete_previous_bip353_record", False) is True
     )
 
-    previous_public_bolt12_address = str(
-        cfg.get("public_bolt12_address", "")
-    ).strip().lower()
+    previous_public_bolt12_address = get_public_bolt12_address().strip().lower()
     previous_dns_mode = str(cfg.get("dns_mode", "none")).strip().lower()
-    previous_cf_raw = cfg.get("cloudflare", {}) or {}
-    previous_cloudflare_config = {
-        "enabled": bool(previous_cf_raw.get("enabled")) or previous_dns_mode == "cloudflare",
-        "zone_name": str(previous_cf_raw.get("zone_name", "")).strip().lower().rstrip("."),
-        "zone_id": str(previous_cf_raw.get("zone_id", "")).strip(),
-        "api_token": str(previous_cf_raw.get("api_token", "")).strip(),
-    }
+    previous_cloudflare_config = _saved_cloudflare_config(cfg)
 
     public_bolt12_address, bip353_domain = _bip353_setup_address_domain(safe_payload)
     cfg["public_bolt12_address"] = public_bolt12_address
@@ -5920,52 +6117,54 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
 
     public_bip353 = None
     if dns_mode == "cloudflare":
+        _assert_no_pending_privacy_cleanup()
+        if not _cloudflare_publication_available(cfg, public_bolt12_address):
+            raise HTTPException(400, detail={"code": "receive.republish_requires_cloudflare"})
         dns_name = _public_bip353_dns_name(
             public_bolt12_address,
             cloudflare_config["zone_name"],
         )
-        existing_records = await _cloudflare_lookup_txt_records(
-            name=dns_name,
-            cloudflare_config=cloudflare_config,
-        )
-        existing_offer = next(
-            (
-                offer
-                for record in existing_records
-                if (offer := _extract_offer_from_txt_record(str(record.get("content", ""))))
-            ),
-            None,
-        )
+        existing_records, offer = await _load_standard_txt(dns_name, cloudflare_config)
+        owners = _offer_backend_candidates(offer, cfg)
+        if len(owners) > 1 or (assigning_public and offer):
+            raise HTTPException(409, detail={"code": "receive.standard_offer_conflict"})
 
         published = False
-        if assigning_public and existing_offer:
-            raise HTTPException(409, "The public address already has a DNS offer. Choose a new address or remove the old DNS record explicitly.")
-        if not existing_offer:
-            offer_response = await _create_bound_offer(
-                OfferRequest(amount=None, description=public_bolt12_address),
-                _public_receiving_backend_id(cfg), cfg,
-            )
-            await _cloudflare_upsert_txt_record(
-                name=dns_name,
-                content=build_bip353_txt_value(offer_response.offer),
-                cloudflare_config=cloudflare_config,
-                existing_records=existing_records,
-            )
-            published = True
-            _remember_public_bip353(cfg,dns_name,offer_response.offer,
-                                    _public_receiving_backend_id(cfg),cloudflare_config)
+        backend_id = next(iter(owners), None)
+        existing_offer = offer
+        if not offer:
+            publication = _last_public_bip353_publication(cfg, dns_name, cloudflare_config)
+            if assigning_public:
+                backend_id = new_owner
+            elif publication:
+                backend_id = _known_offer_backend_id(publication["offer"], cfg)
+                if not backend_id or backend_id != publication["backend_id"]:
+                    raise HTTPException(409, detail={"code": "receive.standard_offer_conflict"})
+            else:
+                backend_id = await _setup_standard_receiving_backend(
+                    cfg, previous_public_bolt12_address, previous_dns_mode, previous_cloudflare_config,
+                )
+            if backend_id:
+                offer = await _standard_offer_for_backend(cfg, public_bolt12_address, backend_id)
+                await _publish_standard_txt(dns_name, cloudflare_config, existing_records, offer)
+                published = True
+        if backend_id and offer:
+            _remember_public_bip353(cfg, dns_name, offer, backend_id, cloudflare_config)
 
         public_bip353 = {
             "address": public_bolt12_address,
             "dns_name": dns_name,
             "published": published,
             "reused_existing": bool(existing_offer),
+            "backend_id": backend_id,
+            "assignment_required": not backend_id,
             "previous_record_deleted": False,
         }
 
         if (
             delete_previous_bip353_record
             and previous_dns_mode == "cloudflare"
+            and backend_id
             and previous_public_bolt12_address
             and previous_public_bolt12_address != public_bolt12_address
         ):
@@ -5973,7 +6172,15 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
                 previous_public_bolt12_address,
                 previous_cloudflare_config["zone_name"],
             )
-            if previous_dns_name != dns_name:
+            previous_publication = _last_public_bip353_publication(
+                cfg, previous_dns_name, previous_cloudflare_config,
+            )
+            previous_offer = previous_publication and previous_publication["offer"]
+            alias_dns_names = {item.get("dns_name") for item in (cfg.get("aliases") or {}).values()}
+            alias_dns_names.update(item.get("dns_name") for item in list_all_history_bip353())
+            if (previous_dns_name != dns_name and previous_dns_name not in alias_dns_names
+                    and previous_offer and _known_offer_backend_id(previous_offer, cfg)
+                    == previous_publication["backend_id"]):
                 delete_cloudflare_config = previous_cloudflare_config
                 if (
                     previous_cloudflare_config["zone_id"] == cloudflare_config["zone_id"]
@@ -5984,8 +6191,10 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
                 delete_result = await _cloudflare_delete_txt_record(
                     name=previous_dns_name,
                     cloudflare_config=delete_cloudflare_config,
+                    expected_offers={previous_offer},
+                    recheck=True,
                 )
-                public_bip353["previous_record_deleted"] = True
+                public_bip353["previous_record_deleted"] = bool(delete_result.get("deleted_record_ids"))
                 public_bip353["previous_dns_name"] = previous_dns_name
                 public_bip353["deleted_record_ids"] = delete_result.get(
                     "deleted_record_ids",
@@ -5995,12 +6204,18 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
     current_cfg = load_config()
     previous_hash = str(current_cfg.get("ui_password_hash", "")).strip()
     cfg["ui_password_hash"] = _hash_password(password) if password else previous_hash
-    cfg["lightning_backend"] = lightning_backends.state(current_cfg)
+    if "lightning_backend" in current_cfg:
+        cfg["lightning_backend"] = current_cfg["lightning_backend"]
     if assigning_public and (current_cfg.get("public_receiving_backend_id") != privacy_cleanup.UNASSIGNED or
-                             cfg["lightning_backend"].get("active") != new_owner):
+                             lightning_backends.state(current_cfg).get("active") != new_owner):
         raise HTTPException(409, "Receiving backend changed. Reload Setup before saving.")
     cfg.setdefault('public_receiving_backend_id', _public_receiving_backend_id(cfg))
-    save_config(cfg)
+    try:
+        save_config(cfg)
+    except (HTTPException, OSError):
+        if public_bip353 and public_bip353["published"]:
+            raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
+        raise
     if password and cfg["ui_password_hash"] != previous_hash:
         for sessions in (PAY_SESSIONS, NWC_SESSIONS):
             for token, meta in sessions.copy().items():
@@ -6024,6 +6239,83 @@ async def create_offer(payload: OfferRequest, request: StarletteRequest) -> Offe
             'amount_text': f'{payload.amount} sats min' if payload.amount else 'Amountless offer',
             'created_at': datetime.now(timezone.utc).isoformat()})
     return result
+
+
+@app.post("/api/receive/standard/republish")
+@_serialize_offer_publication
+async def republish_standard_receiving_address(
+    payload: StandardReceivingBackendRequest,
+    request: StarletteRequest,
+):
+    """Explicitly bind and republish the existing standard BIP353 address."""
+    require_pay_auth(request)
+    _require_csrf(request)
+    _check_cloudflare_rate_limit(request)
+
+    async with lightning_backends.PAYMENT_LOCK:
+        _assert_no_pending_privacy_cleanup()
+        cfg = load_config()
+        try:
+            lightning_backends.selected(cfg, payload.expected_backend_id)
+        except HTTPException:
+            raise HTTPException(409, detail={"code": "receive.republish_conflict"}) from None
+        address = get_public_bolt12_address().strip().lower()
+        if payload.address.strip().lower() != address or not HRN_RE.fullmatch(address):
+            raise HTTPException(409, detail={"code": "receive.republish_conflict"})
+        if not _cloudflare_publication_available(cfg, address):
+            raise HTTPException(409, detail={"code": "receive.republish_requires_cloudflare"})
+
+        backend_id = payload.backend_id
+        if backend_id not in {choice["id"] for choice in _available_receiving_backends(cfg)}:
+            raise HTTPException(409, detail={"code": "receive.standard_backend_unavailable"})
+
+        cloudflare = _saved_cloudflare_config(cfg)
+        dns_name = _public_bip353_dns_name(address, cloudflare["zone_name"])
+        records, current_offer = await _load_standard_txt(dns_name, cloudflare)
+        current_owners = _offer_backend_candidates(current_offer, cfg)
+        if current_owners and current_owners != {backend_id}:
+            raise HTTPException(409, detail={"code": "receive.standard_offer_conflict"})
+
+        offer = current_offer if current_owners == {backend_id} else ""
+        if not offer:
+            for publication in reversed(cfg.get("bip353_publications") or []):
+                candidate = str(publication.get("offer") or "")
+                if (
+                    str(publication.get("dns_name") or "").rstrip(".").lower()
+                    == dns_name.rstrip(".").lower()
+                    and publication.get("zone_id") == cloudflare["zone_id"]
+                    and publication.get("backend_id") == backend_id
+                    and _offer_backend_candidates(candidate, cfg) == {backend_id}
+                ):
+                    offer = candidate
+                    break
+        offer = await _standard_offer_for_backend(cfg, address, backend_id, offer)
+        await _publish_standard_txt(dns_name, cloudflare, records, offer)
+
+        # Ownership is persisted only after Cloudflare accepted the publication.
+        latest = load_config()
+        if get_public_bolt12_address().strip().lower() != address:
+            raise HTTPException(409, detail={"code": "receive.republish_conflict"})
+        lightning_backends.bound(latest, backend_id)
+        # The publication records the BOLT12 owner independently of payments
+        # and of the separate public LNURL routing pin.
+        latest.setdefault("public_receiving_backend_id", _public_receiving_backend_id(cfg))
+        _remember_public_bip353(latest, dns_name, offer, backend_id, cloudflare)
+        try:
+            save_config(latest)
+        except (HTTPException, OSError):
+            raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
+
+        return JSONResponse({
+            "ok": True,
+            "backend_id": backend_id,
+            "standard": {
+                "offer": offer,
+                "address": address,
+                "backend_id": backend_id,
+                "available": True,
+            },
+        }, headers=_no_store_headers())
 
 @app.post("/api/decode-offer", response_model=DecodeResponse)
 async def decode_offer(payload: DecodeRequest, request: StarletteRequest) -> DecodeResponse:
@@ -6572,7 +6864,66 @@ async def qr_code(value: str):
 async def create_alias_http(payload: AliasCreateRequest, request: StarletteRequest):
     _require_csrf(request)
     async with lightning_backends.CONFIG_LOCK:
+        if payload.publish_dns:
+            require_pay_auth(request)
+            _check_cloudflare_rate_limit(request)
+            return await _create_published_receiving_alias(payload)
         return create_alias(payload, request)
+
+
+async def _create_published_receiving_alias(payload: AliasCreateRequest):
+    _assert_no_pending_privacy_cleanup()
+    cfg = load_config()
+    lightning_backends.selected(cfg, payload.backend_id)
+    backend_id = lightning_backends.state(cfg)["active"]
+    name = _normalize_alias_name(payload.name)
+    address = f"{name}@{get_bip353_base_domain()}"
+    if not _cloudflare_publication_available(cfg, address):
+        raise HTTPException(409, detail={"code": "receive.republish_requires_cloudflare"})
+
+    def assert_name_free(config):
+        if (name in (config.get("aliases") or {}) or get_history_bip353_by_alias(name)
+                or address == get_public_bolt12_address().strip().lower()):
+            raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+
+    assert_name_free(cfg)
+    cloudflare = _saved_cloudflare_config(cfg)
+    dns_name = _public_bip353_dns_name(address, cloudflare["zone_name"])
+    if await _lookup_receiving_txt(dns_name, cloudflare):
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+
+    description = payload.description.strip()
+    if not description or (backend_id != lightning_backends.LND_ID and len(description) > 128):
+        raise HTTPException(422, detail={"code": "wallet.invalid_target"})
+    try:
+        offer = (await _create_bound_offer(
+            OfferRequest(description=description, amount=payload.amount_sat), backend_id, cfg,
+        )).offer
+    except (httpx.HTTPError, OSError, ValueError):
+        raise HTTPException(502, detail={"code": "wallet.unavailable"}) from None
+    if not offer.startswith("lno1") or _offer_backend_candidates(offer, cfg) != {backend_id}:
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+    if await _lookup_receiving_txt(dns_name, cloudflare):
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+    assert_name_free(load_config())
+    await _publish_receiving_txt(dns_name, offer, cloudflare, [])
+
+    latest = load_config()
+    alias = {
+        "backend_id": backend_id,
+        "description": description,
+        "amount_sat": payload.amount_sat,
+        "published": True,
+        "dns_name": dns_name,
+        "dns_content": build_bip353_txt_value(offer),
+        "last_offer": offer,
+    }
+    latest["aliases"] = {**(latest.get("aliases") or {}), name: alias}
+    try:
+        save_config(latest)
+    except (HTTPException, OSError):
+        raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
+    return _build_alias_response(name, alias)
 
 
 def create_alias(payload: AliasCreateRequest, request: StarletteRequest):

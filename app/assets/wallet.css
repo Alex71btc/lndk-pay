@@ -313,10 +313,31 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .receiveValue[role="button"],.receiveQr[role="button"] { cursor:copy; }
 .receiveValue:focus-visible,.receiveQr:focus-visible { outline:2px solid var(--accent);outline-offset:3px; }
 .receiveQr { display:block;width:min(192px,100%);height:auto;margin:10px auto; }
+.receiveOfferQr {
+  display:block;width:min(320px,100%);min-height:0;margin:10px auto;padding:0;
+  border:0;border-radius:0;background:#fff;cursor:zoom-in;box-shadow:none;
+}
+.receiveOfferQr:hover { background:#fff;transform:none;box-shadow:none; }
+.receiveOfferQr:focus-visible { outline:2px solid var(--accent);outline-offset:3px; }
+.receiveOfferQr .receiveQr,.receiveQrZoomImage {
+  display:block;width:100%;height:auto;aspect-ratio:1;margin:0;
+  background:#fff;image-rendering:crisp-edges;image-rendering:pixelated;
+}
+.receiveQrZoom {
+  box-sizing:border-box;width:min(680px,calc(100% - 12px),max(360px,calc(100vh - 76px)));
+  width:min(680px,calc(100% - 12px),max(360px,calc(100dvh - 76px)));
+  max-width:none;max-height:calc(100vh - 12px);max-height:calc(100dvh - 12px);
+  padding:6px;overflow-x:hidden;overscroll-behavior:contain;
+}
+.receiveQrZoom button { width:100%;margin-top:6px; }
+@media (max-width:480px) { .receiveOfferQr { width:100%; } }
 .receiveWallet { display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px;font-weight:600;margin:8px 0; }
 .receiveWallet img { object-fit:contain;max-width:34px;height:22px; }
 .receiveWallet[data-backend="lnd"] { color:#cbb3ed; }
 .receiveWallet[data-backend="phoenixd"] { color:#f0ad57; }
+.receiveAssignment { margin:10px 0 14px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--panel2); }
+.receiveAssignment h3 { margin:0 0 6px; }
+.receiveAssignment .receiveValue { max-height:none;user-select:all; }
 .receiveCreate { border-top:1px solid var(--border);padding-top:10px;margin-top:14px; }
 .receiveCreate summary { cursor:pointer;font-weight:600; }
 .walletHistoricalComparison { margin:12px 0;padding:12px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere; }
