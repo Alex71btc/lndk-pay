@@ -4,47 +4,57 @@
 
 [![Available on StartOS](https://img.shields.io/badge/StartOS-Community%20Registry-purple)](https://marketplace.start9.com/?registry=https:%2F%2Fcommunity-registry.start9.com%2F&id=bolt12-pay)
 
-Self-hosted Lightning payment and identity server with next-generation BOLT12 support.
+Self-hosted Bitcoin and Lightning payments, wallet management and Nostr identity
+with **LND + LNDK**, **Phoenixd**, or both.
+
+This guide covers **BOLT12 Pay v0.4.2** for Umbrel, StartOS and standalone Docker.
+See the [changelog](CHANGELOG.md#042) for release notes.
 
 ---
 
 ## ✨ Features
 
-- ⚡ BOLT12 Offers (create & pay)
-- 💬 Incoming BOLT12 payer notes in Lightning Activity, saved separately from offer memos
-- 🔗 Lightning Address (BIP353)
-- 🔄 LNURL fallback
-- 🧾 Optional BOLT11 fallback invoices, created only on request
-- 🧠 Nostr identity (NIP-05 + Zaps)
-- 📱 QR-based payments
-- 🤖 Android Companion for BOLT11, BOLT12, Lightning Addresses, Amethyst BIP321 links and optional encrypted payment notifications
+- ⚡ Create and pay BOLT12 Offers, BOLT11 invoices and Lightning Addresses
+- 📇 BIP353 receiving addresses, LNURL-pay fallback, LNURL-auth and LNURL-withdraw
+- 👛 Lightning and on-chain wallet views with sats, BTC and fiat display
+- 📥 Receive dialog for BOLT11, BOLT12/BIP353, LNURL and on-chain payments
+- 📊 Lightning and on-chain activity, wallet filters and CSV exports
+- 💬 Incoming BOLT12 payer notes and LNURL comments in Lightning Activity
+- 🪪 Nostr identity, NIP-05 verification, Zaps and encrypted Zap notifications
+- 🔌 Nostr Wallet Connect (NWC) with per-connection permissions and spending budgets
+- 📱 Installable web app with camera scanning, clipboard input and QR import from images
+- 🤖 Android Companion for Lightning links and optional encrypted Lightning/on-chain notifications
+- 🌍 English, German, Spanish, French and Polish, switchable without reloading
+- ☁️ Optional Cloudflare automation for receiving-address DNS records
 - 🔎 Versioned payment-target discovery JSON for wallets and automated clients
-- ☁️ Optional Cloudflare DNS automation
-- 🌐 Automatic Cloudflare DNS provisioning for BIP353 and LNURL
-- 🟢 Available in the official Start9 Community Registry
 
 ---
 
 ## Lightning backends
 
-- **LND + LNDK:** use an existing LND node with active channels. LNDK supplies
-  BOLT12 functionality; LND remains responsible for the wallet and channels.
-- **Phoenixd:** connect an existing Phoenixd daemon through
-  Setup. The standalone application can create/pay offers, create receiving
-  aliases, publish BIP353 DNS records, receive through LNURL/BOLT11, and serve
-  wallet-bound NWC connections without an LND/LNDK daemon. Phoenixd manages its
-  own channels; its HTTP API does not expose Keysend.
+Choose a mode in **Setup**:
+
+| Mode | Requirements | How it works |
+| --- | --- | --- |
+| **LND + LNDK** | An LND node with active channels | The bundled LNDK supplies BOLT12 support; LND manages the wallet and channels. |
+| **Phoenixd only** | A reachable Phoenixd daemon and its API credentials | Phoenixd handles payments and channels. No LND or LNDK connection is needed. |
+| **Dual** | Both backends | Switch the active spending wallet in Pay or the Console. |
+
+Both backends support offers, receiving aliases, BIP353, LNURL/BOLT11 and
+wallet-bound NWC connections. Phoenixd manages its channels automatically;
+its HTTP API does not expose Keysend.
 
 Existing receiving addresses and NWC connections retain their original wallet
 when the active spending backend changes. New aliases and connections use the
 selected wallet. Existing LND-encrypted Nostr identities still need their
 original LND signer; they are never silently replaced in standalone mode.
 
-For a new installation, open **Setup** and choose **LND + LNDK**,
-**Phoenixd only**, or **Dual**. BOLT12 Pay does not probe or connect to LND
-before you choose **Add LND**, even if the deployment already provides LND
-access. New Phoenixd-only installations can use Phoenixd for public
-addresses, Zaps and NWC alongside a separate routing node.
+On a new installation, BOLT12 Pay connects to LND only after you choose
+**Add LND**, even if the deployment already provides LND access. A Phoenixd-only
+installation can serve public addresses, Zaps and NWC alongside a separate
+routing node.
+
+### Manage backend connections
 
 **Deactivate** runs the checks for pending operations, preserves all wallet
 bindings and migrates any LND-encrypted app secrets to the local wrapping key.
@@ -56,75 +66,49 @@ bindings only to the verified original node and network. Previously shared
 offers and DNS records can continue to identify the wallet they were published
 for, even after removal.
 
-### Packaging and isolation
-
-- **StartOS source candidate.** One package and one bundled image. SDK 4.1.0
-  uses an optional LND dependency and rebuilds the service with or without
-  the read-only LND credential mount when the access request changes.
-  In Setup, confirm **Add LND** once to request access and once after the
-  restart to verify the node. **Deactivate** stops LNDK and leaves access
-  provisioned for Resume. **Remove** revokes the mount on service rebuild.
-  Existing installations keep their saved configuration. See the
-  [StartOS optional dependency recipe](https://docs.start9.com/packaging/recipe-alternative-deps.html).
-- **UmbrelOS 2.0 source candidate.** The existing `alex-bolt12-pay` app entry
-  and its data path stay in place. The candidate's `exports.sh` detects an
-  installed Lightning Node when Umbrel creates the container; without it,
-  Phoenixd-only installation uses an empty read-only directory at `/lnd`.
-  Lightning Node is optional in this candidate. After installing Lightning
-  later, recreate BOLT12 Pay through Umbrel so its environment and mounts are
-  detected again. Deactivation stops LND requests and the integrated LNDK
-  process. If LND was mounted, that read-only mount remains until the platform
-  recreates the container; the in-app Remove action cannot revoke it.
-  The published package still has its previous dependency requirements.
-  The candidate allows the exact Companion pairing, subscription and client
-  metadata endpoints through Umbrel's gateway; the application still requires
-  their one-time pairing capability or device bearer token.
-  See the [Umbrel dependency resolver](https://github.com/getumbrel/umbrel/blob/master/packages/umbreld/source/modules/utilities/dependencies.ts),
-  [Compose launch path](https://github.com/getumbrel/umbrel/blob/master/packages/umbreld/source/modules/apps/legacy-compat/app-script),
-  and [mount settings](https://github.com/getumbrel/umbrel/blob/master/packages/umbreld/source/modules/apps/app.ts).
-- **Strict Phoenixd-only alternative.** The
-  [standalone Compose file](deploy/docker-compose.phoenixd-only.yml) uses the
-  same BOLT12 Pay image with only its dedicated app data volume, no LND
-  endpoint or credential mount, and no LNDK process. It listens on loopback.
-  Supply `BOLT12_PAY_INITIAL_PASSWORD` through the environment, then run
-  `docker compose -f deploy/docker-compose.phoenixd-only.yml up --build -d`
-  and open `http://127.0.0.1:8091`.
-  Configure an HTTPS reverse proxy when public addresses or Zaps need public
-  access. This example uses a fresh volume. For an existing installation,
-  first complete deactivation and verify local-key unlock and the saved
-  wallet bindings before moving a complete app-data backup.
-
-The local StartOS and Umbrel package changes are in `deploy/packaging/`.
-They are based on StartOS `c098176` and Community Store `df06009`, respectively.
-For a local StartOS build, pair the patch with this application checkout.
-The Umbrel candidate points to the local image tag `bolt12-pay:lifecycle-local`.
-Neither candidate updates a published store listing.
-See the [release audit](docs/release-audit-v0.4.0.md) for open release gates and
-source checks versus platform acceptance.
-
-Old payment history upgrades automatically. Before changing its schema, the
-app creates a consistent database/configuration snapshot under
-`APP_DATA_DIR/backups/before-wallet-history-v1`. A normal upgrade does not
-require users to make or restore a manual backup. See
-[integration status and test instructions](docs/phoenixd-prototype-test.md).
+To erase retained app data after removing a backend, use the separate
+[privacy cleanup](#privacy-cleanup-of-a-removed-lightning-backend) action.
 
 ---
-## Private wallet view (source implementation)
 
-The authenticated Pay page includes balances for the selected LND/Phoenixd
-wallet, saved sats/BTC/fiat display preferences, selectable Kraken/Coinbase/CoinGecko
-rates with automatic fallback, and on-chain receive/send flows. Lightning Activity
-shows current fiat beside sats and historical daily valuations inside transaction
-details. LND supports exact manual
-UTXO selection; Phoenixd uses swap-in and splice-out. On-chain confirmations are
-persisted and bound to the wallet, node, network, recipient, amount and fees.
-The eye button masks wallet balances; the wallet heading collapses the whole
-panel. Both preferences are remembered per browser and applied before balances
-are displayed on the next visit.
+## Wallet and payments
 
-This implementation uses the same application sources and assets for Docker,
-Umbrel and StartOS. It does not update already published images or marketplace
-packages. See [capabilities, validation and remaining live acceptance](docs/wallet-onchain.md).
+The authenticated **Pay** page shows the selected wallet, its balances and
+matching **Pay** / **Receive** actions. Use sats, BTC or fiat, choose
+Kraken/Coinbase/CoinGecko rates, and hide balances with the eye button. Display
+and visibility preferences are remembered per browser.
+
+### Receive
+
+- **BOLT11:** create an invoice for the selected wallet.
+- **BOLT12 / BIP353:** show the wallet's standard offer and receiving address,
+  with separate address and offer QR codes, copy actions and a larger QR view.
+  Published alternative addresses for the selected wallet are also available.
+  Create an offer or publish a new alias with configured Cloudflare DNS directly
+  from the dialog. An existing standard address with unknown wallet ownership
+  can be assigned through explicit republication.
+- **LNURL:** use an existing receiving alias or create one for the selected wallet.
+- **On-chain:** show a receiving address with QR and copy actions.
+
+### Pay and activity
+
+Paste a payment target, scan it with the camera or import a QR image. Bitcoin
+addresses and BIP21 links open the on-chain flow. Combined Bitcoin/Lightning
+requests ask which payment method to use. Every payment requires confirmation.
+
+Lightning and on-chain activity offer wallet filters, transaction details,
+current and historical fiat values, and CSV export. Incoming BOLT12 payer notes
+are stored separately from offer descriptions and remain available after restarts.
+
+LND provides on-chain send/receive, manual UTXO selection and supported CPFP/RBF
+fee increases. Phoenixd provides swap-in deposits, splice-out withdrawals and
+channel CPFP. Phoenixd fee credit is shown separately from spendable funds.
+Use the default mempool.space explorer or configure your own; local HTTPS
+explorers support importing their public root CA in **Wallet → Details**.
+
+Payment history migrates automatically during upgrades. Before changing its
+schema, the app creates a database/configuration snapshot under
+`APP_DATA_DIR/backups/before-wallet-history-v1`.
 
 # 🌍 Before You Start
 
@@ -138,8 +122,8 @@ Recommended:
 
 Without a domain you can still:
 
-- create, pay and receive BOLT12 Offers (without Bip 353)
-- test BOLT12 functionality locally
+- create, pay and receive BOLT12 Offers
+- use the private wallet and on-chain payment functions locally
 
 Public Alias pages use the Lightning Address/LNURL path without creating a BOLT11 invoice in the background. A visitor can explicitly click **Generate BOLT11 fallback invoice** if an older wallet still needs one. For an alias with a variable amount, the visitor enters the amount first; an alias with a fixed amount uses its configured value. Reloading the page never creates another invoice.
 
@@ -147,9 +131,8 @@ Incoming BOLT12 payer notes appear separately from the offer description in
 **Lightning Activity** and remain available after restarts. Unicode, emojis and
 line breaks are preserved without an additional app-level length limit; the
 sending wallet and protocol determine what can be transmitted. Notes are rendered
-as text, not HTML. Only notes received by the updated bundled LNDK can be saved;
-notes discarded by an older receiver cannot be recovered retroactively. Run only
-one LNDK instance per LND node to avoid competing invoice responses.
+as text, not HTML. With LND, run only one LNDK instance per node to avoid
+competing invoice responses.
 
 However:
 
@@ -195,27 +178,14 @@ On Android, the mobile BOLT12 Pay page offers the signed APK for download. The
 Companion is available in German, English, Spanish, French and Polish and keeps the configured server
 address during normal app updates.
 
-Users of an earlier debug build must uninstall it once before installing the
-signed release because the signing certificate changed. Future signed updates
-can be installed normally and preserve the saved server address.
-
 [Download the latest Android Companion release](https://github.com/Alex71btc/lndk-pay/releases/latest/download/bolt12-pay-companion.apk)
 
-SHA256 checksum of the previously published signed APK (Companion 1.1.4):
-
-```text
-a1f249d2697cfb47566654e361ff57c23a80e0c116c7fe3d46d60c82d0fb0f07  bolt12-pay-companion.apk
-```
-
-This source candidate bundles signed Companion **1.2.1** (version code 20):
+SHA256 checksum of signed Companion **1.2.1** (version code 20), bundled with
+BOLT12 Pay v0.4.2:
 
 ```text
 c1d7439c15efef3644c81b9515f3a573d1a9864d6299ce5bb449d3b17518ee58  bolt12-pay-companion.apk
 ```
-
-The bundled APK has the same signing certificate as the v0.3.32 release asset.
-The latest-release link above continues to point to the published asset until a
-release is explicitly approved and published.
 
 Verify the downloaded file on Linux:
 
@@ -223,7 +193,8 @@ Verify the downloaded file on Linux:
 sha256sum bolt12-pay-companion.apk
 ```
 
-Compare the output with the checksum for the artifact you downloaded. The source candidate and the published release may contain different Companion versions.
+Compare the output with the checksum above. Signed Companion updates preserve
+the configured server address and existing pairings.
 
 ## Payment target discovery
 
@@ -246,11 +217,19 @@ schema and compatibility rules.
 
 ## Quick start
 
-1. Make sure the Lightning Node app is synced and has at least one active channel.
-2. Install **BOLT12 Pay** from the Umbrel App Store.
-3. Open `https://umbrel.local:8367`. On first launch, BOLT12 Pay opens the setup screen automatically.
+1. Install **BOLT12 Pay** from the Umbrel App Store.
+2. Open `https://umbrel.local:8367`. On first launch, BOLT12 Pay opens **Setup**.
+3. Choose **LND + LNDK**, **Phoenixd only**, or **Dual** and configure the backend.
 
-LND v0.21 and newer already include Onion Messaging. No manual LND configuration is required.
+For **LND + LNDK**, install and sync Umbrel's **Lightning Node** app, unlock its
+wallet and provide active channels. LND v0.21 and newer include Onion Messaging;
+no manual LND configuration is required. **Phoenixd only** needs a reachable
+Phoenixd daemon and its API credentials; the Lightning Node app is optional.
+
+If you install Lightning Node after BOLT12 Pay, recreate BOLT12 Pay through
+Umbrel so it detects the node, then choose **Add LND** in Setup. Deactivation
+stops LND requests and LNDK. An existing read-only LND credential mount remains
+until Umbrel recreates the container.
 
 When Cloudflare automation asks for the **Zone Domain**, enter the root domain, for example `yourdomain.com` — not `pay.yourdomain.com`.
 
@@ -323,60 +302,32 @@ A redirect to an Umbrel login page is normal and does not indicate a certificate
 
 `about:...` and `chrome://...` belong in the browser address bar, not in a terminal. If the camera works in a private window but not in the normal profile, reset the camera permission and stored site data for `https://umbrel.local:8367`.
 
-<details>
-<summary>Legacy LND v0.20.1 beta</summary>
-
-Only LND ≤ v0.20.1 needs these entries in `Apps → lightning → data → lnd → lnd.conf`:
-
-```text
-[protocol]
-protocol.custom-message=513
-protocol.custom-nodeann=39
-protocol.custom-init=39
-```
-
-Restart the Lightning Node app after saving. **Remove this entire block before upgrading to LND v0.21 or newer**, then restart LND and perform the update.
-
-</details>
-
 ---
 
+# 🟢 StartOS Setup
 
-# 🟢 StartOS Setup (Recommended)
-
-
-BOLT12 Pay is available in the official Start9 Community Registry ⚡
-
-Features:
-
-- one-click installation
-- StartOS 0.4 support
-- integrated LNDK runtime
-- BOLT12 Offers
-- Lightning Address support
-- LNURL fallback
+BOLT12 Pay is available in the official Start9 Community Registry for StartOS 0.4.
 
 ## Install from Community Registry
 
 Inside StartOS:
 
-1. Open Marketplace
-2. Switch to Community Registry
-3. Search for `BOLT12 Pay`
-4. Install 🎉
+1. Open **Marketplace** and switch to **Community Registry**.
+2. Search for **BOLT12 Pay** and install it.
+3. Run **Create UI Password**, start the service and open its web interface.
+4. Choose **LND + LNDK**, **Phoenixd only**, or **Dual** in **Setup**.
 
-Repository:
+For LND, use the official StartOS LND package with its wallet unlocked and
+active channels. In Setup, confirm **Add LND** to request access, then confirm
+again after the service restart to verify the node. LND v0.21 and newer support
+Onion Messaging without manual configuration. LNDK is bundled with BOLT12 Pay.
 
-https://github.com/Start9-Community/bolt12-pay-startos
+**Phoenixd only** needs no LND dependency. Configure the reachable Phoenixd
+daemon and its API credentials in Setup. Existing installations retain their
+saved backend configuration. Removing the LND integration revokes its credential
+mount when StartOS rebuilds the service.
 
-## Requirements
-
-- official StartOS LND package
-- onion messaging enabled
-
-## Install LND
-
-https://github.com/Start9Labs/lnd-startos/releases
+[StartOS package repository](https://github.com/Start9-Community/bolt12-pay-startos)
 
 ## Remote Access (recommended)
 
@@ -388,9 +339,23 @@ Recommended:
 Public payment endpoints must remain reachable.
 
 
-## BOLT12 Pay automatically detects native Onion Messaging support on newer LND versions.
+---
 
-No manual configuration is required.
+# 🐳 Standalone Docker — Phoenixd only
+
+The [standalone Compose file](deploy/docker-compose.phoenixd-only.yml) runs
+BOLT12 Pay with its own app data volume, without an LND credential mount or
+an LNDK process.
+
+Set `BOLT12_PAY_INITIAL_PASSWORD` in the environment. From this repository, run:
+
+```bash
+docker compose -f deploy/docker-compose.phoenixd-only.yml up --build -d
+```
+
+Open `http://127.0.0.1:8091` and configure Phoenixd in **Setup**. The example
+listens on loopback and creates a fresh data volume. For public receiving
+addresses and Zaps, put it behind an HTTPS reverse proxy.
 
 ---
 
@@ -587,7 +552,11 @@ If the app signer is faulty or compromised, open **Show app signer** and click *
 
 The Notification `nsec` and the private app-signer key are encrypted with AES-256-GCM before they are written to `/data/config/secrets.json`. Fresh installations use a persistent, owner-only app key included in the app backup. An existing LND-encrypted store needs the original node until verified deactivation or removal migrates the store to the local key. Selecting Phoenixd alone leaves the encryption provider unchanged.
 
-The encrypted file is tied to the LND node that created it. If you move BOLT12 Pay to a different LND identity, the old keys cannot be decrypted there. The app then offers **Reset encrypted Nostr keys**. After confirming the reset, enter the Notification `nsec` again; BOLT12 Pay creates the new app signer automatically.
+If an existing secret store still uses LND encryption, it remains tied to the
+original node until migration. Moving that store directly to another LND identity
+prevents decryption. The app then offers **Reset encrypted Nostr keys**. After
+confirming the reset, enter the Notification `nsec` again; BOLT12 Pay creates the
+new app signer automatically.
 
 > **Keep the Notification nsec you enter secret.** It gives full control over that Nostr identity. Encryption protects the stored file, but a running node with access to LND must still be trusted. Never paste the nsec into support chats, logs, screenshots, Tunnel settings, or public configuration files. If you do not want your main profile key on the server, use a dedicated Nostr profile for notifications.
 
@@ -655,26 +624,15 @@ Public:
 
 # 🧱 Architecture
 
-- LNDK → BOLT12 Offers
-- LND → Lightning backend
-- LNURL / BIP353 → compatibility
-- Nostr → identity + zaps
-- Web UI → admin + payments
+- **LND + bundled LNDK** or **Phoenixd** → Lightning payments and wallet access
+- **FastAPI + SQLite** → wallet bindings, activity, configuration and payment state
+- **BIP353 / LNURL / BOLT11** → receiving addresses and wallet compatibility
+- **Nostr** → identity, Zaps, encrypted notifications and NWC
+- **Web app / Android Companion** → payments, wallet management and notifications
 
 ---
 
-# 📸 StartOS Community Marketplace
-
-BOLT12 Pay is available in the Start9 Community Registry.
-
----
-
-# 🧾 License
-
-MIT
-
-
-### Privacy cleanup of a removed Lightning backend
+## Privacy cleanup of a removed Lightning backend
 
 Removing an integration remains reversible by default. In Setup, **Retained backend data** lists removed LND and Phoenixd integrations. Select the correct wallet and use **Permanently delete local data**, then confirm with the current app password. The action is scheduled, not performed while wallet workers are running. Restart the app normally to finish; the pending action can be cancelled before restart. A completed action cannot be undone without an independent backup.
 
@@ -685,3 +643,9 @@ The cleanup requires the standard single-instance app deployment and an idle rem
 For Cloudflare failure diagnosis and safe retry, see
 [cleanup recovery](docs/rc12-backend-dns-cleanup.md#sichere-wiederherstellung-bei-cloudflare-fehlern).
 Do not delete or reset an `applying` journal to force the app to start.
+
+---
+
+# 🧾 License
+
+MIT
