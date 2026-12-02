@@ -999,6 +999,8 @@
   "receive.lightning_address": "Adresse Lightning",
   "receive.wallet": "Portefeuille destinataire : {backend}",
   "receive.unknown_wallet": "Le portefeuille destinataire ne peut pas être vérifié.",
+  "receive.unverified_hint": "Cette adresse de réception est configurée, mais son portefeuille destinataire n’a pas pu être vérifié. Confirmez le destinataire avant de la partager.",
+  "receive.unverified_show": "Afficher l’adresse et l’offre non vérifiées",
   "receive.other_wallet": "Cette adresse existante reçoit dans le portefeuille indiqué ci-dessus, indépendamment du portefeuille d’envoi sélectionné.",
   "receive.unavailable": "Aucune option de réception vérifiée n’est disponible. Vérifiez l’adresse existante et son portefeuille d’origine dans Configuration.",
   "receive.choose_path": "Choisir le mode de paiement",

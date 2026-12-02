@@ -999,6 +999,8 @@
   "receive.lightning_address": "Lightning-Adresse",
   "receive.wallet": "Empfangende Wallet: {backend}",
   "receive.unknown_wallet": "Die empfangende Wallet kann nicht verifiziert werden.",
+  "receive.unverified_hint": "Dies ist deine konfigurierte Empfangsadresse, deren Wallet-Zugehörigkeit jedoch nicht verifiziert werden konnte. Prüfe den Empfänger vor dem Teilen.",
+  "receive.unverified_show": "Nicht verifizierte Adresse und Offer anzeigen",
   "receive.other_wallet": "Diese vorhandene Adresse empfängt in der oben genannten Wallet, unabhängig von der ausgewählten Sende-Wallet.",
   "receive.unavailable": "Hier ist keine verifizierte Empfangsmöglichkeit verfügbar. Prüfe die vorhandene Adresse und ihre ursprüngliche Wallet unter Einrichtung.",
   "receive.choose_path": "Zahlungsweg auswählen",

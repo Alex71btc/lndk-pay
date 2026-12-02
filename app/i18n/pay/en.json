@@ -999,6 +999,8 @@
   "receive.lightning_address": "Lightning address",
   "receive.wallet": "Receiving wallet: {backend}",
   "receive.unknown_wallet": "The receiving wallet cannot be verified.",
+  "receive.unverified_hint": "This is your configured receiving address, but its receiving wallet could not be verified. Confirm the recipient before sharing.",
+  "receive.unverified_show": "Show unverified address and offer",
   "receive.other_wallet": "This existing address receives into the wallet shown above, independently of the selected sending wallet.",
   "receive.unavailable": "No verified receiving option is available here. Check the existing address and its original wallet in Setup.",
   "receive.choose_path": "Choose payment route",

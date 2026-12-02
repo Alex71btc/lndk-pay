@@ -999,6 +999,8 @@
   "receive.lightning_address": "Dirección Lightning",
   "receive.wallet": "Wallet receptora: {backend}",
   "receive.unknown_wallet": "No se puede verificar la wallet receptora.",
+  "receive.unverified_hint": "Esta es tu dirección de recepción configurada, pero no se ha podido verificar su cartera receptora. Confirma el destinatario antes de compartirla.",
+  "receive.unverified_show": "Mostrar dirección y oferta no verificadas",
   "receive.other_wallet": "Esta dirección existente recibe en la wallet indicada arriba, independientemente de la wallet de envío seleccionada.",
   "receive.unavailable": "No hay una opción de recepción verificada. Comprueba la dirección existente y su wallet original en Configuración.",
   "receive.choose_path": "Elegir vía de pago",

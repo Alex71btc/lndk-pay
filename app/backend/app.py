@@ -1310,10 +1310,10 @@ def _offer_backend_id(offer: str) -> str:
     return row[0] if row else lightning_backends.LND_ID
 
 
-def _known_offer_backend_id(offer: str, cfg: dict) -> Optional[str]:
-    """Display stored provenance; an arbitrary DNS offer has no known origin."""
+def _offer_backend_candidates(offer: str, cfg: dict) -> set[str]:
+    """Return stored provenance without guessing an unknown offer owner."""
     if not offer:
-        return None
+        return set()
     owners = {item.get('backend_id', lightning_backends.LND_ID)
               for item in [*(cfg.get('aliases') or {}).values(), *cfg.get('bip353_publications', [])]
               if (item.get('last_offer') or item.get('offer')) == offer}
@@ -1324,6 +1324,12 @@ def _known_offer_backend_id(offer: str, cfg: dict) -> Optional[str]:
             owners.add(row[0])
         elif conn.execute('SELECT 1 FROM offer_history WHERE offer=?',(offer,)).fetchone():
             owners.add(lightning_backends.LND_ID)
+    return owners
+
+
+def _known_offer_backend_id(offer: str, cfg: dict) -> Optional[str]:
+    """Return an owner only when stored provenance is unambiguous."""
+    owners = _offer_backend_candidates(offer, cfg)
     if len(owners) != 1:
         return None
     return owners.pop()

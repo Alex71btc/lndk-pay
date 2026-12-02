@@ -999,6 +999,8 @@
   "receive.lightning_address": "Adres Lightning",
   "receive.wallet": "Portfel odbiorczy: {backend}",
   "receive.unknown_wallet": "Nie można zweryfikować portfela odbiorczego.",
+  "receive.unverified_hint": "To skonfigurowany adres odbiorczy, ale nie udało się zweryfikować jego portfela. Potwierdź odbiorcę przed udostępnieniem.",
+  "receive.unverified_show": "Pokaż niezweryfikowany adres i ofertę",
   "receive.other_wallet": "Ten istniejący adres odbiera do portfela wskazanego powyżej, niezależnie od wybranego portfela wysyłającego.",
   "receive.unavailable": "Brak zweryfikowanej możliwości odbioru. Sprawdź istniejący adres i jego pierwotny portfel w Ustawieniach.",
   "receive.choose_path": "Wybierz sposób płatności",

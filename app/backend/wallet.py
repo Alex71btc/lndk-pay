@@ -1210,7 +1210,8 @@ def router(owner):
         info = await asyncio.to_thread(owner.public_info)
         cfg = owner.load_config()
         backends.selected(cfg, backend_id)
-        origin = owner._known_offer_backend_id(info.offer, cfg)
+        candidates = owner._offer_backend_candidates(info.offer, cfg)
+        origin = next(iter(candidates)) if len(candidates) == 1 else None
         address = info.fallback_address
         local_address = address.lower().endswith('@' + owner.get_lnurl_base_domain().lower()) if address and owner.get_lnurl_base_domain() else False
         lnurl_origin = None
@@ -1225,9 +1226,22 @@ def router(owner):
         aliases = [owner._build_alias_response(name, alias)
                    for name, alias in sorted((cfg.get('aliases') or {}).items())
                    if alias.get('backend_id', backends.LND_ID) == backend_id] if lnurl_enabled and available(backend_id) else []
+        configured_address = str(cfg.get('public_bolt12_address') or '').strip().lower()
+        configured_owner = cfg.get('public_receiving_backend_id')
+        # An existing configured address may be inspected without claiming
+        # ownership. Conflicting provenance must never use this fallback.
+        unverified_display = bool(
+            not candidates
+            and info.offer
+            and info.offer.startswith('lno1')
+            and configured_address
+            and configured_address == info.address.strip().lower()
+            and available(configured_owner)
+        )
         return response({'backend_id': backend_id,
             'standard': {'offer': info.offer, 'address': info.address,
-                         'backend_id': origin, 'available': available(origin)},
+                         'backend_id': origin, 'available': available(origin),
+                         'unverified_display': unverified_display},
             'lnurl': {'address': '' if owner.privacy_mode_enabled() else address,
                       'backend_id': lnurl_origin, 'available': available(lnurl_origin)},
             'aliases': [alias for alias in aliases if alias.get('lnurl_address')],

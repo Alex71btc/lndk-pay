@@ -364,6 +364,54 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.equal(el('receiveStandardValues').all().filter(n=>n.tagName==='img'||n.tagName==='button').length,0);
     el('receiveInvoiceAmount').value='0';await el('receiveInvoiceForm').onsubmit({preventDefault(){}});
     assert.equal(requests.filter(r=>r.url==='/api/create-invoice').length,0);
+    // A configured legacy target remains explicitly unverified.
+    el('walletDialog').dismiss();await tick();
+    receiveOptionsResult=Promise.resolve(response({
+      backend_id:'phoenixd-ui',
+      standard:{
+        offer:'lno1legacy',
+        address:'legacy@example.com',
+        backend_id:null,
+        available:false,
+        unverified_display:true
+      },
+      lnurl:{available:false}
+    }));
+    el('receivePaymentBtn').click();await tick();
+    el('receiveBolt12').onclick();
+
+    const legacyPanel=el('receiveStandardValues');
+    assert.ok(legacyPanel.textContent.includes('receive.unknown_wallet'));
+    assert.ok(!legacyPanel.textContent.includes('receive.walletLND'));
+    assert.ok(!legacyPanel.textContent.includes('receive.walletPhoenixd'));
+
+    const legacyDetails=legacyPanel.all().find(n=>n.tagName==='details');
+    assert.ok(legacyDetails);
+    assert.equal(legacyDetails.open,false);
+    assert.ok(legacyDetails.firstElementChild.textContent.includes('receive.unverified_show'));
+    assert.ok(legacyDetails.textContent.includes('receive.unverified_hint'));
+    assert.equal(legacyDetails.all().filter(n=>n.className==='receiveQr').length,2);
+    assert.ok(legacyDetails.textContent.includes('lno1legacy'));
+    assert.ok(legacyDetails.textContent.includes('legacy@example.com'));
+
+    // Conflicting provenance must not expose receiving QR codes.
+    el('walletDialog').dismiss();await tick();
+    receiveOptionsResult=Promise.resolve(response({
+      backend_id:'phoenixd-ui',
+      standard:{
+        offer:'lno1conflict',
+        address:'conflict@example.com',
+        backend_id:null,
+        available:false,
+        unverified_display:false
+      },
+      lnurl:{available:false}
+    }));
+    el('receivePaymentBtn').click();await tick();
+    el('receiveBolt12').onclick();
+    assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr').length,0);
+    assert.ok(el('receiveStandardValues').textContent.includes('receive.unavailable'));
+    assert.equal(requests.filter(r=>r.url==='/api/create-offer').length,0);
     completed=true;return;
   }
   if(process.argv[3]==='combined-lightning') {

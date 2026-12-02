@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1]
+
+### Fixed
+
+- Improve Receive dialog compatibility with existing BOLT12 offers
+  and BIP353 addresses from older installations.
+- Allow explicitly unverified configured receiving targets to be
+  inspected without claiming wallet ownership.
+- Preserve backend isolation, conflicting-provenance safeguards
+  and existing DNS ownership protections.
+- Refresh browser asset versions to load the updated Receive dialog.
+
+### Validation
+
+- Add backend and frontend regression coverage for legacy receiving
+  addresses and conflicting wallet provenance.
+- Include updated UI translations in all five supported languages.
+
+### Upgrade notes
+
+If an existing Android Companion pairing does not refresh correctly
+after upgrading, pair the device again using a trusted HTTPS server
+address.
+
 ## [0.4.0]
 
 ### Added

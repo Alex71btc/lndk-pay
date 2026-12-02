@@ -687,6 +687,21 @@
     const show=(id,data,entries)=>{
       const panel=$(id);panel.replaceChildren();walletBadge(panel,data.backend_id);
       if(data.backend_id && data.backend_id!==backend) {const warning=document.createElement('p');warning.className='walletWarning';label(warning,'receive.other_wallet');panel.appendChild(warning);}
+      if(id==='receiveStandardValues' && !data.available &&
+         data.unverified_display===true && entries.some(([value])=>value)) {
+        const details=document.createElement('details');
+        const summary=document.createElement('summary');
+        label(summary,'receive.unverified_show');
+        details.appendChild(summary);
+        const warning=document.createElement('p');
+        warning.className='walletWarning';
+        label(warning,'receive.unverified_hint');
+        details.appendChild(warning);
+        for(const [value,key,kind] of entries)
+          if(value) valueBlock(details,value,key,kind);
+        panel.appendChild(details);
+        return;
+      }
       if(!data.available || !entries.some(([value])=>value)) {const missing=document.createElement('p');label(missing,'receive.unavailable');panel.appendChild(missing);return;}
       for(const [value,key,kind] of entries) if(value) valueBlock(panel,value,key,kind);
     };

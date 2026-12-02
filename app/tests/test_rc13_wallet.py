@@ -136,6 +136,64 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(response.json()['lnurl']['backend_id'])
         self.assertFalse(response.json()['lnurl']['available'])
 
+    async def test_legacy_standard_offer_display_without_claiming_ownership(self):
+        self.cfg['public_bolt12_address'] = self.info.address
+        self.cfg['public_receiving_backend_id'] = 'lnd-default'
+
+        for backend in ('lnd-default', PHOENIX):
+            self.cfg['lightning_backend']['active'] = backend
+            response = await self.client.get(
+                '/api/wallet/receive-options',
+                params={'backend_id': backend})
+            self.assertEqual(response.status_code, 200, response.text)
+            standard = response.json()['standard']
+            self.assertIsNone(standard['backend_id'])
+            self.assertFalse(standard['available'])
+            self.assertTrue(standard['unverified_display'])
+            self.assertEqual(standard['offer'], self.info.offer)
+            self.assertEqual(standard['address'], self.info.address)
+
+    async def test_legacy_display_rejects_mismatched_address(self):
+        self.cfg['public_bolt12_address'] = 'different@example.com'
+        self.cfg['public_receiving_backend_id'] = 'lnd-default'
+        response = await self.client.get(
+            '/api/wallet/receive-options',
+            params={'backend_id': 'lnd-default'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()['standard']['unverified_display'])
+
+    async def test_legacy_display_rejects_conflicting_provenance(self):
+        self.cfg['public_bolt12_address'] = self.info.address
+        self.cfg['public_receiving_backend_id'] = 'lnd-default'
+        self.cfg['aliases'] = {
+            'conflict': {
+                'last_offer': self.info.offer,
+                'backend_id': PHOENIX
+            }
+        }
+        with owner._db_conn() as db:
+            db.execute(
+                'INSERT INTO backend_objects VALUES (?,?,?)',
+                ('offer', self.info.offer, 'lnd-default'))
+        response = await self.client.get(
+            '/api/wallet/receive-options',
+            params={'backend_id': 'lnd-default'})
+        self.assertEqual(response.status_code, 200, response.text)
+        standard = response.json()['standard']
+        self.assertIsNone(standard['backend_id'])
+        self.assertFalse(standard['available'])
+        self.assertFalse(standard['unverified_display'])
+
+    async def test_legacy_display_rejects_unavailable_receiving_backend(self):
+        self.cfg['public_bolt12_address'] = self.info.address
+        self.cfg['public_receiving_backend_id'] = PHOENIX
+        self.cfg['lightning_backend']['phoenixd']['paused'] = True
+        response = await self.client.get(
+            '/api/wallet/receive-options',
+            params={'backend_id': 'lnd-default'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()['standard']['unverified_display'])
+
     async def test_receive_options_respect_alias_provenance_and_privacy_mode(self):
         self.cfg['aliases'] = {'lnurl': {'backend_id': 'lnd-default'}}
         response = await self.client.get('/api/wallet/receive-options', params={'backend_id': 'lnd-default'})
