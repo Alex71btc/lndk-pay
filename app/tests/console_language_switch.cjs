@@ -5,7 +5,6 @@ const {readFileSync} = require("node:fs");
 const vm = require("node:vm");
 const {tags, scripts} = JSON.parse(readFileSync(0, "utf8"));
 const requests = [];
-const draws = [];
 const ready = [];
 const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 function element(attrs = {}) {
@@ -15,7 +14,9 @@ function element(attrs = {}) {
   }
   return {
     attrs, dataset, value: attrs.value || "", textContent: "", handlers: {}, children: [],
-    classList: { toggle() {} }, style: {},
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    classList: { toggle() {}, remove() {} }, style: {},
     getAttribute(name) {
       return name.startsWith("data-") ? dataset[dataKey(name)] : attrs[name];
     },
@@ -24,13 +25,16 @@ function element(attrs = {}) {
     replaceChildren(...children) { this.children = children; },
     appendChild(child) { this.children.push(child); },
     querySelectorAll() { return []; },
+    focus() {}, select() {}, setSelectionRange() {}, remove() {},
   };
 }
 const elements = tags.map(element);
 const byId = id => elements.find(el => el.attrs.id === id);
 const doc = {
   readyState: "loading", documentElement: {}, createElement: () => element(),
+  execCommand() { return false; },
   getElementById: byId,
+  querySelector() { return null; },
   querySelectorAll(selector) {
     const match = selector.match(/^\[(data-[\w-]+)\]$/);
     return match ? elements.filter(el => Object.hasOwn(el.dataset, dataKey(match[1]))) : [];
@@ -39,8 +43,11 @@ const doc = {
 };
 const store = new Map();
 const windowEvents = {};
+const clipboard = [];
 const tab = vm.createContext({
-  document: doc, navigator: {languages: ["de-DE"]}, URLSearchParams,
+  document: doc, navigator: {languages: ["de-DE"], clipboard: {
+    async writeText(value) { clipboard.push(value); },
+  }}, URLSearchParams, isSecureContext: true,
   location: {search: "", origin: "http://localhost"}, console,
   addEventListener(name, callback) { (windowEvents[name] ||= []).push(callback); },
   dispatchEvent(event) { for (const callback of windowEvents[event.type] || []) callback(event); },
@@ -48,10 +55,6 @@ const tab = vm.createContext({
   localStorage: {getItem: k => store.get(k), setItem: (k, v) => store.set(k, v)},
   fetch(url, options) { requests.push({url, options}); return new Promise(() => {}); },
   setTimeout: () => 1, clearTimeout() {},
-  QRCode: class {
-    static CorrectLevel = {L: 1};
-    constructor(el, options) { draws.push(options.text); }
-  },
 });
 tab.window = tab;
 for (const code of scripts) vm.runInContext(code, tab);
@@ -81,8 +84,11 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("saveSetupBtn").textContent, label);
   assert.equal(selects[1].value, code);
   assert.equal(doc.documentElement.lang, code);
+  assert.equal(byId("addressBox").getAttribute("title"), tab.__t("manager.click_to_copy"));
+  assert.equal(byId("fallbackAddressBox").getAttribute("title"), tab.__t("manager.click_to_copy"));
   assert.equal(byId("qrModeBadge").textContent, tab.__t("qr.offer"));
   assert.equal(byId("qrValueText").textContent, offer);
+    assert.equal(byId("managerQrImage").src, "/api/qr/" + offer);
   assert.equal(byId("verifyAliasDnsBtn").disabled, true);
   assert.equal(byId("verifyAliasDnsBtn").textContent, tab.__t("bip353.verify.checking"));
   assert.equal(byId("statusBar").textContent, tab.__t("alias.created", {name: "<example>"}));
@@ -103,4 +109,33 @@ for (const code of ["en", "de", "es", "fr", "pl"]) {
   );
 }
 assert.equal(requests.length, pending, "Switching language must never issue an API request");
-assert.deepEqual(draws, [offer], "Switching language must not replace the current QR code");
+assert.equal(byId("managerQrImage").src, "/api/qr/" + offer);
+byId("qrBox").handlers.click();
+assert.equal(byId("managerQrDialog").open, true);
+assert.equal(byId("managerQrLargeImage").src, "/api/qr/" + offer);
+byId("managerQrCloseBtn").handlers.click();
+assert.equal(byId("managerQrDialog").open, false);
+
+const lnurlAddress = "tip@fallback.example.test";
+tab.showAliasAddressQr("tip", lnurlAddress);
+assert.equal(tab.getActiveQrValue(), lnurlAddress);
+assert.equal(byId("qrModeBadge").textContent, tab.__t("list.lightning_qr"));
+assert.equal(byId("qrValueText").dataset.paymentType, "payment_address");
+const bip353Address = "tip@example.test";
+tab.showAliasAddressQr("tip", bip353Address, "bip353_address");
+assert.equal(tab.getActiveQrValue(), bip353Address);
+assert.equal(byId("qrModeBadge").textContent, tab.__t("list.bip353_qr"));
+assert.equal(byId("managerQrLargeImage").src, "/api/qr/" + encodeURIComponent(bip353Address));
+
+(async () => {
+  // An unrelated async update can change the preview while the dialog is open.
+  tab.renderQrForValue("lno1later", "offer");
+  await byId("managerQrCopyImage").handlers.click();
+  assert.deepEqual(clipboard, [bip353Address]);
+  assert.equal(byId("managerQrStatus").className, "statusBar show ok");
+  assert.equal(byId("managerQrStatus").textContent, tab.__t("toast.copied_address", {address: bip353Address}));
+  tab.navigator.clipboard.writeText = async () => { throw new Error("Permission denied"); };
+  await byId("managerQrCopyBtn").handlers.click();
+  assert.equal(byId("managerQrStatus").className, "statusBar show error");
+  assert.equal(byId("managerQrStatus").textContent, tab.__t("toast.copy_failed"));
+})().catch(error => { console.error(error); process.exitCode = 1; });

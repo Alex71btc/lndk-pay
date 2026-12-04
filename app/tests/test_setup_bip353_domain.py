@@ -32,6 +32,28 @@ class Bip353SetupValidationTests(unittest.TestCase):
 
 
 class Bip353SetupSaveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_setup_can_enable_lnurl_without_bip353_or_cloudflare(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(config, 'CONFIG_PATH', str(Path(root) / 'config.json')),
+            patch.object(backend, '_is_pay_ui_enabled', return_value=False),
+            patch.object(backend, '_cloudflare_lookup_txt_records', AsyncMock()) as dns,
+            patch.object(backend, '_create_bound_offer', AsyncMock()) as offer,
+        ):
+            payload = {
+                'public_bolt12_address': '', 'bip353_base_domain': '', 'dns_mode': 'none',
+                'lnurl_base_domain': 'ln.example', 'lnurl_base_url': 'https://ln.example',
+            }
+            await backend.set_setup_config(payload, object())
+            self.assertEqual(config.load_config()['public_bolt12_address'], '')
+            self.assertTrue(backend._lnurl_registration_configured())
+            config.save_config({**config.load_config(), 'public_bolt12_address': 'merchant@example.com'})
+            with self.assertRaises(HTTPException):
+                await backend.set_setup_config(payload, object())
+            self.assertEqual(config.load_config()['public_bolt12_address'], 'merchant@example.com')
+            dns.assert_not_awaited()
+            offer.assert_not_awaited()
+
     async def test_legacy_save_preserves_aliases_and_separate_fallback_domain(self):
         with tempfile.TemporaryDirectory() as root, patch.object(config, 'CONFIG_PATH', str(Path(root)/'config.json')):
             aliases = {'coffee': {'published': True, 'last_offer': 'lno1existing',

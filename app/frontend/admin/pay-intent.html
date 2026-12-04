@@ -85,14 +85,15 @@
     for (const [marker, attribute] of Object.entries(attributes)) {
       for (const element of elements(root, `[${marker}]`)) {
         const key = element.getAttribute(marker);
+        const namespace = element.closest?.("[data-i18n-scope]")?.getAttribute("data-i18n-scope") || scope;
         // Keep the reviewed inline copy (or existing accessibility attribute)
         // when a stale catalog does not contain this key. Never paint a raw
         // identifier such as "companion.title" into the interface.
-        if (translationTemplate(key) === null) continue;
+        if (translationTemplate(key, namespace) === null) continue;
         let values = {};
         try { values = JSON.parse(element.getAttribute("data-i18n-params") || "{}"); }
         catch (_) { /* Leave unresolved placeholders visible for diagnostics. */ }
-        const value = translate(key, values);
+        const value = translate(key, values, namespace);
         if (attribute) element.setAttribute(attribute, value);
         else element.textContent = value;
       }
@@ -217,16 +218,14 @@ Bolt12I18n.use("intent");
       main {
         max-width: 36rem;
       }
-      a {
-        color: #f7931a;
-      }
     </style>
-  </head>
+    <link rel="stylesheet" href="/assets/buttons.css?rev=2">
+</head>
   <body>
     <main>
       <h1>BOLT12 Pay</h1>
       <p id="status" data-i18n="intent.opening">Opening the payment form…</p>
-      <p><a href="/pay" data-i18n="intent.openForm">Open payment form</a></p>
+      <p><a class="btn secondary" href="/pay" data-i18n="intent.openForm">Open payment form</a></p>
     </main>
     <script>
       (() => {

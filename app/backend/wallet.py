@@ -1241,7 +1241,7 @@ def router(owner):
         if local_address:
             try:
                 alias = owner._resolve_lnurl_alias(address.split('@')[0], cfg)
-                lnurl_origin = alias.get('backend_id') or owner._public_receiving_backend_id(cfg)
+                lnurl_origin = alias.get('backend_id', owner._public_receiving_backend_id(cfg))
             except HTTPException:
                 pass  # Retired, deleted or unavailable aliases are not receiving targets.
         available = lambda identifier: bool(identifier and backends.can_issue_public_invoice(cfg, identifier))
@@ -1279,7 +1279,10 @@ def router(owner):
             'lnurl': {'address': '' if owner.privacy_mode_enabled() else address,
                       'backend_id': lnurl_origin, 'available': available(lnurl_origin)},
             'aliases': [alias for alias in aliases if alias.get('lnurl_address')],
-            'alias_creation_available': lnurl_enabled and available(backend_id)})
+            'alias_creation_available': (
+                lnurl_enabled and owner._lnurl_registration_configured() and available(backend_id)
+                and (backend_id != backends.LND_ID or owner._lnd_is_configured())
+            )})
 
     @routes.post('/receive')
     async def receive(payload: BackendRequest, request: Request):

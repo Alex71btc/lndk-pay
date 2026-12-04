@@ -52,9 +52,9 @@ assert.equal(target.children[0].children.length,2,'empty channels do not fabrica
         self.assertEqual(result.returncode,0,result.stderr)
 
     def test_toast_overrides_console_horizontal_button_layout(self):
-        console = (ROOT / 'app/frontend/public/index.html').read_text()
+        buttons = (ROOT / 'app/assets/buttons.css').read_text()
         css = (ROOT / 'app/assets/payment-notifications.css').read_text()
-        self.assertRegex(console, r'button, a\.btn\s*\{[^}]*display:\s*inline-flex')
+        self.assertRegex(buttons, r'button:not\([^}]+\.paymentToast')
         rule = re.search(r'\.paymentToastRegion \.paymentToast\s*\{([^}]+)', css)[1]
         self.assertIn('display:flex',rule)
         self.assertIn('flex-direction:column',rule)

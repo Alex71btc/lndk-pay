@@ -174,9 +174,14 @@ amountInput.value = '123';
 
   const decodeRequests = [];
   let finishDecode;
+  document.cookie = "csrf_token=fixture";
+  vm.runInContext(`offerTools = window.Bolt12OfferTools.connect({
+    setStatus, readJsonOrThrow, errorToMessage, showErrorDetail, getCookie, copyText,
+  });`, tab);
   tab.fetch = (url, options) => {
     assert.equal(url, "/api/decode-offer");
     assert.equal(options.method, "POST");
+    assert.equal(options.headers["X-CSRF-Token"], "fixture");
     decodeRequests.push(JSON.parse(options.body).offer);
     return new Promise(resolve => {
       finishDecode = raw_output => resolve({
@@ -198,7 +203,7 @@ amountInput.value = '123';
 
   decodeInput.value = "lno1manual";
   assert.deepEqual(decodeRequests, ["lno1scanned"]);
-  const manualDecode = byId("decodeBtn").handlers.get("click")();
+  const manualDecode = byId("decodeBtn").handlers.get("click")({preventDefault() {}});
   assert.deepEqual(decodeRequests, ["lno1scanned", "lno1manual"]);
   finishDecode("Manual offer details");
   await manualDecode;

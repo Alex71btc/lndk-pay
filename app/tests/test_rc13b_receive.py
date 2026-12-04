@@ -17,6 +17,7 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(backends, 'CONFIG_LOCK', asyncio.Lock()))
         self.enterContext(patch.object(owner, '_CLOUDFLARE_RATE_LIMITS', {}))
         self.enterContext(patch.object(owner, 'get_bip353_base_domain', return_value='example.com'))
+        self.enterContext(patch.object(owner, 'get_lnurl_base_url', return_value='https://example.com'))
         def save(cfg):
             self.cfg.clear()
             self.cfg.update(copy.deepcopy(cfg))
@@ -588,19 +589,21 @@ class ReceiveFrontendTests(unittest.TestCase):
     def test_browser_pairing_requires_https_and_builds_the_existing_secure_link(self):
         import subprocess
         from pathlib import Path
-        html = (Path(__file__).resolve().parents[1] / 'frontend/admin/index.html').read_text()
-        start = html.index('      async function createCompanionPairing()')
-        stop = html.index('      async function completeCompanionBrowserPairing()', start)
+        html = (Path(__file__).resolve().parents[1] / 'assets/shared-tools.js').read_text()
+        start = html.index('    async function createCompanionPairing()')
+        stop = html.index('    async function completeCompanionBrowserPairing()', start)
         script = r'''
 const assert=require('node:assert/strict');
 const messages=[],requests=[],codes=[];
-const window={location:{protocol:'http:',origin:'http://local'},__t:key=>key};
+const window={location:{protocol:'http:',origin:'http://local'}};
+const t=key=>key;
 const createCompanionPairingBtn={},openCompanionPairingLink={dataset:{}},companionPairingQr={},companionPushStatus={dataset:{}};
 let companionPairingExpiryTimer=null;
 const setStatus=(...message)=>messages.push(message),getCookie=()=> 'fixture',errorToMessage=error=>error.message;
 const fetch=async(path,options)=>{requests.push({path,options});return {ok:true};};
 const readJsonOrThrow=async()=>({pairing_token:'fixture-token',vapid_public_key:'fixture-vapid',expires_at:Date.now()/1000+600});
 class QRCode {static CorrectLevel={M:1};constructor(target,options){codes.push(options.text);}}
+const loadQrLibrary=async()=>QRCode;
 const setTimeout=()=>1,clearTimeout=()=>{};
 ''' + html[start:stop] + r'''
 (async()=>{

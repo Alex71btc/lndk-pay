@@ -77,12 +77,12 @@ class CompanionVersionTests(unittest.TestCase):
                     client.close()
 
     def test_browser_warning_distinguishes_legacy_unknown_ready_and_disabled_devices(self):
-        html=(Path(__file__).resolve().parents[1]/'frontend/admin/index.html').read_text()
-        source=html[html.index('      function companionVersionInfo('):html.index('      async function loadCompanionDevices(')]
+        html=(Path(__file__).resolve().parents[1]/'assets/shared-tools.js').read_text()
+        source=html[html.index('    function companionVersionInfo('):html.index('    async function loadCompanionDevices(')]
         script="""
 const assert=require('node:assert/strict');
 const companionRequirements={onchain_min_version:'1.2.0'};
-const window={__t:(key,params={})=>key+JSON.stringify(params)};
+const t=(key,params={})=>key+JSON.stringify(params);
 const escapeContactHtml=value=>String(value).replaceAll('<','&lt;').replaceAll('>','&gt;');
 const formatHistoryDate=()=>'';
 const notice={hidden:true,innerHTML:'',replaceChildren(){this.innerHTML=''}};

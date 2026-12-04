@@ -1,0 +1,266 @@
+.managerPage {
+  --manager-address-color: #a476e0;
+  position: relative;
+  align-self: start;
+  max-width: 1180px;
+  padding: clamp(16px, 2.4vw, 28px);
+}
+
+.managerPage > .pageHeaderTools {
+  position: absolute;
+  inset: 20px 24px auto auto;
+  justify-content: flex-end;
+  z-index: 20;
+}
+.managerPage .headerNavPanel { width: min(280px, calc(100vw - 54px)); }
+
+.managerHero {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 1px clamp(12px, 2.2vw, 24px);
+  padding-right: 180px;
+}
+
+.managerBrand { grid-row: span 2; justify-self: start; line-height: 0; }
+.managerBrand img {
+  display: block;
+  width: clamp(72px, 8vw, 105px);
+  height: auto;
+  filter: drop-shadow(0 3px 12px rgba(0, 0, 0, .26));
+}
+
+.managerHero h1 { align-self: end; margin: 0 0 4px; font-size: clamp(1.45rem, 3.2vw, 2.15rem); }
+.managerIntro { align-self: start; margin: 0; line-height: 1.5; }
+.managerHeading { margin: 0; font-size: 1.17rem; line-height: 1.25; }
+.managerPage .section { margin-top: 16px; padding: 18px; }
+
+.managerPage .standardReceive {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px clamp(14px, 3vw, 36px);
+  width: min(100%, 660px);
+  padding: 4px 16px 16px;
+  margin-inline: auto;
+}
+
+.standardReceiveHeading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 12px; }
+.standardReceiveRow { margin-top: 6px; }
+.standardReceiveLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: .8rem;
+}
+.standardReceive .managerWallet { font-size: .78rem; font-weight: 550; }
+
+.managerPage .addressValue {
+  display: block;
+  width: 100%;
+  min-height: 39px;
+  padding: 8px 11px;
+  background: #0c1322;
+  border-radius: 11px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.managerPage .addressValue.active { border-color: rgba(247, 147, 26, .55); }
+.managerQrPreview { display: grid; justify-items: center; gap: 5px; }
+.managerPage .managerQrButton {
+  flex: none;
+  width: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: #fff;
+  cursor: zoom-in;
+}
+
+.managerQrButton img { display: block; width: 132px; height: 132px; }
+.managerQrActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 5px; }
+.managerQrPreview .modeBadge { width: fit-content; max-width: 100%; padding: 3px 7px; font-size: .78rem; }
+.managerQrDialog {
+  width: min(460px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  color: var(--text);
+  background: var(--card);
+  text-align: center;
+}
+
+.managerQrDialog::backdrop { background: rgba(0, 0, 0, .68); }
+.managerQrDialog .managerQrCopyImage {
+  display: block; margin: 12px auto; padding: 0;
+  width: min(100%, 380px, calc(100dvh - 180px));
+  border: 0; border-radius: 8px; background: #fff; cursor: copy;
+}
+.managerQrDialog img { display: block; width: 100%; height: auto; border-radius: inherit; }
+.managerQrStatus { position: absolute; inset: 14px 14px auto; background-color: #121a2b; }
+.managerQrStatus.ok {
+  background: #223b31;
+}
+.managerQrStatus.error {
+  background: #3a232c;
+}
+.managerQrDialogControls { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.managerQrButton img, .managerQrDialog img { image-rendering: pixelated; }
+
+.managerPage .managerAddresses {
+  border-color: rgba(247, 147, 26, .38);
+  background: linear-gradient(180deg, rgba(247, 147, 26, .08), rgba(255, 255, 255, .02));
+}
+
+.managerAddressHeader, .managerTitleGroup { display: flex; align-items: center; gap: 9px 12px; }
+.managerAddressHeader { justify-content: space-between; flex-wrap: wrap; margin-bottom: 14px; }
+.managerTitleGroup .managerHeading { color: #ffd9a3; }
+.managerTitleIcon { display: block; width: 39px; height: 39px; flex: none; }
+.managerAddressIntro { margin: 3px 0 0; font-size: .88rem; line-height: 1.4; }
+.managerActiveWallet { margin: 0; }
+.managerActiveWallet:empty { display: none; }
+.managerActiveWallet > span:has(> a) { flex-basis: auto !important; margin: 0 !important; }
+.managerActiveWallet > span > a { display: inline-flex; align-items: center; min-height: 32px; }
+#aliasManagerTitle { scroll-margin-block-start: 16px; }
+
+.managerAddressFields, .managerAddressOptionalFields, .managerInvoiceFields, .managerCustomQr { display: grid; gap: 10px 12px; }
+.managerAddressFields { grid-template-columns: minmax(0, 1fr) minmax(0, 2.17fr); }
+.managerAddressOptionalFields { grid-template-columns: minmax(0, 1.35fr) minmax(0, .82fr); }
+.managerAddressOptions > summary { display: none; }
+.managerInvoiceFields { grid-template-columns: minmax(0, .65fr) minmax(0, 1fr); }
+.managerCustomQr { grid-template-columns: minmax(0, .72fr) minmax(0, 1fr) auto; align-items: center; }
+.managerPage :is(.managerAddressFields, .managerAddressDetail) :is(input, select) { min-height: 43px; padding: 9px 11px; border-radius: 11px; }
+.managerPage .label { font-size: .91rem; margin-bottom: 5px; }
+.managerControls { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 11px; }
+.managerCreateActions > summary { display: none; }
+.managerAdditionalActions { display: flex; flex-wrap: wrap; gap: 8px; }
+.managerControls :is(button, a.btn), .managerQrActions button, .managerQrDialogControls button,
+.managerPage .aliasActions button, .managerCustomQr button {
+  width: auto;
+  min-width: 0;
+}
+.aliasPrimaryActions button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.aliasPrimaryActions svg {
+  flex: none; width: 13px; height: 13px; fill: none; stroke: currentColor;
+  stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round;
+}
+.managerPage :is(button, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.managerAddressFooter { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; }
+.managerAddressHint { flex: 1 1 280px; margin: 0; font-size: .86rem; line-height: 1.4; }
+.setupPrivacy fieldset { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.setupPrivacy label, .aliasPrivacySwitch {
+  display: inline-flex; align-items: center; gap: 8px; font-size: .88rem; cursor: pointer;
+}
+.setupPrivacy input { width: auto; margin: 0; accent-color: var(--accent); }
+.setupPrivacy .hint { margin: 4px 0 10px; }
+.setupPrivacy button { width: auto; }
+.aliasPrivacySwitch { gap: 6px; color: var(--muted); font-size: .8rem; }
+:is(.aliasPrivacySwitch, .setupQrSwitch) input {
+  appearance: none; flex: none; width: 31px; height: 18px; padding: 0; margin: 0;
+  border: 1px solid #53617b; border-radius: 99px; cursor: pointer;
+  background: #192437 radial-gradient(circle at 8px center, #b6c1d5 4px, transparent 4.5px);
+}
+:is(.aliasPrivacySwitch, .setupQrSwitch) input:checked { border-color: #edaa5b; background: #62401c radial-gradient(circle at 22px center, #ffd29c 4px, transparent 4.5px); }
+:is(.aliasPrivacySwitch, .setupQrSwitch) input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:is(.aliasPrivacySwitch, .setupQrSwitch) input:disabled { opacity: .65; }
+.managerPage .aliasList { margin-top: 13px; gap: 11px; align-items: start; }
+.managerPage .aliasItem { min-width: 0; padding: 13px; border-radius: 14px; }
+.managerPage .aliasTop { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }
+.managerPage .aliasTitle { margin: 0; font-size: .98rem; font-weight: 550; overflow-wrap: anywhere; }
+.aliasProtocol { color: var(--muted); font-size: .83rem; }
+.aliasBadges { display: flex; flex-direction: column; align-items: flex-end; gap: 4px 8px; }
+.managerPage .aliasMeta { margin-top: 5px; font-size: .88rem; line-height: 1.4; overflow-wrap: anywhere; }
+.managerPage .aliasActions { gap: 6px; margin-top: 9px; }
+.managerPage .aliasStatus { padding: 3px 8px; line-height: 1.4; }
+.managerWallet { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; font-weight: 650; font-size: .83rem; color: var(--muted); }
+.managerWallet img { width: 29px; height: 19px; object-fit: contain; }
+.managerWallet[data-backend="lnd"] { color: #cbb3ed; }
+.managerWallet[data-backend="phoenixd"] { color: #f0ad57; }
+.managerWallet[data-backend="phoenixd"] img { width: 18px; }
+.managerPage .aliasMore { margin-top: 9px; }
+.managerPage .aliasMore summary { font-size: .86rem; color: var(--muted); cursor: pointer; }
+
+.managerAddressDetails {
+  display: grid; gap: 5px; margin-top: 13px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+.managerAddressDetail > summary { cursor: pointer; color: var(--muted); font-size: .85rem; padding: 5px 0; }
+.managerAddressDetail[open] > summary { margin-bottom: 8px; }
+.managerAddressDetail .managerControls + label { margin-top: 10px; }
+@media (max-width: 700px), (pointer: coarse) {
+  .managerAddressDetail > summary { align-content: center; min-height: 44px; }
+}
+.managerCustomQr + .hint { margin: 8px 0 14px; }
+
+@media (min-width: 920px) and (pointer: fine) {
+  .managerPage .aliasList { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 760px) {
+  .managerPage > .pageHeaderTools { position: relative; inset: auto; margin-bottom: 5px; }
+  .managerHero { padding-right: 0; }
+  .managerBrand { grid-row: auto; }
+  .managerBrand img { width: 68px; }
+  .managerHero h1 { align-self: center; }
+  .managerIntro { grid-column: 1 / -1; margin-top: 5px; font-size: .92rem; }
+}
+
+@media (max-width: 700px), (pointer: coarse) {
+  .managerPage .section { margin-top: 12px; padding: 13px; }
+  .managerAddressFields, .managerAddressOptionalFields, .managerInvoiceFields, .managerCustomQr { grid-template-columns: 1fr; }
+  .managerAddressHeader { margin-bottom: 9px; }
+  .managerAddressFields { gap: 8px; }
+  .managerAddressOptions > summary { display: list-item; padding: 5px 0; font-size: .9rem; color: var(--muted); cursor: pointer; }
+  .managerAddressOptions[open] > summary { margin-bottom: 5px; }
+  .managerCreateActions > summary {
+    display: flex; align-items: center; justify-content: center; list-style: none;
+  }
+  .managerCreateActions > summary::-webkit-details-marker { display: none; }
+  .managerCreateActions[open] { flex-basis: 100%; }
+  .managerCreateActions[open] > summary { width: fit-content; margin-bottom: 8px; }
+  .managerAddresses:has(.managerCreateActions:not([open])) .managerAddressHint { display: none; }
+  .managerAddressFooter { margin-top: 6px; }
+  .managerPage .aliasList { margin-top: 10px; }
+  .managerPage .aliasTop { grid-template-columns: minmax(0, 1fr); }
+  .aliasBadges { flex-flow: row wrap; align-items: center; }
+  .aliasBadges .aliasPrivacySwitch { order: 1; margin-inline-start: auto; }
+  .setupPrivacy label, .aliasPrivacySwitch { min-height: 44px; }
+  .managerQrButton img { width: 112px; height: 112px; }
+}
+
+.managerPage :is(.standardAddressValue, .aliasAddressValue) {
+  width: auto; max-width: 100%; min-height: 30px; padding: 1px 0; border: 0; background: none;
+  border-radius: 4px; color: var(--muted); text-align: left;
+  font-size: .875rem; font-weight: 450; overflow-wrap: anywhere; word-break: normal;
+}
+.managerPage :is(.standardAddressValue, .aliasAddressValue):enabled {
+  color: var(--manager-address-color);
+  cursor: pointer;
+  text-decoration: none;
+}
+.managerPage :is(.standardAddressValue, .aliasAddressValue):enabled:is(:hover, :focus-visible) {
+  color: color-mix(in srgb, var(--manager-address-color) 76%, white);
+  background: transparent;
+}
+.managerQrDialog .qrCopyValue { width: auto; max-width: 100%; padding: 4px 8px; background: none; border: 0; cursor: copy; overflow-wrap: anywhere; }
+.managerPage .aliasDestructiveActions { border-top: 1px solid var(--border); padding-top: 8px; }
+@media (max-width: 700px), (pointer: coarse) {
+  .managerPage :is(.standardAddressValue, .aliasAddressValue), .managerQrDialog .qrCopyValue { min-height: 44px; }
+}
+@media (max-width: 460px) {
+  .managerPage .standardReceive { grid-template-columns: minmax(0, 1fr); }
+  .standardReceiveAddresses { width: 100%; }
+}
+
+#managerToolsTitle { scroll-margin-block-start: 16px; }
+.managerToolsShortcut {
+  grid-column: 2; justify-self: start;
+  margin-top: 5px;
+}
+@media (max-width: 760px) {
+  .managerToolsShortcut { grid-column: 1 / -1; }
+}

@@ -15,12 +15,77 @@ def run(script):
 
 
 class BackendUiTests(unittest.TestCase):
+    def test_create_and_decode_use_shared_handlers_and_backend(self):
+        source = (APP / 'assets/shared-offer-tools.js').read_text()
+        run(r'''
+const assert = require('node:assert/strict');
+const ids = ['createOfferBtn','amountInput','messageInput','historyCreateOfferForm',
+  'historyCreateOfferBtn','historyOfferAmount','historyOfferDescription','historyDecodeOfferForm',
+  'historyDecodeBtn','historyDecodeInput','historyDecodeOutput','decodeBtn','decodeInput','decodeOutput','historyList'];
+function element() {
+  return {value:'', disabled:false, dataset:{}, events:{},
+    matches(selector){assert.equal(selector,':disabled');return this.disabled;},
+    addEventListener(type, cb){assert.equal(this.events[type],undefined);this.events[type]=cb;},
+    reportValidity(){return true;}, appendChild(){}};
+}
+const nodes = Object.fromEntries(ids.map(id => [id, element()]));
+const document = {getElementById: id => nodes[id] || null, createElement: element};
+const window = {Bolt12I18n:{t: key => key}, LightningBackend:{id:'phoenixd-test'}, addEventListener(){}};
+const requests=[], current=[], copied=[];
+let completeCreate;
+async function fetch(url, options) {
+  requests.push([url,options?.body ? JSON.parse(options.body) : null]);
+  if (options?.method==='POST') assert.equal(options.headers['X-CSRF-Token'],'fixture');
+  if (url==='/api/create-offer') return new Promise(resolve => {
+    completeCreate=()=>resolve({offer:'lno1fixture'});
+  });
+  if (url==='/api/history') return {items:[]};
+  if (url==='/api/decode-offer') return {raw_output:'{"description":"fixture"}'};
+  throw new Error('Unexpected request: '+url);
+}
+''' + source + r'''
+(async()=>{
+  const component = window.Bolt12OfferTools.connect({
+    setStatus(){}, readJsonOrThrow: response => response, errorToMessage: error => error.message,
+    showErrorDetail: assert.fail, getCookie: ()=>'fixture', copyText: value=>copied.push(value),
+    onPrimaryOfferCreated: value=>current.push(value),
+  });
+  const event={preventDefault(){}};
+  nodes.historyOfferDescription.value=' Shared ';
+  const first = nodes.historyCreateOfferForm.events.submit(event);
+  assert.equal(nodes.createOfferBtn.disabled,true);
+  await nodes.createOfferBtn.events.click(event);
+  assert.deepEqual(requests,[['/api/create-offer',
+    {backend_id:'phoenixd-test', amount:null, description:'Shared', save_history:true}]]);
+  completeCreate();
+  await first;
+  assert.deepEqual(requests.at(-1),['/api/history',null]);
+  assert.deepEqual(current,[]);
+  assert.equal(nodes.createOfferBtn.disabled,false);
+  window.LightningBackend.id='lnd-default';
+  nodes.amountInput.value='25';
+  const second=nodes.createOfferBtn.events.click(event);
+  assert.deepEqual(requests.at(-1),['/api/create-offer',
+    {backend_id:'lnd-default',amount:25,description:'BOLT12 Pay',save_history:true}]);
+  completeCreate();
+  await second;
+  assert.deepEqual(current,['lno1fixture']);
+  nodes.historyDecodeInput.value='lightning:lno1fixture';
+  nodes.historyDecodeOfferForm.events.submit(event);
+  await new Promise(setImmediate);
+  assert.deepEqual(requests.at(-1),['/api/decode-offer',{backend_id:'lnd-default',offer:'lno1fixture'}]);
+  await nodes.historyDecodeOutput.events.click();
+  assert.deepEqual(copied,['{"description":"fixture"}']);
+  nodes.decodeInput.value='https://fixture.test/?lno=lno1fixture';
+  await component.decodePrimary();
+  assert.deepEqual(requests.at(-1),['/api/decode-offer',{backend_id:'lnd-default',offer:'lno1fixture'}]);
+  assert.equal(nodes.decodeOutput.value,'{"description":"fixture"}');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+''')
+
     def test_offer_origins_survive_backend_switch_and_all_five_languages(self):
-        html = (APP/'frontend/admin/index.html').read_text()
-        render = html[html.index('      function renderOfferHistoryItems('):
-                      html.index('      async function readJsonOrThrow(',html.index('      function renderOfferHistoryItems('))]
-        console = (APP/'frontend/public/index.html').read_text()
-        origin = console[console.index('    function showOfferOrigin('):console.index("    let currentLnurl = '';")]
+        html = (APP/'assets/shared-offer-tools.js').read_text()
+        render = re.search(r'^    function renderOfferHistoryItems\(.*?^    }', html, re.MULTILINE | re.DOTALL).group()
         catalogs = {language:json.loads((APP/'i18n/pay'/f'{language}.json').read_text())
                     for language in ('en','de','es','fr','pl')}
         run(r'''
@@ -30,14 +95,13 @@ let language='en';
 const node=()=>({children:[],dataset:{},style:{},appendChild(child){this.children.push(child);},
   append(...children){this.children.push(...children);},addEventListener(){},
   set innerHTML(value){this.children=[];}});
-const historyList=node(),originNode=node();
-const document={createElement:node,getElementById:()=>originNode};
+const historyList=node();
+const document={createElement:node};
 const window={LightningBackend:{id:'lnd-default'},__t:(key,params={})=>
   (catalogs[language][key]||key).replace(/\{(\w+)\}/g,(_,name)=>params[name])};
-const setLabel=(element,key,params)=>{element.dataset.i18n=key;element.dataset.i18nParams=JSON.stringify(params);
-  element.textContent=window.__t(key,params);};
 const formatHistoryDate=value=>value;
-''' + render + origin + r'''
+const t=window.__t, onUsePay=()=>{}, onQr=()=>{};
+''' + render + r'''
 const items=[{id:'legacy',offer:'lno1old'}, {id:'phoenix',offer:'lno1phoenix',backend_id:'phoenixd-original'}];
 for(language of Object.keys(catalogs)) {
   for(const active of ['lnd-default','phoenixd-different']) {
@@ -50,11 +114,6 @@ for(language of Object.keys(catalogs)) {
       assert.equal(historyList.children[index].children[0].textContent.split(marker).length-1,1);
     }
   }
-  showOfferOrigin('Phoenixd');showOfferOrigin('Phoenixd');
-  assert.equal(originNode.hidden,false);
-  assert.equal(originNode.textContent,window.__t('history.original_backend',{backend:'Phoenixd'}));
-  assert.deepEqual(JSON.parse(originNode.dataset.i18nParams),{backend:'Phoenixd'});
-  showOfferOrigin('');assert.equal(originNode.hidden,true);
 }
 ''')
 

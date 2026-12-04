@@ -59,6 +59,8 @@ for(const id of ['receivePaymentBtn','payOfferInput','payAmountInput','walletSig
       'walletActivityExportStatus','txHistoryList','walletLightningTransfers','txHistoryWallet','txHistorySearchInput','txHistorySection']){const el=new Element();el.id=id;body.appendChild(el);}
 for(const value of ['eur','usd']){const el=new Element('option');el.value=value;nodes.get('walletCurrency').appendChild(el);}
 const document={body,documentElement:new Element('html'),hidden:false,cookie:'csrf_token=fixture',getElementById:id=>body.all().find(el=>el.id===id&&el.isConnected)||null,createElement:tag=>new Element(tag),
+  querySelector:selector=>selector.includes("QrDialog[open]") || selector.includes("receiveQrZoom[open]")
+    ? body.all().find(n=>n.open && ["paymentQrDialog","walletDialog receiveQrZoom"].includes(n.className)) || null : null,
   querySelectorAll:selector=>body.querySelectorAll(selector),addEventListener:(name,fn)=>documentEvents.set(name,fn),
   execCommand:command=>{
     assert.equal(command,'copy');const selected=document.activeElement;
@@ -255,6 +257,8 @@ if(privacyScenario) {
   assert.equal(document.documentElement.dataset.walletHidden,'1','mask flag must be applied before wallet script');
   assert.equal(document.documentElement.dataset.walletCollapsed,'1','collapse flag must be applied before first paint');
 }
+vm.runInNewContext(fs.readFileSync(path.join(path.dirname(process.argv[2]),'qr-dialog.js'),'utf8'),context);
+context.QrDialog=window.QrDialog;
 vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'),context);
 const el=id=>nodes.get(id),flush=()=>new Promise(resolve=>setImmediate(resolve));
 async function tick(){await flush();await flush();}
@@ -278,8 +282,8 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     const qrs=standard.all().filter(n=>n.className==='receiveQr');
     assert.deepEqual(qrs.map(n=>n.width),[192,320]);
     await values[1].onclick();assert.equal(copied.at(-1),'lno1standard');assert.ok(notices.at(-1).includes('toast.offer_copied'));
-    await qrs[0].onclick();assert.equal(copied.at(-1),'bolt12@example.com');assert.ok(notices.at(-1).includes('toast.address_copied'));
-    assert.equal(values[1].attributes.role,'button');assert.equal(qrs[0].attributes.tabindex,'0');
+    qrs[0].parent.click();await el('receiveQrCopyImage').onclick();el('receiveOfferQrZoom').close();assert.equal(copied.at(-1),'bolt12@example.com');assert.ok(notices.at(-1).includes('toast.address_copied'));
+    assert.equal(values[1].attributes.role,'button');assert.equal(qrs[0].parent.attributes['aria-haspopup'],'dialog');
     assert.ok(values[1].attributes['aria-label'].includes('receive.copy_offer'));
     assert.equal(el('receiveBackend').hidden,true);
     assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveWallet').length,1);
@@ -319,7 +323,10 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     const address=el('receiveStandardValues').all().find(n=>n.className==='receiveQr' && n.width===192);
     assert.equal(address.height,192);
     assert.equal(address.src,'/api/qr/bolt12%40example.com');
-    await address.onclick();
+    address.parent.click();
+    assert.equal(zoom.open,true);
+    await el('receiveQrCopyValue').onclick();
+    zoom.close();
     assert.equal(copied.at(-1),'bolt12@example.com');
     assert.equal(zoom.open,false);
 
@@ -362,7 +369,7 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.ok(el('receiveLnurlDefault').textContent.includes('receive.walletPhoenixd'));
     el('receiveAliasName').value='New';el('receiveAliasDescription').value='Address';el('receiveAliasAmount').value='';
     await el('receiveAliasForm').onsubmit({preventDefault(){}});
-    assert.deepEqual(requests.find(r=>r.url==='/api/alias').payload,{backend_id:'phoenixd-ui',name:'new',description:'Address',amount_sat:null,publish_dns:false});
+    assert.deepEqual(requests.find(r=>r.url==='/api/alias').payload,{backend_id:'phoenixd-ui',kind:'lnurl',name:'new',description:'Address',amount_sat:null,publish_dns:false});
     assert.ok(el('receiveAliasResult').textContent.includes('new@example.com'));
     assert.ok(el('receiveLnurlDefault').textContent.includes('lnurl@example.com'));
     assert.equal(requests.filter(r=>/publish|repair|setup/.test(r.url)).length,0);
@@ -406,7 +413,7 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     await el('receiveInvoiceForm').onsubmit({preventDefault(){}});
     assert.deepEqual(requests.find(r=>r.url==='/api/create-invoice').payload,{backend_id:'phoenixd-ui',amount_sat:1234,memo:'Invoice ä <test>'});
     assert.ok(el('receiveInvoiceResult').textContent.includes('lnbc10n1fixture'));
-    const invoiceCopy=el('receiveInvoiceResult').all().find(n=>n.tagName==='button');
+    const invoiceCopy=el('receiveInvoiceResult').all().find(n=>n.dataset.i18n==='receive.copy_invoice');
     await invoiceCopy.onclick();assert.equal(copied.at(-1),'lnbc10n1fixture');
     for(lang of ['de','es','fr','pl','en']) {
       window.dispatchEvent({type:'i18n:language-changed'});
@@ -1136,7 +1143,7 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.equal(qr.hidden,true,'an unloaded QR never covers the address');
     assert.equal(qr.firstElementChild.src,fixtureQr);
     qr.firstElementChild.onload();assert.equal(qr.hidden,false);
-    await el('walletReceiveQr').onclick();assert.equal(copied.at(-1),prepared.address,'QR copies the bare address');
+    await el('walletCopyAddress').onclick();assert.equal(copied.at(-1),prepared.address,'Copy keeps the bare address');
     assert.equal(copyToasts.at(-1).message,'en:wallet.address_copied');assert.equal(copyToasts.at(-1).type,'ok');
     await el('walletReceiveAddress').onclick();assert.equal(copied.at(-1),prepared.address);
     assert.equal(el('walletReceiveQr').attributes.role,'button');
@@ -1743,7 +1750,7 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
   await oldRow.all().find(n=>n.tagName==='button').onclick();
   assert.equal(el('walletReceiveAddress').textContent,oldAddress);
   assert.equal(requests.filter(r=>r.url.endsWith('/receive-addresses/live')).at(-1).payload.address,oldAddress,'saved QR selection also updates the one-address live subscription');
-  await el('walletReceiveQr').onclick();assert.equal(copied.at(-1),oldAddress,'QR copy follows the selected old address');
+  await el('walletCopyAddress').onclick();assert.equal(copied.at(-1),oldAddress,'Copy follows the selected old address');
   await el('walletReceiveAddress').onclick();assert.equal(copied.at(-1),oldAddress);
   const clipboard=context.navigator.clipboard;
   context.navigator.clipboard={writeText:async()=>{throw new Error('Permission denied');}};

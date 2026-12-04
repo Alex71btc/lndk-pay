@@ -293,12 +293,8 @@
     const style = document.createElement('style');
     style.textContent = `
       button.lightningBackendSwitch {
-        width:auto;min-height:28px;padding:3px 6px;font-size:11px;font-weight:400;
-        color:var(--muted,#94a3b8);background:transparent;border-color:transparent;
-        border-radius:6px;box-shadow:none;
+        width:auto;color:var(--muted,#94a3b8);
       }
-      button.lightningBackendSwitch:hover { color:var(--text,#e2e8f0);border-color:var(--border,#334155);background:transparent;transform:none; }
-      button.lightningBackendSwitch:focus-visible { outline:2px solid var(--accent,#f7931a);outline-offset:2px; }
       [data-phoenix-tools] .lnurl-lock-shackle { transform-origin:16px 11px;transition:transform .2s ease; }
       [data-phoenix-tools][open] .lnurl-lock-shackle { transform:rotate(28deg); }
       @media (prefers-reduced-motion:reduce) {
@@ -314,7 +310,7 @@
       #phoenixdManagement[hidden], #lndManagement[hidden] { display:none; }
       #phoenixdPaused { font-size:.85rem;color:#94a3b8; }
       #phoenixdManagement button, #lndManagement button {
-        width:auto;min-height:32px;padding:4px 9px;font-size:.82rem;
+        width:auto;
       }
       #pausePhoenixdBtn, #confirmPhoenixdAction[data-action="pause"] {
         color:#bfdbfe;background:#172b48;border:1px solid #35649a;
@@ -337,15 +333,12 @@
       #privacyPassword { width:100%;margin:6px 0 12px; }
       #backendPrivacy .privacyActions { display:flex;align-items:center;gap:8px;flex-wrap:wrap; }
       #privacyBackend { width:auto;max-width:100%;flex:0 1 auto; }
-      #privacyDelete, #privacyCancel { width:auto;min-height:34px;padding:5px 10px;font-size:.82rem; }
+      #privacyDelete, #privacyCancel { width:auto; }
       #privacyDelete { color:#fca5a5; }
       #backendBindings { margin:0 0 12px;padding-inline-start:22px;font-size:.85rem;overflow-wrap:anywhere; }
       #backendResult[data-error] { color:#fca5a5; }
       #phoenixdOptions .row, #privacyDialog .row { justify-content:flex-end; }
       @media (max-width: 640px) {
-        #phoenixdManagement button, #lndManagement button,
-        #lightningBackendPanel > .row button, #phoenixdOptions button,
-        #privacyDelete, #privacyCancel { min-height:44px; }
         #phoenixdOptions, #privacyDialog { max-width:calc(100vw - 32px); overflow:auto; }
       }
     `;

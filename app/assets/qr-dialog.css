@@ -1,0 +1,31 @@
+.paymentQrDialog {
+  width: min(440px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  padding: 18px;
+  color: var(--text, #eef2ff);
+  background: var(--card, #121a2b);
+  border: 1px solid var(--border, #26324a);
+  border-radius: 16px;
+  text-align: center;
+}
+.paymentQrDialog::backdrop { background: rgba(0, 0, 0, .68); }
+.paymentQrDialog .paymentQrPicture {
+  display: block;
+  width: min(100%, 360px, calc(100dvh - 190px));
+  margin: 0 auto;
+  padding: 0;
+  background: white;
+  border: 0;
+  border-radius: 8px;
+  cursor: copy;
+}
+.paymentQrPicture img { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; border-radius: inherit; }
+.paymentQrDialog .paymentQrValue {
+  width: auto; max-width: 100%; max-height: 7em; overflow-y: auto;
+  margin: 8px auto; padding: 6px; border: 0; background: none;
+  color: inherit; font: .85rem ui-monospace, monospace; overflow-wrap: anywhere; cursor: copy;
+}
+.paymentQrDialog .paymentQrClose { display: block; width: auto; margin: 4px auto 0; }
+@media (pointer: coarse) {
+  .paymentQrDialog .paymentQrValue { min-height: 44px; }
+}

@@ -37,7 +37,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .walletOverview select:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
 .walletPreferences { gap:7px; }
 .walletPreferences select { width:auto;min-height:30px;padding:4px 8px;font-size:12px; }
-.walletPreferences button { width:auto;min-height:30px;padding:4px 10px;font-size:12px; }
+.walletPreferences button { width:auto; }
 .walletBalances { display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:9px 0 10px; }
 .walletBalances > div { display:flex;flex-direction:column;gap:4px; }
 .walletBalances > div + div { border-left:1px solid var(--border);padding-left:20px; }
@@ -69,7 +69,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .walletOverview #walletMessage:empty { display:none; }
 .walletFooter { position:relative;display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px; }
 .walletOverview .walletActions { margin:0;display:flex;gap:7px;flex:1; }
-.walletOverview .walletActions button { width:auto;flex:1;min-height:32px;padding:6px 9px;font-size:12px;display:inline-flex;align-items:center;justify-content:center;gap:5px; }
+.walletOverview .walletActions button { width:auto;flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px; }
 .walletActions button img { width:14px;height:14px; }
 .walletDetails { flex:none;font-size:12px;color:var(--muted);padding-top:7px; }
 .walletDetails > summary { cursor:pointer;white-space:nowrap; }
@@ -87,7 +87,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .walletExplorerToggle input { width:auto;margin:0;flex:none; }
 .walletExplorerInput { display:flex;gap:8px;align-items:center; }
 .walletExplorerInput input { min-width:0;flex:1;font-size:12px;padding:7px 9px; }
-.walletExplorerInput button { flex:none;width:auto;min-height:32px;font-size:12px;padding:6px 10px; }
+.walletExplorerInput button { flex:none;width:auto; }
 .walletCertificateNotice { display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0;padding:12px 14px;border:1px solid #42658a;border-radius:12px;background:#172b40; }
 .walletCertificateNotice[hidden] { display:none; }
 .walletCertificateNotice > div { flex:1 1 280px;min-width:0; }
@@ -127,7 +127,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .walletFeeControls { display:flex;align-items:center;gap:8px; }
 .walletFeeControls select { flex:1;min-width:0;color-scheme:dark;background:var(--panel2);color:var(--text); }
 .walletFeeControls select option { background:var(--panel2);color:var(--text); }
-.walletFeeControls button { width:auto;flex:none;min-height:36px;padding:6px 10px; }
+.walletFeeControls button { width:auto;flex:none; }
 .walletFeeOptions { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0; }
 .walletFeeOptions button { min-height:44px;padding:8px;font-size:13px;white-space:normal; }
 .walletFeeOptions button[aria-pressed="true"] { border-color:var(--accent);color:var(--accent);background:rgba(247,147,26,.08); }
@@ -170,7 +170,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .walletTransferOnchain { color:#60a5fa; }
 .walletTransferContent { display:grid;gap:3px;overflow-wrap:anywhere; }
 .walletTransferContent strong { color:var(--text);font-size:16px;line-height:1.2; }
-.walletLightningTransfer button { width:auto;min-height:32px;padding:3px 8px;font-size:12px; }
+.walletLightningTransfer button { width:auto; }
 @media (max-width:540px) {
   .walletLightningTransfer { grid-template-columns:auto minmax(0,1fr);padding:8px; }
   .walletLightningTransfer button { grid-column:2;justify-self:start; }
@@ -194,7 +194,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .walletTxDetails dd { margin:0;overflow-wrap:anywhere; }
 .walletTxId { display:block;margin-top:6px;color:var(--text);user-select:all; }
 .walletTxCopyRow { display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:9px; }
-.walletTxCopyRow button { width:auto;min-height:32px;padding:5px 10px;font-size:12px; }
+.walletTxCopyRow button { width:auto; }
 .walletTxCopyNotice { color:var(--muted);font-size:12px; }
 .txHeader { flex-wrap:wrap; }
 .txFiatCurrent { color:#a8b6cd;font-size:13px;font-weight:500;white-space:nowrap;font-variant-numeric:tabular-nums; }
@@ -207,7 +207,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .walletDepositWatch > summary { cursor:pointer;font-weight:600; }
 .walletSavedAddress { display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0; }
 .walletSavedAddress code { display:block;width:100%;overflow-wrap:anywhere; }
-.walletSavedAddress button { width:auto;min-height:32px;padding:5px 10px; }
+.walletSavedAddress button { width:auto; }
 .walletSplicePhase { display:block;margin-top:6px;font-size:12px;color:var(--muted); }
 .walletSplicePhase[data-stage="confirmed"] { color:var(--ok); }
 .walletSplicePhase[data-stage="pending"] { color:var(--warn); }
@@ -238,7 +238,6 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .companionUpdateNotice { border:1px solid #a97832;background:rgba(194,136,42,.08);border-radius:16px;padding:14px 16px;margin:16px 0; }
 .companionUpdateNotice[hidden] { display:none; }
 .companionUpdateNotice p,.companionVersionInfo p { margin:6px 0 10px;line-height:1.5; }
-.companionUpdateNotice button { min-height:44px; }
 .companionVersionInfo { display:flex;flex-direction:column;gap:4px;margin-top:10px; }
 .companionVersionInfo[data-support="ready"] strong { color:#86d99f; }
 .companionVersionInfo:not([data-support="ready"]) strong { color:#e9ba6d; }
@@ -273,21 +272,13 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 
 .walletActivityBackendPicker button {
   flex: 1 1 0;
-  min-height: 38px;
   margin: 0;
-  border-radius: 9px;
 }
 
 .walletActivityBackendPicker button[aria-pressed="true"] {
   color: #bfdbfe;
   background: #172b48;
   border-color: #60a5fa;
-}
-
-@media (pointer: coarse) {
-  .walletActivityBackendPicker button {
-    min-height: 44px;
-  }
 }
 
 /* Backend availability is independent of individual busy buttons. */
@@ -319,7 +310,7 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 }
 .receiveOfferQr:hover { background:#fff;transform:none;box-shadow:none; }
 .receiveOfferQr:focus-visible { outline:2px solid var(--accent);outline-offset:3px; }
-.receiveOfferQr .receiveQr,.receiveQrZoomImage {
+.receiveOfferQr .receiveQr,.receiveSmallQr .receiveQr,.receiveQrZoomImage {
   display:block;width:100%;height:auto;aspect-ratio:1;margin:0;
   background:#fff;image-rendering:crisp-edges;image-rendering:pixelated;
 }
@@ -340,7 +331,22 @@ html[data-wallet-collapsed="1"] .walletOverview { margin-bottom:10px; }
 .receiveAssignment .receiveValue { max-height:none;user-select:all; }
 .receiveCreate { border-top:1px solid var(--border);padding-top:10px;margin-top:14px; }
 .receiveCreate summary { cursor:pointer;font-weight:600; }
+.receiveManagerShortcut { margin:12px 0 0; }
+.receiveManagerShortcut a {
+  display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:7px 11px;
+  border:1px solid var(--border);border-radius:11px;color:var(--text);font-size:.91rem;font-weight:650;text-decoration:none;
+}
+.receiveManagerShortcut a:hover { border-color:var(--accent); }
+.receiveManagerShortcut img { width:21px;height:21px;flex:none; }
 .walletHistoricalComparison { margin:12px 0;padding:12px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere; }
 @media (max-width:700px), (pointer:coarse) {
  .payPrimaryActions button,.receiveOptions button { min-height:44px;height:auto;padding:10px 12px; }
 }
+
+.receiveQrZoom .receiveQrCopyImage { padding: 0; border: 0; background: white; cursor: copy; }
+.receiveQrZoom .receiveQrCopyValue {
+  max-height: 7em; overflow-y: auto; overflow-wrap: anywhere;
+  font: .85rem ui-monospace, monospace; background: transparent; border: 0; cursor: copy;
+}
+
+.receiveSmallQr { display:block; width:min(192px,100%); padding:0; margin:10px auto; border:0; background:#fff; cursor:zoom-in; }

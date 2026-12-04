@@ -62,16 +62,23 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
             f"/assets/i18n/{scope}.js?v={version}",
         ]
         if scope == "landing":
-            expected[1] += "&rev=1"
+            expected[1] += "&rev=5"
             expected.extend([
                 "/assets/csrf-fetch.js",
                 "/assets/header-nav.js?v=1",
             ])
+        elif 'class="statusBar"' in html:
+            expected[1] += "&rev=2"
+            expected.append("/assets/qr-dialog.js?rev=1")
         self.assertEqual(sources, expected)
         self.assertIn(f'window.Bolt12I18n.use("{scope}")', html.split("</head>")[0])
         self.assertTrue(any("data-i18n-language" in node for _, node in page.tags))
         for language in ("en", "de", "es", "fr", "pl"):
             catalog = json.loads((APP / "i18n" / scope / f"{language}.json").read_text())
+            if scope == "landing":
+                self.assertEqual(catalog["page.title"], "BOLT12 Pay", language)
+                self.assertEqual(catalog["page.heading"], "BOLT12 Pay", language)
+                self.assertEqual(catalog["page.subline"], "BOLT12 · LNURL · BOLT11 · Nostr", language)
             for _, node in page.tags:
                 for attr in ("data-i18n", "data-i18n-placeholder", "data-i18n-alt",
                              "data-i18n-title", "data-i18n-aria-label"):
@@ -84,6 +91,11 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
             response = await self.get(route)
             self.assertEqual(response.status_code, 200)
             page = self.check_catalog(response, "landing")
+            self.assertIn('<title data-i18n="page.title">BOLT12 Pay</title>', response.text)
+            self.assertRegex(response.text, r'<h1 id="landingTitle"[^>]*>BOLT12 Pay</h1>')
+            self.assertIn('Self-hosted Lightning addresses, payments, Nostr identity and Zaps.</span><br', response.text)
+            logo = next(node for tag, node in page.tags if tag == "img" and node.get("data-i18n-alt") == "brand.logo")
+            self.assertEqual(logo["src"], "/assets/icon.png")
             self.assertIn("User text &lt;em&gt;untranslated&lt;/em&gt;", response.text)
             self.assertNotIn("<em>untranslated</em>", response.text)
             self.assertTrue(any(node.get("data-alias-path") == "/alias/alice" for _, node in page.tags))
@@ -186,15 +198,34 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page.by_id["aliasSubline"]["data-i18n"], "page.subline")
         self.assertNotIn("aliasBolt11AmountInput", page.by_id)
 
+    async def test_standalone_lnurl_page_has_no_bip353_or_offer_dependency(self):
+        self.config["aliases"]["alice"].update(last_offer="", published=False)
+        response = await self.get("/alias/alice")
+        self.assertEqual(response.status_code, 200)
+        page = self.check_catalog(response, "alias")
+        self.assertEqual(page.by_id["aliasPrimaryString"], {
+            "id": "aliasPrimaryString", "class": "mono copyable",
+            "data-i18n-title": "hint.copy", "title": "Tap to copy",
+        })
+        self.assertEqual(page.by_id["aliasSubline"]["data-i18n"], "page.lnurl_subline")
+        self.assertIn("aliasLnurlQr", page.by_id)
+        self.assertNotIn("aliasBip353Qr", page.by_id)
+        self.assertNotIn("aliasOfferQr", page.by_id)
+        landing = await self.get("/")
+        self.assertTrue(any(
+            node.get("data-copy-address") == "alice@ln.example"
+            for _, node in Elements(landing.text).tags
+        ))
+
     async def test_private_page_has_no_fallback_methods_and_localizes_default_values(self):
         self.config["aliases"]["alice"].update(description="", amount_sat=None, last_offer="")
         with patch.object(backend, "privacy_mode_enabled", return_value=True):
             response = await self.get("/alias/alice")
         page = self.check_catalog(response, "alias")
-        self.assertEqual(page.by_id["aliasSubline"]["data-i18n"], "page.private_subline")
+        self.assertEqual(page.by_id["aliasSubline"]["data-i18n"], "page.unavailable_subline")
         self.assertIn('data-i18n="amount.variable"', response.text)
         self.assertIn('data-i18n="payment.default_description"', response.text)
-        for element in ("aliasLnurlQr", "aliasOfferQr", "aliasGenerateBolt11Btn", "aliasBolt11AmountInput"):
+        for element in ("aliasLnurlQr", "aliasOfferQr", "aliasBip353Qr", "aliasGenerateBolt11Btn", "aliasBolt11AmountInput"):
             self.assertNotIn(element, page.by_id)
 
     async def test_deactivated_phoenix_alias_keeps_offer_and_bip353_without_invoice_endpoints(self):
@@ -258,12 +289,13 @@ const nodes = new Map();
 const loadCallbacks = [];
 const requests = [], payments = [];
 let completeRequest;
+const QrDialog = {bindTrigger() {}};
 const window = {
   __t: key => 'en:' + key,
   addEventListener(name, cb) { if (name === 'load') loadCallbacks.push(cb); },
   webln: { enable: async () => {}, sendPayment: async invoice => payments.push(invoice) }
 };
-const document = {getElementById(id) {
+const document = {querySelector() { return null; }, getElementById(id) {
   if (!nodes.has(id)) nodes.set(id, {dataset: {}, style: {}, focus() {}});
   return nodes.get(id);
 }};

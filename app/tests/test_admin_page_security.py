@@ -96,6 +96,23 @@ class AdminPageCspTests(unittest.TestCase):
         response = self.client.get("/pay")
         self.assertIn("csrf_token=", response.headers.get("set-cookie", ""))
 
+    def test_shared_wallet_tools_are_rendered_only_on_authenticated_management_pages(self):
+        private_ids = ("identityAliasInput", "createCompanionPairingBtn", "nostrNotifyNsecInput",
+                       "nwcUnlockPassword", "cfCreateAliasBtn", "clearHistoryBtn")
+        for path in ("/", "/links", "/alias/missing"):
+            html = self.client.get(path).text
+            for identifier in private_ids:
+                self.assertNotIn(f'id="{identifier}"', html)
+        self.assertEqual(self.client.get("/app", follow_redirects=False).status_code, 307)
+        self.assertEqual(self.client.post("/api/auth/login", json={"password": PASSWORD}).status_code, 200)
+        for path in ("/app", "/pay"):
+            response = self.client.get(path)
+            self.assert_nonce_policy(response)
+            for identifier in private_ids:
+                self.assertEqual(response.text.count(f'id="{identifier}"'), 1)
+            self.assertEqual(response.text.count('/assets/shared-tools.js?rev=2'), 1)
+            self.assertEqual(response.text.count('/assets/shared-offer-tools.js?rev=3'), 1)
+
     def test_pages_have_no_inline_event_handlers_or_javascript_urls(self):
         for page in ADMIN_PAGES:
             html = page.read_text(encoding="utf-8")

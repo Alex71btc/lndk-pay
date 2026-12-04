@@ -31,8 +31,8 @@
       })();
     </script>
     <meta name="theme-color" content="#0f172a" />
-    <script src="/assets/i18n/runtime.js?v=0.4.2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=52"></script>
+    <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=57"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -60,7 +60,11 @@
     />
     <meta name="apple-mobile-web-app-title" content="BOLT12 Pay" />
     <meta name="application-name" content="BOLT12 Pay" />
-    <title>BOLT12 Pay</title>
+    <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
+    <script src="/assets/qr-dialog.js?rev=1"></script>
+    <script src="/assets/shared-tools.js?rev=2"></script>
+    <script src="/assets/shared-offer-tools.js?rev=3"></script>
+    <title data-i18n="title.app_wallet">Wallet Manager</title>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous"></script>
@@ -239,6 +243,8 @@
         );
       }
 
+      #walletToolsTitle { scroll-margin-block-start: 14px; }
+
       .payHero h2 {
         color: #ffd9a3;
       }
@@ -294,39 +300,6 @@
         margin: 12px 0;
       }
 
-      button {
-        appearance: none;
-        border: 1px solid var(--accent);
-        background: var(--accent);
-        color: #091120;
-        font-weight: 700;
-        padding: 12px 16px;
-        border-radius: 14px;
-        cursor: pointer;
-        transition:
-          transform 0.12s ease,
-          opacity 0.12s ease,
-          box-shadow 0.12s ease;
-      }
-
-      button:hover {
-        transform: translateY(-1px);
-        box-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
-      }
-
-      button:disabled {
-        opacity: 0.65;
-        cursor: wait;
-        transform: none;
-        box-shadow: none;
-      }
-
-      button.secondary {
-        background: transparent;
-        color: var(--text);
-        border-color: var(--border);
-      }
-
       .contactSearchInput {
         max-width: 380px;
         height: 38px;
@@ -351,12 +324,6 @@
         font-weight: 700;
         border-radius: 4px;
         padding: 0 2px;
-      }
-
-      button.danger {
-        background: transparent;
-        color: var(--danger);
-        border-color: rgba(255, 123, 114, 0.35);
       }
 
       input,
@@ -1382,7 +1349,7 @@
       }
       .payBackendTools { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin:12px 0; }
       .payBackendTools [data-lightning-backend-label] { flex:1 1 auto; margin:0; min-width:0; }
-      .payBackendTools .activityShortcut { display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:8px 10px; margin-left:auto; font-size:13px; }
+      .payBackendTools .activityShortcut { display:inline-flex; align-items:center; justify-content:center; gap:7px; margin-left:auto; }
       .payBackendTools .activityShortcut img { width:14px; height:18px; object-fit:contain; flex:none; }
       #androidCompanionBtn:not([hidden]) { display:inline-flex; align-items:center; gap:8px; }
 
@@ -1391,16 +1358,18 @@
 <link rel="stylesheet" href="/assets/channel-liquidity.css?v=2">
 <script defer src="/assets/channel-liquidity.js?v=4"></script>
 <script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
-    <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=19" defer></script>
-    <link rel="stylesheet" href="/assets/wallet.css?v=41">
-    <script src="/assets/wallet.js?v=52" defer></script>
+    <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=20" defer></script>
+    <link rel="stylesheet" href="/assets/wallet.css?v=44">
+    <script src="/assets/wallet.js?v=55" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
+<link rel="stylesheet" href="/assets/shared-tool-cards.css?rev=2">
 <script defer src="/assets/header-nav.js?v=1"></script>
+  <link rel="stylesheet" href="/assets/buttons.css?rev=2">
 </head>
   <body>
 
-    <div class="toastWrap" id="toastWrap">
+    <div class="toastWrap" id="toastWrap" data-qr-toast>
       <div class="statusBar" id="statusBar"></div>
 
     </div>
@@ -1417,7 +1386,7 @@
           </div>
           <nav id="headerNavPanel" class="headerNavPanel" data-i18n-aria-label="nav.menu" aria-label="Navigation" hidden>
             <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
-            <a href="/app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span data-i18n="nav.console"></span></a>
+            <a href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="nav.console"></span></a>
             <a href="/app?setup=1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg><span data-i18n="backend.setup"></span></a>
             <hr id="headerNavInstallDivider" data-header-nav-divider hidden>
             <button type="button" id="headerNavInstall" data-header-nav-source="installBtn" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span data-i18n="nav.install"></span></button>
@@ -1461,12 +1430,12 @@
               "
             />
           </a>
-          <h1 style="margin: 0; line-height: 1.1">⚡ Lightning BOLT12 Pay</h1>
+          <h1 data-i18n="title.app_wallet" style="margin: 0; line-height: 1.1">Wallet Manager</h1>
         </div>
       </div>
       <div class="sub">
         <span data-i18n="hint.top_intro"
-          >BOLT12-Offers erstellen und direkt bezahlen.</span
+          >Manage your Bitcoin and Lightning payments, offers and connected wallets.</span
         >
       </div>
       <aside id="companionUpdateNotice" class="companionUpdateNotice" role="status" aria-live="polite" hidden></aside>
@@ -1867,9 +1836,10 @@
           id="topConsoleBtn"
           type="button"
         >
-          <span data-i18n="nav.console">Zur Console</span>
+          <span data-i18n="nav.console">Lightning Address Manager</span>
         </button>
-        <a class="secondary" href="/app?setup=1" style="display:inline-flex;align-items:center;padding:12px 16px;border:1px solid var(--border);border-radius:14px;text-decoration:none;color:var(--text);font-size:13px;font-weight:600"><span data-i18n="backend.setup">Setup</span></a>
+        <a class="btn secondary" href="/app?setup=1"><span data-i18n="backend.setup">Setup</span></a>
+        <a class="btn secondary walletToolsShortcut" href="#walletToolsTitle" data-i18n="nav.more_tools"></a>
       </div>
 
       <div class="midGrid">
@@ -1891,7 +1861,7 @@
               id="offerQrBox"
               class="qrBox"
               data-payment-type="payment_address"
-              data-i18n-title="hint.tap_copy_active" title="Antippen = aktiven Inhalt kopieren"
+              data-i18n-title="receive.enlarge_qr"
             ></div>
             <div class="hint">
               <span data-i18n="hint.no_offer_qr"
@@ -2082,12 +2052,16 @@
         <div id="walletActivityList" class="historyList" aria-live="polite"></div>
       </details>
 
-      <details class="section">
+      <section class="walletToolsArea" aria-labelledby="walletToolsTitle">
+      <h2 class="sharedToolsHeading" id="walletToolsTitle" tabindex="-1" data-i18n="nav.more_tools"></h2>
+      <div class="managerTools">
+      <!-- wallet-tool:offers -->
+      <details data-i18n-scope="pay" class="section sharedTool" id="walletTools">
       <summary>
             <span class="sectionTitle">
                   <img
                         src="/assets/icon.png"
-                        class="txMethodIcon"
+                        class="sectionIcon"
                         alt=""
                         aria-hidden="true"
                   />
@@ -2097,8 +2071,11 @@
             </span>
       </summary>
 
-        <div class="row">
-          <button class="secondary" id="clearHistoryBtn" type="button">
+        <div class="row historyOfferToolbar">
+          <button type="button" class="secondary" aria-expanded="false" aria-controls="historyCreateOfferForm" data-i18n="history.new_offer"></button>
+          <button type="button" class="secondary" aria-expanded="false" aria-controls="historyDecodeOfferForm" data-i18n="title.decode"></button>
+          <button type="button" class="secondary" id="publicOfferQrBtn" data-i18n="history.standard_offer_qr" hidden></button>
+          <button class="danger" id="clearHistoryBtn" type="button">
             <span data-i18n="btn.clear_history">History löschen</span>
           </button>
           <button
@@ -2111,6 +2088,36 @@
             </span>
           </button>
         </div>
+        <form class="historyOfferForm" id="historyCreateOfferForm" hidden>
+          <p class="historyOfferBackend" data-lightning-backend-label role="status"></p>
+          <div class="historyOfferFields">
+            <label>
+              <span class="label" data-i18n="label.min"></span>
+              <input id="historyOfferAmount" type="number" min="1" step="1" data-i18n-placeholder="ph.min_amount">
+            </label>
+            <label>
+              <span class="label" data-i18n="label.desc"></span>
+              <input id="historyOfferDescription" type="text" maxlength="200" data-i18n-placeholder="ph.description">
+            </label>
+          </div>
+          <div class="row">
+            <fieldset class="backendActionGate" data-backend-required disabled>
+              <button id="historyCreateOfferBtn" type="submit" data-i18n="btn.create"></button>
+            </fieldset>
+          </div>
+        </form>
+        <form class="historyOfferForm" id="historyDecodeOfferForm" hidden>
+          <label class="label" for="historyDecodeInput" data-i18n="label.decode_target"></label>
+          <input id="historyDecodeInput" type="text" data-i18n-placeholder="ph.decode_target">
+          <div class="row">
+            <fieldset class="backendActionGate" data-backend-required disabled>
+              <button id="historyDecodeBtn" type="submit" data-i18n="btn.decode"></button>
+            </fieldset>
+          </div>
+          <label class="label" for="historyDecodeOutput" data-i18n="label.decode_output"></label>
+          <textarea id="historyDecodeOutput" class="mono copyable" readonly
+                    data-i18n-placeholder="ph.decode_output" data-i18n-title="hint.tap_copy"></textarea>
+        </form>
         <div
           id="historyDnsVerificationResult"
           class="dnsVerificationResult"
@@ -2119,64 +2126,10 @@
         ></div>
         <div id="historyList" class="historyList"></div>
       </details>
+      <!-- /wallet-tool:offers -->
 
-      <details id="android-notifications" class="section">
-        <summary>
-          <span class="sectionTitle">
-            <img src="/assets/icons/android-notifications.svg"
-                 class="sectionIcon" style="width: 26px; height: 26px; flex-shrink: 0;" alt="" aria-hidden="true" />
-            <span data-i18n="companion.title">Android-Zahlungsbenachrichtigungen</span>
-          </span>
-        </summary>
-        <div class="hint" data-i18n="companion.privacy_hint">
-          Optionales UnifiedPush ohne eingebauten Google-Dienst. Der gewählte
-          Distributor erhält nur Ende-zu-Ende-verschlüsselte WebPush-Daten; die
-          Geräteberechtigung kann hier jederzeit widerrufen werden.
-        </div>
-        <div
-          id="companionPushStatus"
-          class="valueBox"
-          style="margin-top: 12px"
-          aria-live="polite"
-          data-i18n="companion.status_loading"
-        >
-          Geräte werden geladen…
-        </div>
-
-        <div class="row" style="margin-top: 12px">
-          <button id="createCompanionPairingBtn" type="button">
-            <span data-i18n="companion.create_pairing">Gerät koppeln</span>
-          </button>
-          <button
-            id="openCompanionPairingLink"
-            class="secondary"
-            type="button"
-            hidden
-          >
-            <span data-i18n="companion.open_app">Im Android Companion öffnen</span>
-          </button>
-        </div>
-        <div
-          id="companionPairingQr"
-          class="qrBox"
-          style="margin-top: 12px"
-          hidden
-          data-i18n-aria-label="companion.pairing_qr_label"
-          aria-label="Android Companion pairing QR"
-        ></div>
-        <p class="hint" data-i18n="companion.https_hint"></p>
-        <div class="hint" style="margin-top: 10px" data-i18n="companion.pairing_hint">
-          Öffne den Link auf dem Android-Gerät oder scanne den QR-Code. Der
-          Kopplungscode ist zehn Minuten gültig und kann nur einmal verwendet
-          werden. Ein UnifiedPush-Distributor muss auf dem Gerät eingerichtet sein.
-        </div>
-        <div class="label" style="margin-top: 16px" data-i18n="companion.devices">
-          Gekoppelte Geräte
-        </div>
-        <div id="companionDevicesList" class="historyList"></div>
-      </details>
-
-      <details class="section">
+      <!-- wallet-tool:identity -->
+      <details data-i18n-scope="pay" class="section sharedTool" id="nostrIdentitySection">
      <summary>
       <span class="sectionTitle">
         <img
@@ -2277,12 +2230,72 @@
           data-i18n-title="hint.tap_copy" title="Zum Kopieren antippen"
         ></textarea>
       </details>
+      <!-- /wallet-tool:identity -->
 
-      <details class="section">
+      <!-- wallet-tool:android -->
+      <details data-i18n-scope="pay" id="android-notifications" class="section sharedTool">
+        <summary>
+          <span class="sectionTitle">
+            <img src="/assets/icons/android-notifications.svg"
+                 class="sectionIcon" alt="" aria-hidden="true" />
+            <span data-i18n="companion.title">Android-Zahlungsbenachrichtigungen</span>
+          </span>
+        </summary>
+        <div class="hint" data-i18n="companion.privacy_hint">
+          Optionales UnifiedPush ohne eingebauten Google-Dienst. Der gewählte
+          Distributor erhält nur Ende-zu-Ende-verschlüsselte WebPush-Daten; die
+          Geräteberechtigung kann hier jederzeit widerrufen werden.
+        </div>
+        <div
+          id="companionPushStatus"
+          class="valueBox"
+          style="margin-top: 12px"
+          aria-live="polite"
+          data-i18n="companion.status_loading"
+        >
+          Geräte werden geladen…
+        </div>
+
+        <div class="row" style="margin-top: 12px">
+          <button id="createCompanionPairingBtn" type="button">
+            <span data-i18n="companion.create_pairing">Gerät koppeln</span>
+          </button>
+          <button
+            id="openCompanionPairingLink"
+            class="secondary"
+            type="button"
+            hidden
+          >
+            <span data-i18n="companion.open_app">Im Android Companion öffnen</span>
+          </button>
+        </div>
+        <div
+          id="companionPairingQr"
+          class="qrBox"
+          style="margin-top: 12px"
+          hidden
+          data-i18n-aria-label="companion.pairing_qr_label"
+          aria-label="Android Companion pairing QR"
+        ></div>
+        <p class="hint" data-i18n="companion.https_hint"></p>
+        <div class="hint" style="margin-top: 10px" data-i18n="companion.pairing_hint">
+          Öffne den Link auf dem Android-Gerät oder scanne den QR-Code. Der
+          Kopplungscode ist zehn Minuten gültig und kann nur einmal verwendet
+          werden. Ein UnifiedPush-Distributor muss auf dem Gerät eingerichtet sein.
+        </div>
+        <div class="label" style="margin-top: 16px" data-i18n="companion.devices">
+          Gekoppelte Geräte
+        </div>
+        <div id="companionDevicesList" class="historyList"></div>
+      </details>
+      <!-- /wallet-tool:android -->
+
+      <!-- wallet-tool:zap -->
+      <details data-i18n-scope="pay" class="section sharedTool" id="zapNotificationsSection">
       <summary>
         <span class="sectionTitle">
           <img src="/assets/icons/zap-notifications.svg"
-               class="sectionIcon" style="width: 28px; height: 28px; flex-shrink: 0;" alt="" aria-hidden="true" />
+               class="sectionIcon" alt="" aria-hidden="true" />
           <span data-i18n="title.notification_keys">Zap-Benachrichtigungen</span>
         </span>
       </summary>
@@ -2431,8 +2444,10 @@
           und gib ihn niemals weiter.
         </div>
       </details>
+      <!-- /wallet-tool:zap -->
 
-      <details class="section">
+      <!-- wallet-tool:nwc -->
+      <details data-i18n-scope="pay" class="section sharedTool" id="nwcWalletSection">
         <summary>
           <span class="sectionTitle">
             <img
@@ -2632,6 +2647,101 @@
           </div>
         </div>
       </details>
+      <!-- /wallet-tool:nwc -->
+
+      <!-- wallet-tool:cloudflare -->
+      <details data-i18n-scope="pay" class="section sharedTool" id="cloudflareAliasSection">
+        <summary>
+          <span class="sectionTitle">
+            <img
+              src="/assets/icons/cloudflare.svg"
+              class="sectionIcon"
+              alt=""
+              aria-hidden="true"
+            />
+            <span data-i18n="title.alias_cloudflare">
+              Alias / Cloudflare BIP353
+            </span>
+          </span>
+        </summary>
+
+        <label class="label" for="cfRecordNameInput" style="margin-top: 14px"
+          ><span data-i18n="label.record_name">Record Name</span></label
+        >
+        <input
+          id="cfRecordNameInput"
+          type="text"
+          data-i18n-placeholder="ph.record_name"
+          placeholder="z. B. phoenixd"
+        />
+
+        <label class="label" for="cfOfferInput" style="margin-top: 14px"
+          ><span data-i18n="label.offer_lno">Offer (lno...)</span></label
+        >
+        <input
+          id="cfOfferInput"
+          class="copyable"
+          type="text"
+          data-i18n-placeholder="ph.offer_lno"
+          placeholder="Hier das lno... Offer einfügen oder übernehmen"
+        />
+
+        <div class="row">
+          <button class="secondary" id="cfUseCurrentOfferBtn" type="button">
+            <span data-i18n="btn.use_current_offer_cf"
+              >Aktuelles Offer übernehmen</span
+            >
+          </button>
+          <button id="cfCreateAliasBtn" type="button">
+            <span data-i18n="btn.save_cloudflare_alias"
+              >Alias bei Cloudflare speichern</span
+            >
+          </button>
+        </div>
+
+        <div class="hint">
+          <span data-i18n="hint.cloudflare_prefix"
+            >Erstellt einen TXT-Record wie</span
+          >
+          <span class="mono">name.user._bitcoin-payment.example.com</span>.
+        </div>
+
+        <label class="label" for="cfHumanAddressOutput" style="margin-top: 14px"
+          ><span data-i18n="label.generated_address"
+            >Erzeugte Adresse</span
+          ></label
+        >
+        <input
+          id="cfHumanAddressOutput"
+          class="mono copyable"
+          type="text"
+          readonly
+          data-i18n-placeholder="ph.generated_address"
+          placeholder="Hier erscheint die neue Adresse..."
+          data-i18n-title="hint.tap_copy" title="Zum Kopieren antippen"
+        />
+
+        <div class="row">
+          <button class="secondary" id="cfCopyHumanAddressBtn" type="button">
+            <span data-i18n="btn.copy_address">Adresse kopieren</span>
+          </button>
+        </div>
+
+        <label class="label" for="cfResultOutput" style="margin-top: 14px"
+          ><span data-i18n="label.result">Ergebnis</span></label
+        >
+        <textarea
+          id="cfResultOutput"
+          class="mono copyable"
+          readonly
+          data-i18n-placeholder="ph.cloudflare_result"
+          placeholder="Hier erscheint die Cloudflare-Antwort..."
+          data-i18n-title="hint.tap_copy" title="Zum Kopieren antippen"
+        ></textarea>
+      </details>
+      <!-- /wallet-tool:cloudflare -->
+      </div>
+      </section>
 
       <div
         id="saveContactModal"
@@ -3130,95 +3240,7 @@
         </div>
       </div>
 
-      <details class="section">
-        <summary>
-          <span class="sectionTitle">
-            <img
-              src="/assets/icons/cloudflare.svg"
-              class="sectionIcon"
-              alt=""
-              aria-hidden="true"
-            />
-            <span data-i18n="title.alias_cloudflare">
-              Alias / Cloudflare BIP353
-            </span>
-          </span>
-        </summary>
 
-        <label class="label" for="cfRecordNameInput" style="margin-top: 14px"
-          ><span data-i18n="label.record_name">Record Name</span></label
-        >
-        <input
-          id="cfRecordNameInput"
-          type="text"
-          data-i18n-placeholder="ph.record_name"
-          placeholder="z. B. phoenixd"
-        />
-
-        <label class="label" for="cfOfferInput" style="margin-top: 14px"
-          ><span data-i18n="label.offer_lno">Offer (lno...)</span></label
-        >
-        <input
-          id="cfOfferInput"
-          class="copyable"
-          type="text"
-          data-i18n-placeholder="ph.offer_lno"
-          placeholder="Hier das lno... Offer einfügen oder übernehmen"
-        />
-
-        <div class="row">
-          <button class="secondary" id="cfUseCurrentOfferBtn" type="button">
-            <span data-i18n="btn.use_current_offer_cf"
-              >Aktuelles Offer übernehmen</span
-            >
-          </button>
-          <button id="cfCreateAliasBtn" type="button">
-            <span data-i18n="btn.save_cloudflare_alias"
-              >Alias bei Cloudflare speichern</span
-            >
-          </button>
-        </div>
-
-        <div class="hint">
-          <span data-i18n="hint.cloudflare_prefix"
-            >Erstellt einen TXT-Record wie</span
-          >
-          <span class="mono">name.user._bitcoin-payment.example.com</span>.
-        </div>
-
-        <label class="label" for="cfHumanAddressOutput" style="margin-top: 14px"
-          ><span data-i18n="label.generated_address"
-            >Erzeugte Adresse</span
-          ></label
-        >
-        <input
-          id="cfHumanAddressOutput"
-          class="mono copyable"
-          type="text"
-          readonly
-          data-i18n-placeholder="ph.generated_address"
-          placeholder="Hier erscheint die neue Adresse..."
-          data-i18n-title="hint.tap_copy" title="Zum Kopieren antippen"
-        />
-
-        <div class="row">
-          <button class="secondary" id="cfCopyHumanAddressBtn" type="button">
-            <span data-i18n="btn.copy_address">Adresse kopieren</span>
-          </button>
-        </div>
-
-        <label class="label" for="cfResultOutput" style="margin-top: 14px"
-          ><span data-i18n="label.result">Ergebnis</span></label
-        >
-        <textarea
-          id="cfResultOutput"
-          class="mono copyable"
-          readonly
-          data-i18n-placeholder="ph.cloudflare_result"
-          placeholder="Hier erscheint die Cloudflare-Antwort..."
-          data-i18n-title="hint.tap_copy" title="Zum Kopieren antippen"
-        ></textarea>
-      </details>
       <details class="section" id="liquiditySection">
         <summary>
           <span class="sectionTitle">
@@ -3495,8 +3517,6 @@
       const statusBar = document.getElementById("statusBar");
 
 
-      const amountInput = document.getElementById("amountInput");
-      const messageInput = document.getElementById("messageInput");
 
       const offerInput = document.getElementById("offerInput");
       const offerPreviewBox = document.getElementById("offerPreviewBox");
@@ -3525,80 +3545,9 @@
 
       const decodeInput = document.getElementById("decodeInput");
       const decodeBtn = document.getElementById("decodeBtn");
-      const decodeOutput = document.getElementById("decodeOutput");
       const paymentResultOutput = document.getElementById(
         "paymentResultOutput",
       );
-
-      const historyList = document.getElementById("historyList");
-      const verifyHistoryDnsBtn = document.getElementById(
-        "verifyHistoryDnsBtn",
-      );
-      const verifyHistoryDnsLabel = verifyHistoryDnsBtn?.querySelector(
-        "[data-i18n]",
-      );
-      const historyDnsVerificationResult = document.getElementById(
-        "historyDnsVerificationResult",
-      );
-
-      const identityAliasInput = document.getElementById("identityAliasInput");
-      const identityPubkeyInput = document.getElementById(
-        "identityPubkeyInput",
-      );
-      const identityRelaysInput = document.getElementById(
-        "identityRelaysInput",
-      );
-      const identityNip05EnabledInput = document.getElementById(
-        "identityNip05EnabledInput",
-      );
-      const identityZapEnabledInput = document.getElementById(
-        "identityZapEnabledInput",
-      );
-      const identityResultOutput = document.getElementById(
-        "identityResultOutput",
-      );
-
-      const nostrServerStatus = document.getElementById("nostrServerStatus");
-      const nostrServerPubkey = document.getElementById("nostrServerPubkey");
-      const nostrSignerDetails = document.getElementById("nostrSignerDetails");
-      const toggleNostrServerSignerBtn = document.getElementById(
-        "toggleNostrServerSignerBtn",
-      );
-      const toggleNostrServerSignerLabel = document.getElementById(
-        "toggleNostrServerSignerLabel",
-      );
-      const regenerateNostrServerSignerBtn = document.getElementById(
-        "regenerateNostrServerSignerBtn",
-      );
-      const regenerateNostrServerSignerLabel = document.getElementById(
-        "regenerateNostrServerSignerLabel",
-      );
-      const nostrNotifyNsecInput = document.getElementById(
-        "nostrNotifyNsecInput",
-      );
-      const nostrNotifyStatus = document.getElementById("nostrNotifyStatus");
-      const nostrNotifyPubkey = document.getElementById("nostrNotifyPubkey");
-      const nostrSecretStoreStatus = document.getElementById(
-        "nostrSecretStoreStatus",
-      );
-      const resetNostrSecretStoreBtn = document.getElementById(
-        "resetNostrSecretStoreBtn",
-      );
-      const nostrNotifyChangeHint = document.getElementById(
-        "nostrNotifyChangeHint",
-      );
-      const saveNostrNotifyKeyBtn = document.getElementById(
-        "saveNostrNotifyKeyBtn",
-      );
-      const initializeNostrNotificationsLabel = document.getElementById(
-        "initializeNostrNotificationsLabel",
-      );
-      let nostrServerSignerVisible = false;
-      let nostrServerSignerConfigured = false;
-      let nostrNotificationsConfigured = false;
-      let nostrSecretStoreLocked = true;
-      let nostrStatusCache = null;
-      let nostrStatusRetryTimer = null;
 
       // ------------------------------------------------------------------
       // Contacts DOM references
@@ -3675,74 +3624,6 @@
       const saveEditContactBtn = document.getElementById(
         "saveEditContactBtn",
       );
-
-      const companionPushSection = document.getElementById(
-        "android-notifications",
-      );
-      const companionPushStatus = document.getElementById(
-        "companionPushStatus",
-      );
-      const createCompanionPairingBtn = document.getElementById(
-        "createCompanionPairingBtn",
-      );
-      const openCompanionPairingLink = document.getElementById(
-        "openCompanionPairingLink",
-      );
-      const companionPairingQr = document.getElementById(
-        "companionPairingQr",
-      );
-      const companionDevicesList = document.getElementById(
-        "companionDevicesList",
-      );
-      let companionDevicesCache = [];
-      let companionRequirements = {onchain_min_version:"1.2.0"};
-      let companionPairingExpiryTimer = null;
-
-      // ------------------------------------------------------------------
-      // NWC DOM references
-      // ------------------------------------------------------------------
-
-      const nwcNameInput = document.getElementById("nwcNameInput");
-      const nwcRelayInput = document.getElementById("nwcRelayInput");
-      const nwcMaxPaymentInput = document.getElementById("nwcMaxPaymentInput");
-      const nwcAllowGetInfoInput = document.getElementById(
-        "nwcAllowGetInfoInput",
-      );
-      const nwcAllowGetBalanceInput = document.getElementById(
-        "nwcAllowGetBalanceInput",
-      );
-      const nwcAllowPayInvoiceInput = document.getElementById(
-        "nwcAllowPayInvoiceInput",
-      );
-      const nwcUriOutput = document.getElementById("nwcUriOutput");
-      const nwcQrBox =
-        document.getElementById("nwcQr") || document.getElementById("nwcQrBox");
-      const nwcConnectionsList = document.getElementById("nwcConnectionsList");
-      const nwcLockedBox = document.getElementById("nwcLockedBox");
-      const nwcUnlockedArea = document.getElementById("nwcUnlockedArea");
-      const unlockNwcBtn = document.getElementById("unlockNwcBtn");
-      const lockNwcBtn = document.getElementById("lockNwcBtn");
-      const nwcUnlockModal = document.getElementById("nwcUnlockModal");
-      const nwcUnlockPassword = document.getElementById("nwcUnlockPassword");
-      const confirmNwcUnlockBtn = document.getElementById(
-        "confirmNwcUnlockBtn",
-      );
-      const cancelNwcUnlockBtn = document.getElementById("cancelNwcUnlockBtn");
-      const nwcBudgetPeriod = document.getElementById("nwcBudgetPeriod");
-      const nwcBudgetAmount = document.getElementById("nwcBudgetAmount");
-
-      // ------------------------------------------------------------------
-      // NWC state
-      // ------------------------------------------------------------------
-
-      let nwcUnlocked = false;
-
-      const cfRecordNameInput = document.getElementById("cfRecordNameInput");
-      const cfOfferInput = document.getElementById("cfOfferInput");
-      const cfHumanAddressOutput = document.getElementById(
-        "cfHumanAddressOutput",
-      );
-      const cfResultOutput = document.getElementById("cfResultOutput");
 
       const scannerModal = document.getElementById("scannerModal");
       const paymentMethodModal = document.getElementById(
@@ -3827,20 +3708,20 @@
       );
 
 
-      document
-        .getElementById("createNwcConnectionBtn")
-        ?.addEventListener("click", createNwcConnection);
-      document
-        .getElementById("copyNwcUriBtn")
-        ?.addEventListener("click", () =>
-          copyText(
-            nwcUriOutput?.value || "",
-            window.__t("toast.nwc_uri_copied"),
-          ),
-        );
-      nwcQrBox?.addEventListener("click", () =>
-        copyText(nwcUriOutput?.value || "", window.__t("toast.nwc_uri_copied")),
-      );
+      function bindPayQr(trigger, getValue, toastKey) {
+        QrDialog.bindTrigger(trigger, window.__t("receive.enlarge_qr"), () => {
+          QrDialog.open({
+            image: trigger.querySelector("canvas, img"), value: getValue(), trigger,
+            copy: value => copyText(value, window.__t(toastKey)),
+            closeLabel: window.__t("wallet.close"), copyLabel: window.__t("wallet.copy"),
+          });
+        });
+        if (trigger) {
+          trigger.dataset.i18nAriaLabel = "receive.enlarge_qr";
+          trigger.dataset.i18nTitle = "receive.enlarge_qr";
+        }
+      }
+
       clipboardPasteBtn?.addEventListener(
         "click",
         pastePaymentTargetFromClipboard,
@@ -4102,7 +3983,8 @@
         // Native modal dialogs sit above every normal z-index. Keep the shared
         // toast in the active wallet dialog's layer while it is open.
         const walletModal = document.getElementById("walletDialog");
-        const toastHost = walletModal?.open ? walletModal : document.body;
+        const toastHost = document.querySelector(".paymentQrDialog[open], .receiveQrZoom[open]")
+          || (walletModal?.open ? walletModal : document.body);
         if (toastWrap && toastWrap.parentElement !== toastHost) toastHost.appendChild(toastWrap);
         updateToastViewportPosition();
         delete statusBar.dataset.i18n;
@@ -4336,13 +4218,19 @@
             textarea.style.opacity = "0";
             textarea.style.pointerEvents = "none";
             textarea.style.left = "-9999px";
-            document.body.appendChild(textarea);
+            const host = document.querySelector(".paymentQrDialog[open], .receiveQrZoom[open]") || document.body;
+            const focused = document.activeElement;
+            host.appendChild(textarea);
             textarea.focus();
             textarea.select();
             textarea.setSelectionRange(0, textarea.value.length);
 
-            const ok = document.execCommand("copy");
-            document.body.removeChild(textarea);
+            let ok;
+            try { ok = document.execCommand("copy"); }
+            finally {
+              textarea.remove();
+              focused?.focus({preventScroll:true});
+            }
 
             if (!ok) {
               throw new Error("execCommand copy failed");
@@ -4359,788 +4247,6 @@
       // ------------------------------------------------------------------
       // Android Companion notifications
       // ------------------------------------------------------------------
-
-      function companionVersionInfo(device) {
-        const support=['ready','update_required'].includes(device.onchain_support)?device.onchain_support:'unknown';
-        const key={ready:'companion.onchain_ready',update_required:'companion.onchain_update',unknown:'companion.version_unknown'}[support];
-        const version=device.client?.version_name;
-        return {support,text:window.__t(key,{version:companionRequirements.onchain_min_version}),
-          version:version?window.__t('companion.version',{version}):''};
-      }
-
-      function companionDownloadLink() {
-        return `<a class="secondary" data-companion-download href="/bolt12-pay-companion.apk" download
-          style="display:inline-flex;align-items:center;padding:10px 14px;border:1px solid var(--border);border-radius:12px;color:var(--text);text-decoration:none;font-weight:600;white-space:normal;overflow-wrap:anywhere;">${escapeContactHtml(window.__t('nav.android_companion'))}</a>`;
-      }
-
-      function renderCompanionUpdateNotice(devices) {
-        const notice=document.getElementById('companionUpdateNotice');if(!notice) return;
-        const attention=devices.filter(device=>device.enabled && companionVersionInfo(device).support!=='ready');
-        notice.hidden=!attention.length;
-        if(!attention.length) {notice.replaceChildren();return;}
-        notice.innerHTML=`<strong>${escapeContactHtml(window.__t('companion.update_title'))}</strong>
-          <p>${escapeContactHtml(window.__t('companion.update_hint',{version:companionRequirements.onchain_min_version}))}</p>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            ${companionDownloadLink()}
-            <button type="button" class="secondary" data-companion-open>${escapeContactHtml(window.__t('companion.check_devices'))}</button>
-          </div>`;
-      }
-
-      function renderCompanionDevices(items) {
-        if (!companionDevicesList) return;
-        const devices = Array.isArray(items) ? items : [];
-        renderCompanionUpdateNotice(devices);
-        if (!devices.length) {
-          companionDevicesList.innerHTML = `<div class="emptyState" data-i18n="companion.no_devices">${window.__t("companion.no_devices")}</div>`;
-          return;
-        }
-        companionDevicesList.innerHTML = devices
-          .map((device) => {
-            const state = device.enabled
-              ? window.__t("companion.enabled")
-              : window.__t("companion.disabled");
-            const lastSuccess = device.last_success_at
-              ? formatHistoryDate(Number(device.last_success_at) * 1000)
-              : window.__t("companion.never");
-            const compatibility=companionVersionInfo(device);
-            return `
-              <div class="historyItem">
-                <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                  <div>
-                    <div style="font-weight:700;">${escapeContactHtml(device.name || window.__t("companion.default_name"))}</div>
-                    <div class="historyMeta">${state} • ${escapeContactHtml(device.push_service || "")}</div>
-                  </div>
-                  <div class="historyMeta">${window.__t("companion.last_delivery")}: ${escapeContactHtml(lastSuccess)}</div>
-                </div>
-                <div class="companionVersionInfo" data-support="${compatibility.support}">
-                  ${compatibility.version?`<span>${escapeContactHtml(compatibility.version)}</span>`:''}
-                  <strong>${escapeContactHtml(compatibility.text)}</strong>
-                  ${compatibility.support!=='ready'?`<p>${escapeContactHtml(window.__t('companion.update_steps',{version:companionRequirements.onchain_min_version}))}</p>${companionDownloadLink()}`:''}
-                </div>
-                ${device.last_error ? `<div class="hint" style="margin-top:8px;">${window.__t("companion.last_error")}: ${escapeContactHtml(device.last_error)}</div>` : ""}
-                <div class="historyActions">
-                  <button class="danger" type="button" data-companion-revoke="${escapeContactHtml(device.id || "")}">
-                    ${window.__t("companion.revoke")}
-                  </button>
-                </div>
-              </div>`;
-          })
-          .join("");
-      }
-
-      async function loadCompanionDevices() {
-        if (!companionDevicesList) return [];
-        const response = await fetch("/api/admin/companion/devices", {
-          credentials: "same-origin",
-          cache: "no-store",
-        });
-        const data = await readJsonOrThrow(response);
-        if (!response.ok) {
-          throw new Error(data.detail || window.__t("companion.load_failed"));
-        }
-        companionRequirements=data.requirements || companionRequirements;
-        companionDevicesCache = data.devices || [];
-        renderCompanionDevices(companionDevicesCache);
-        if (companionPushStatus) {
-          const key = data.vapid_ready
-            ? "companion.status_ready"
-            : "companion.status_not_initialized";
-          companionPushStatus.dataset.i18n = key;
-          companionPushStatus.textContent = window.__t(key);
-        }
-        return companionDevicesCache;
-      }
-
-      async function createCompanionPairing() {
-        if (!createCompanionPairingBtn) return;
-        if (window.location.protocol !== "https:") {
-          setStatus(window.__t("companion.https_hint"), "warn", true);
-          return;
-        }
-        createCompanionPairingBtn.disabled = true;
-        try {
-          const response = await fetch("/api/admin/companion/pairing-token", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "X-CSRF-Token": getCookie("csrf_token") || "",
-            },
-          });
-          const data = await readJsonOrThrow(response);
-          if (!response.ok) {
-            throw new Error(data.detail || window.__t("companion.pairing_failed"));
-          }
-          const query = new URLSearchParams({
-            server: window.location.origin,
-            token: data.pairing_token,
-            vapid: data.vapid_public_key,
-            mode: "browser",
-          });
-          if(data.client_info_supported) query.set("client_info","1");
-          const pairingUri = `bolt12pay://pair?${query.toString()}`;
-          openCompanionPairingLink.dataset.pairingUri = pairingUri;
-          openCompanionPairingLink.hidden = false;
-          companionPairingQr.hidden = false;
-          companionPairingQr.innerHTML = "";
-          new QRCode(companionPairingQr, {
-            text: pairingUri,
-            width: 220,
-            height: 220,
-            correctLevel: QRCode.CorrectLevel.M,
-          });
-          if (companionPairingExpiryTimer) {
-            clearTimeout(companionPairingExpiryTimer);
-          }
-          const expiresInMs = Math.max(
-            0,
-            Number(data.expires_at || 0) * 1000 - Date.now(),
-          );
-          companionPairingExpiryTimer = setTimeout(() => {
-            delete openCompanionPairingLink.dataset.pairingUri;
-            openCompanionPairingLink.hidden = true;
-            companionPairingQr.hidden = true;
-            companionPairingQr.innerHTML = "";
-          }, expiresInMs);
-          if (companionPushStatus) {
-            companionPushStatus.dataset.i18n = "companion.status_pairing_created";
-            companionPushStatus.textContent = window.__t(
-              "companion.status_pairing_created",
-            );
-          }
-        } catch (error) {
-          setStatus(errorToMessage(error), "error", true);
-        } finally {
-          createCompanionPairingBtn.disabled = false;
-        }
-      }
-
-      async function completeCompanionBrowserPairing() {
-        const storageKey = "bolt12pay.browser-action";
-        let stored = "";
-
-        try {
-          stored = sessionStorage.getItem(storageKey) || "";
-          sessionStorage.removeItem(storageKey);
-        } catch {
-          return;
-        }
-
-        if (!stored) return;
-
-        let envelope;
-
-        try {
-          const record = JSON.parse(stored);
-          const receivedAt = Number(record.receivedAt);
-          const age = Date.now() - receivedAt;
-
-          if (!Number.isFinite(age) || age < 0 || age > 600000) {
-            setStatus(
-              window.__t("companion.browser_pair_expired"),
-              "warn", true,
-            );
-            return;
-          }
-
-          envelope = String(record.envelope || "");
-          if (!/^[A-Za-z0-9_-]{140,6000}$/.test(envelope)) {
-            throw new Error("Invalid pairing data");
-          }
-
-          const base64 = envelope
-            .replace(/-/g, "+")
-            .replace(/_/g, "/");
-          const padded = base64.padEnd(
-            Math.ceil(base64.length / 4) * 4, "="
-          );
-          const packed = Uint8Array.from(
-            atob(padded), char => char.charCodeAt(0)
-          );
-          if (packed.length < 110 || packed[0] !== 1) {
-            throw new Error("Invalid pairing data");
-          }
-        } catch {
-          setStatus(
-            window.__t("companion.browser_pair_invalid"),
-            "error", true,
-          );
-          return;
-        }
-
-        if (!window.confirm(window.__t("companion.browser_pair_confirm"))) {
-          setStatus(
-            window.__t("companion.browser_pair_cancelled"),
-            "warn", true,
-          );
-          return;
-        }
-
-        try {
-          const response = await fetch(
-            "/api/admin/companion/browser-action",
-            {
-              method: "POST",
-              credentials: "same-origin",
-              cache: "no-store",
-              headers: {
-                "Content-Type": "application/json",
-                "X-CSRF-Token": getCookie("csrf_token") || "",
-              },
-              body: JSON.stringify({ envelope }),
-            },
-          );
-
-          const data = await readJsonOrThrow(response);
-          if (!response.ok || !data.ok) {
-            throw new Error(
-              data.detail || window.__t("companion.browser_pair_failed")
-            );
-          }
-
-          await loadCompanionDevices();
-          setStatus(
-            window.__t("companion.browser_pair_success"),
-            "ok", true,
-          );
-
-          // Android receives no credentials through this return link.
-          const returnUri = "bolt12pay://return";
-          let returnButton = document.getElementById(
-            "companionReturnToApp"
-          );
-
-          if (!returnButton && companionPushSection) {
-            returnButton = document.createElement("button");
-            returnButton.id = "companionReturnToApp";
-            returnButton.type = "button";
-            returnButton.textContent =
-              window.__t("companion.return_to_app");
-            returnButton.addEventListener("click", () => {
-              window.location.assign(returnUri);
-            });
-            companionPushSection.appendChild(returnButton);
-          }
-
-          if (returnButton) returnButton.hidden = false;
-
-          // Chrome may require user interaction for external app links.
-          // The button above remains available as a fallback.
-          window.location.assign(returnUri);
-        } catch (error) {
-          setStatus(
-            window.__t("companion.browser_pair_failed")
-              + " " + errorToMessage(error),
-            "error", true,
-          );
-        }
-      }
-
-      async function revokeCompanionDevice(deviceId) {
-        if (!deviceId) return;
-        if (!confirm(window.__t("companion.confirm_revoke"))) return;
-        const response = await fetch(
-          `/api/admin/companion/devices/${encodeURIComponent(deviceId)}`,
-          {
-            method: "DELETE",
-            credentials: "same-origin",
-            headers: {
-              "X-CSRF-Token": getCookie("csrf_token") || "",
-            },
-          },
-        );
-        const data = await readJsonOrThrow(response);
-        if (!response.ok) {
-          throw new Error(data.detail || window.__t("companion.revoke_failed"));
-        }
-        await loadCompanionDevices();
-        setStatus(window.__t("companion.revoked"));
-      }
-
-      // ------------------------------------------------------------------
-      // NWC helpers
-      // ------------------------------------------------------------------
-
-      function renderNwcQr(value) {
-        const qrEl =
-          document.getElementById("nwcQr") ||
-          document.getElementById("nwcQrBox") ||
-          nwcQrBox;
-        if (!qrEl) return;
-
-        const raw = String(value || "").trim();
-        qrEl.innerHTML = "";
-
-        if (!raw) {
-          qrEl.innerHTML = `<div class="hint" data-i18n="hint.nwc_no_qr">${window.__t("hint.nwc_no_qr")}</div>`;
-          return;
-        }
-
-        try {
-          new QRCode(qrEl, {
-            text: raw,
-            width: 220,
-            height: 220,
-            correctLevel: QRCode.CorrectLevel.M,
-          });
-        } catch (err) {
-          console.error("Failed to render NWC QR", err);
-          qrEl.innerHTML = `<div class="hint" data-i18n="hint.qr_render_failed">${window.__t("hint.qr_render_failed")}</div>`;
-        }
-      }
-
-      function setNwcUnlockedState(unlocked) {
-        nwcUnlocked = !!unlocked;
-
-        if (nwcLockedBox) nwcLockedBox.style.display = unlocked ? "none" : "";
-        if (nwcUnlockedArea)
-          nwcUnlockedArea.style.display = unlocked ? "" : "none";
-        if (unlockNwcBtn) unlockNwcBtn.style.display = unlocked ? "none" : "";
-        if (lockNwcBtn) lockNwcBtn.style.display = unlocked ? "" : "none";
-
-        if (!unlocked) {
-          if (nwcUriOutput) nwcUriOutput.value = "";
-          renderNwcQr("");
-          if (nwcConnectionsList) {
-            nwcConnectionsList.innerHTML = `<div class="emptyState" data-i18n="hint.nwc_locked">${window.__t("hint.nwc_locked")}</div>`;
-          }
-        }
-      }
-
-      let nwcConnectionsCache = [];
-      let nwcUnlockTimer = null;
-      let nwcUnlockCountdownTimer = null;
-
-      function formatNwcCountdown(totalSeconds) {
-        const secs = Math.max(0, Number(totalSeconds) || 0);
-        const minutes = Math.floor(secs / 60);
-        const seconds = secs % 60;
-        return `${minutes}:${String(seconds).padStart(2, "0")}`;
-      }
-
-      function stopNwcAutoLockCountdown() {
-        if (nwcUnlockCountdownTimer) {
-          clearInterval(nwcUnlockCountdownTimer);
-          nwcUnlockCountdownTimer = null;
-        }
-      }
-
-      function startNwcAutoLock(seconds) {
-        if (nwcUnlockTimer) {
-          clearTimeout(nwcUnlockTimer);
-          nwcUnlockTimer = null;
-        }
-
-        stopNwcAutoLockCountdown();
-
-        let remaining = Math.max(0, Number(seconds) || 0);
-        setStatus(
-          window.__t("toast.nwc_unlocked_countdown", {time: formatNwcCountdown(remaining)}),
-        );
-
-        nwcUnlockCountdownTimer = setInterval(() => {
-          remaining -= 1;
-          if (remaining <= 0) {
-            stopNwcAutoLockCountdown();
-            return;
-          }
-          setStatus(
-            window.__t("toast.nwc_unlocked_countdown", {time: formatNwcCountdown(remaining)}),
-          );
-        }, 1000);
-
-        nwcUnlockTimer = setTimeout(() => {
-          stopNwcAutoLockCountdown();
-          setNwcUnlockedState(false);
-          setStatus(window.__t("toast.nwc_locked"));
-          nwcUnlockTimer = null;
-        }, remaining * 1000);
-      }
-
-      function openNwcUnlockModal() {
-        if (!nwcUnlockModal) return;
-        nwcUnlockModal.style.display = "flex";
-        nwcUnlockModal.setAttribute("aria-hidden", "false");
-        if (nwcUnlockPassword) {
-          nwcUnlockPassword.value = "";
-          setTimeout(() => nwcUnlockPassword.focus(), 30);
-        }
-      }
-
-      function closeNwcUnlockModal() {
-        if (!nwcUnlockModal) return;
-        nwcUnlockModal.style.display = "none";
-        nwcUnlockModal.setAttribute("aria-hidden", "true");
-        if (nwcUnlockPassword) nwcUnlockPassword.value = "";
-      }
-
-      async function unlockNwc() {
-        const password = String(nwcUnlockPassword?.value || "").trim();
-        if (!password) {
-          setStatus(window.__t("toast.nwc_unlock_password_required"), "error");
-          return;
-        }
-
-        const btn = confirmNwcUnlockBtn;
-        if (btn) btn.disabled = true;
-
-        try {
-          const res = await fetch("/api/admin/nwc/unlock", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "include",
-            body: JSON.stringify({ password }),
-          });
-
-          const data = await readJsonOrThrow(res);
-          if (!res.ok) {
-            throw new Error(
-              data.detail || data.error || window.__t("toast.nwc_unlock_failed"),
-            );
-          }
-
-          setNwcUnlockedState(true);
-          closeNwcUnlockModal();
-          await loadNwcConnections();
-          startNwcAutoLock(180); // <-- wichtig
-          setStatus(window.__t("toast.nwc_unlocked"));
-        } catch (err) {
-          setStatus(
-            err.message || window.__t("toast.nwc_unlock_failed"),
-            "error",
-            true,
-          );
-        } finally {
-          if (btn) btn.disabled = false;
-        }
-      }
-
-      async function lockNwc() {
-        try {
-          await fetch("/api/admin/nwc/lock", {
-            method: "POST",
-            credentials: "include",
-          });
-        } catch (err) {
-          console.error("Failed to lock NWC", err);
-        }
-        setNwcUnlockedState(false);
-        setStatus(window.__t("toast.nwc_locked"));
-      }
-
-      // ------------------------------------------------------------------
-      // NWC rendering
-      // ------------------------------------------------------------------
-
-      function syncNwcUriAndQr(connections) {
-        const list = Array.isArray(connections) ? connections : [];
-        const currentValue = (nwcUriOutput?.value || "").trim();
-
-        if (!currentValue && list.length > 0) {
-          if (nwcUriOutput) nwcUriOutput.value = list[0].uri || "";
-          renderNwcQr(nwcUriOutput?.value || "");
-          return;
-        }
-
-        if (currentValue) {
-          renderNwcQr(currentValue);
-          return;
-        }
-
-        renderNwcQr("");
-      }
-
-      function buildNwcConnectionItemHtml(item) {
-        const esc = escapeContactHtml;
-        const perms = item.permissions || {};
-        const limits = item.limits || {};
-        const state = item.enabled
-          ? window.__t("label.enabled")
-          : window.__t("label.disabled");
-        const yes = window.__t("label.yes");
-        const no = window.__t("label.no");
-        const uri = item.uri || "";
-        const relay = item.relay_url || "";
-        const maxSat = limits.max_payment_sat || "";
-        const budgetPeriod = limits.budget_period || "day";
-        const budgetAmount = limits.budget_amount_sat || 0;
-        const budgetSpent = item.budget_spent_sat || 0;
-        const budgetRemaining = item.budget_remaining_sat;
-
-        return `
-         <div class="historyItem">
-           <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-             <div>
-               <div style="font-weight:700;">${esc(item.name || window.__t("nwc.default_name"))}</div>
-               <div class="historyMeta">${state} • ${window.__t(item.backend_id && item.backend_id !== 'lnd-default' ? 'backend.name_phoenixd' : 'backend.name_lnd')} • ${window.__t("label.relay")}: <span class="mono">${esc(relay)}</span></div>
-             </div>
-             <div class="historyMeta">${window.__t("label.max")}: ${esc(maxSat)} sats</div>
-           </div>
-           ${
-             budgetAmount > 0
-               ? `
-             <div class="historyMeta">
-               ${window.__t("label.budget")}: ${esc(budgetSpent)} / ${esc(budgetAmount)} ${window.__t("label.sats")}
-               ${budgetRemaining !== null ? `• ${window.__t("label.remaining")}: ${esc(budgetRemaining)} ${window.__t("label.sats")}` : ""}
-               ${budgetPeriod !== "none" ? `• ${window.__t(`label.period_${budgetPeriod}`)}` : ""}
-             </div>
-           `
-               : ""
-           }
-           ${item.signer_mismatch === true ? `
-             <div class="hint" style="margin-top:8px;color:var(--warn);">
-               ${esc(window.__t("nwc.signer_mismatch"))}
-             </div>
-           ` : ""}
-           <div class="hint" style="margin-top:8px;">
-             get_info: ${perms.get_info ? yes : no} •
-             get_balance: ${perms.get_balance ? yes : no} •
-             pay_invoice: ${perms.pay_invoice ? yes : no}
-           </div>
-           <div
-             class="valueBox mono copyable"
-             style="margin-top:10px;"
-             data-nwc-action="copy-uri"
-             data-nwc-uri="${encodeURIComponent(uri || "")}"
-           >
-             ${esc(uri)}
-           </div>
-
-           <div class="historyActions">
-             <button
-               class="secondary"
-               type="button"
-               data-nwc-action="copy-uri"
-               data-nwc-uri="${encodeURIComponent(uri || "")}"
-             >${window.__t("btn.nwc_copy_uri")}</button>
-
-             <button
-               class="secondary"
-               type="button"
-               data-nwc-action="show-qr"
-               data-nwc-uri="${encodeURIComponent(uri || "")}"
-             >
-               <span data-i18n="btn.nwc_show_qr">${window.__t("btn.nwc_show_qr")}</span>
-             </button>
-
-             <button
-               class="secondary"
-               type="button"
-               data-nwc-action="toggle"
-               data-nwc-id="${esc(item.id)}"
-             >${item.enabled ? window.__t("btn.disable") : window.__t("btn.enable")}</button>
-
-             <button
-               class="danger"
-               type="button"
-               data-nwc-action="delete"
-               data-nwc-id="${esc(item.id)}"
-             >${window.__t("btn.delete")}</button>
-           </div>
-         </div>
-       `;
-      }
-
-      function renderNwcConnections(items) {
-        if (!nwcConnectionsList) return;
-        const list = Array.isArray(items) ? items : [];
-
-        if (!list.length) {
-          nwcConnectionsList.innerHTML = `<div class="emptyState" data-i18n="hint.nwc_no_connections">${window.__t("hint.nwc_no_connections")}</div>`;
-          return;
-        }
-
-        nwcConnectionsList.innerHTML = list
-          .map(buildNwcConnectionItemHtml)
-          .join("");
-      }
-
-      async function loadNwcConnections() {
-        const res = await fetch("/api/admin/nwc/connections", {
-          credentials: "include",
-        });
-
-        if (res.status === 401) {
-          setNwcUnlockedState(false);
-          return [];
-        }
-
-        const data = await readJsonOrThrow(res);
-        if (!res.ok) {
-          throw new Error(
-            data.detail || data.error || window.__t("nwc.load_failed"),
-          );
-        }
-
-        const connections = data.connections || [];
-        nwcConnectionsCache = connections;
-        renderNwcConnections(connections);
-        syncNwcUriAndQr(connections);
-
-        setNwcUnlockedState(true);
-        return connections;
-      }
-
-      function rerenderDynamicUi() {
-        renderOfferHistoryItems(offerHistoryItems);
-        renderTxHistoryItems(txHistoryItems);
-        renderCompanionDevices(companionDevicesCache);
-        if (nwcUnlocked) renderNwcConnections(nwcConnectionsCache);
-        if (contactsList?.dataset.view === "contacts") renderContacts(loadedContacts);
-        refreshPayContactStatus();
-        updatePayInputCopyState();
-        qrModeBadge.textContent = window.__t(getCurrentOffer() ? "badge.qr_offer" : "badge.qr_default");
-        if (payPreviewData) renderPayPreview(payPreviewData);
-        if (lastVerification) renderHistoryDnsVerification(lastVerification);
-      }
-
-      function initNwcUi() {
-        setNwcUnlockedState(false);
-
-        unlockNwcBtn?.addEventListener("click", openNwcUnlockModal);
-        lockNwcBtn?.addEventListener("click", lockNwc);
-        confirmNwcUnlockBtn?.addEventListener("click", unlockNwc);
-        cancelNwcUnlockBtn?.addEventListener("click", closeNwcUnlockModal);
-
-        nwcUnlockPassword?.addEventListener("keydown", async (ev) => {
-          if (ev.key === "Enter") {
-            ev.preventDefault();
-            await unlockNwc();
-          }
-        });
-
-        nwcUnlockModal?.addEventListener("click", (ev) => {
-          if (ev.target === nwcUnlockModal) closeNwcUnlockModal();
-        });
-      }
-
-      async function initNwcData() {
-        try {
-          await loadNwcConnections();
-          setNwcUnlockedState(false);
-        } catch (err) {
-          console.error("NWC init failed", err);
-          renderNwcQr("");
-        }
-      }
-
-      // ------------------------------------------------------------------
-      // NWC actions
-      // ------------------------------------------------------------------
-
-      async function sendNwcRequest(url, options = {}) {
-        const response = await fetch(url, {
-          credentials: "include",
-          ...options,
-        });
-
-        const data = await readJsonOrThrow(response);
-
-        if (!response.ok) {
-          throw new Error(data.detail || data.error || window.__t("nwc.request_failed"));
-        }
-
-        return data;
-      }
-
-      async function createNwcConnection() {
-        const backendId = window.LightningBackend?.id;
-        if (!backendId) {
-          setStatus(window.__t("backend.unavailable"), "error");
-          return;
-        }
-        const payload = {
-          backend_id: backendId,
-          name: (nwcNameInput?.value || "").trim() || "NWC Connection",
-          relay_url:
-            (nwcRelayInput?.value || "").trim() || "wss://relay.getalby.com/v1",
-          allow_get_info: !!nwcAllowGetInfoInput?.checked,
-          allow_get_balance: !!nwcAllowGetBalanceInput?.checked,
-          allow_pay_invoice: !!nwcAllowPayInvoiceInput?.checked,
-          max_payment_sat: Number(nwcMaxPaymentInput?.value || 0),
-          budget_period: nwcBudgetPeriod?.value || "day",
-          budget_amount_sat: Number(nwcBudgetAmount?.value || 0),
-        };
-
-        if (!payload.max_payment_sat || payload.max_payment_sat < 1) {
-          setStatus(window.__t("nwc.max_required"), "error");
-          return;
-        }
-
-        if (
-          payload.budget_period !== "none" &&
-          (!payload.budget_amount_sat || payload.budget_amount_sat < 1)
-        ) {
-          setStatus(window.__t("nwc.budget_required"), "error");
-          return;
-        }
-
-        const btn = document.getElementById("createNwcConnectionBtn");
-        if (btn) btn.disabled = true;
-
-        try {
-          const data = await sendNwcRequest("/api/admin/nwc/connections", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-
-          const uri = data.connection?.uri || "";
-          if (nwcUriOutput) nwcUriOutput.value = uri;
-          renderNwcQr(uri);
-
-          await loadNwcConnections();
-          await loadNostrStatus();
-          setStatus(window.__t("nwc.created"));
-        } catch (err) {
-          setStatus(
-            err.message || window.__t("nwc.create_failed"),
-            "error",
-            true,
-          );
-        } finally {
-          if (btn) btn.disabled = false;
-        }
-      }
-
-      async function toggleNwcConnection(id) {
-        try {
-          await sendNwcRequest(
-            `/api/admin/nwc/connections/${encodeURIComponent(id)}/toggle`,
-            {
-              method: "POST",
-            },
-          );
-          await loadNwcConnections();
-          setStatus(window.__t("nwc.updated"));
-        } catch (err) {
-          setStatus(
-            err.message || window.__t("nwc.toggle_failed"),
-            "error",
-            true,
-          );
-        }
-      }
-
-      async function deleteNwcConnection(id) {
-        if (!confirm(window.__t("nwc.confirm_delete"))) return;
-
-        try {
-          await sendNwcRequest(
-            `/api/admin/nwc/connections/${encodeURIComponent(id)}`,
-            {
-              method: "DELETE",
-            },
-          );
-          await loadNwcConnections();
-          setStatus(window.__t("nwc.deleted"));
-        } catch (err) {
-          setStatus(
-            err.message || window.__t("nwc.delete_failed"),
-            "error",
-            true,
-          );
-        }
-      }
 
       function escapeContactHtml(value) {
         return String(value ?? "")
@@ -6580,35 +5686,7 @@
       }
 
 
-      function normalizeScannedText(raw) {
-        let value = String(raw || "").trim();
-
-        // Keep every BIP21 parameter until the wallet parser has validated it.
-        if (/^bitcoin:(?!\?)/i.test(value) || /^(?:[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}|(?:bc1|tb1|bcrt1)[02-9ac-hj-np-z]{8,87})$/i.test(value)) return value;
-
-        value = value.replace(/^lightning:/i, "");
-        value = value.replace(/^bitcoin:\??/i, "");
-
-        const paymentParamMatch = value.match(
-          /(?:^|\?|&)(?:lightning|lno)=([^&]+)/i,
-        );
-        if (paymentParamMatch && paymentParamMatch[1]) {
-          try {
-            value = decodeURIComponent(paymentParamMatch[1]).trim();
-          } catch {
-            value = paymentParamMatch[1].trim();
-          }
-        }
-
-        if (value.includes("?")) {
-          value = value.split("?")[0];
-        }
-        if (value.includes("&")) {
-          value = value.split("&")[0];
-        }
-
-        return value.trim();
-      }
+      const {normalizeScannedText} = Bolt12OfferTools;
 
       function getCurrentOffer() {
         return offerInput.value.trim();
@@ -6933,6 +6011,7 @@
           return;
         }
 
+        offerQrBox.dataset.qrValue = qrValue;
         offerQrBox.innerHTML = "";
         new QRCode(offerQrBox, {
           text: qrValue,
@@ -6942,45 +6021,6 @@
           colorDark: "#000000",
           colorLight: "#ffffff",
         });
-      }
-
-      async function saveHistoryItem(item) {
-        await fetch("/api/history", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-CSRF-Token": getCookie("csrf_token"),
-          },
-          body: JSON.stringify(item),
-        });
-      }
-
-      async function deleteHistoryItem(id) {
-        await fetch(`/api/history/${id}`, {
-          method: "DELETE",
-          headers: {
-            "X-CSRF-Token": getCookie("csrf_token"),
-          },
-        });
-      }
-
-      async function clearHistoryApi() {
-        await fetch("/api/history", {
-          method: "DELETE",
-          headers: {
-            "X-CSRF-Token": getCookie("csrf_token"),
-          },
-        });
-      }
-
-      async function loadHistory() {
-        try {
-          const response = await fetch("/api/history");
-          const data = await readJsonOrThrow(response);
-          return data.items || [];
-        } catch {
-          return [];
-        }
       }
 
       window.Bolt12CombinedActivity = true;
@@ -7254,11 +6294,6 @@
         } finally {
           syncingTxHistory = false;
         }
-      }
-
-      async function addHistoryItem(item) {
-        await saveHistoryItem(item);
-        await renderHistory();
       }
 
       window.renderTxHistory = async function renderTxHistory() {
@@ -7543,7 +6578,7 @@
                     ? `
                 <div class="txTarget">${repeatTarget
                   ? `<button class="txRepeatTarget" type="button"
-                         title="${window.__t("history.reuse_target")}" 
+                         title="${window.__t("history.reuse_target")}"
                          aria-label="${window.__t("history.reuse_target")}: ${escapeContactHtml(visibleTarget)}">${escapeContactHtml(visibleTarget)}</button>`
                   : escapeContactHtml(visibleTarget)}</div>
                 `
@@ -7986,304 +7021,6 @@
         }
       }
 
-      function bip353VerificationPresentation(status) {
-        const presentations = {
-          present: { icon: "✅", key: "bip353.verify.status.present" },
-          missing: { icon: "❌", key: "bip353.verify.status.missing" },
-          mismatch: { icon: "⚠️", key: "bip353.verify.status.mismatch" },
-          invalid: { icon: "⚠️", key: "bip353.verify.status.invalid" },
-          error: { icon: "⚠️", key: "bip353.verify.status.error" },
-        };
-        return presentations[status] || presentations.error;
-      }
-
-      function formatBip353VerificationSummary(summary) {
-        return window.__t("bip353.verify.summary", {
-          checked: summary?.checked || 0,
-          present: summary?.present || 0,
-          missing: summary?.missing || 0,
-          problems: (summary?.mismatch || 0) + (summary?.invalid || 0) + (summary?.error || 0),
-        });
-      }
-
-      let lastVerification = null;
-
-      function renderHistoryDnsVerification(data) {
-        lastVerification = data;
-        historyDnsVerificationResult.hidden = false;
-        historyDnsVerificationResult.innerHTML = "";
-
-        if (data.status === "disabled") {
-          historyDnsVerificationResult.textContent = window.__t(
-            "bip353.verify.cloudflare_only",
-          );
-          return;
-        }
-
-        if (!data.items?.length) {
-          historyDnsVerificationResult.textContent = window.__t(
-            "history.verify.none_published",
-          );
-          return;
-        }
-
-        const summary = document.createElement("div");
-        summary.style.fontWeight = "700";
-        summary.style.marginBottom = "6px";
-        summary.textContent = formatBip353VerificationSummary(data.summary);
-        historyDnsVerificationResult.appendChild(summary);
-
-        for (const item of data.items) {
-          const presentation = bip353VerificationPresentation(item.status);
-          const row = document.createElement("div");
-          row.className = "dnsVerificationItem";
-
-          const statusLine = document.createElement("div");
-          statusLine.textContent = `${presentation.icon} ${item.address || item.name} — ${window.__t(presentation.key)}`;
-          row.appendChild(statusLine);
-
-          const dnsName = document.createElement("div");
-          dnsName.className = "mono";
-          dnsName.textContent = item.dns_name || "";
-          row.appendChild(dnsName);
-          historyDnsVerificationResult.appendChild(row);
-        }
-      }
-
-      async function verifyHistoryDnsRecords() {
-        verifyHistoryDnsBtn.disabled = true;
-        if (verifyHistoryDnsLabel) {
-          setUiText(verifyHistoryDnsLabel, "bip353.verify.checking");
-        }
-
-        try {
-          const response = await fetch(
-            "/api/bip353/verify-published?scope=history",
-            {
-              cache: "no-store",
-              credentials: "same-origin",
-            },
-          );
-          const data = await readJsonOrThrow(response);
-          renderHistoryDnsVerification(data);
-
-          if (data.status === "completed") {
-            const hasProblems =
-              (data.summary?.missing || 0) +
-                (data.summary?.mismatch || 0) +
-                (data.summary?.invalid || 0) +
-                (data.summary?.error || 0) >
-              0;
-            setStatus(
-              formatBip353VerificationSummary(data.summary),
-              hasProblems ? "warn" : "ok",
-            );
-          }
-        } catch (error) {
-          setStatus(
-            `${window.__t("bip353.verify.failed")}: ${errorToMessage(error)}`,
-            "error",
-            true,
-          );
-        } finally {
-          verifyHistoryDnsBtn.disabled = false;
-          if (verifyHistoryDnsLabel) {
-            setUiText(verifyHistoryDnsLabel, "history.verify.button");
-          }
-        }
-      }
-
-      let offerHistoryItems = [];
-
-      window.renderHistory = async function renderHistory() {
-        offerHistoryItems = await loadHistory();
-        renderOfferHistoryItems(offerHistoryItems);
-      };
-
-      function renderOfferHistoryItems(items) {
-        historyList.innerHTML = "";
-
-        if (!items.length) {
-          const empty = document.createElement("div");
-          empty.className = "emptyState";
-          empty.textContent = window.__t("history.empty");
-          historyList.appendChild(empty);
-          return;
-        }
-
-        for (const item of items) {
-          const wrap = document.createElement("div");
-          wrap.className = "historyItem";
-
-          const meta = document.createElement("div");
-          meta.className = "historyMeta";
-          const createdAt = item.createdAt || item.created_at;
-          const storedAmount = item.amountText || item.amount_text || "";
-          const minimum = /^(\d+) sats min$/.exec(storedAmount);
-          const amountText = storedAmount === "Amountless offer"
-            ? window.__t("history.amountless")
-            : minimum ? window.__t("history.minimum", {amount: minimum[1]}) : storedAmount;
-
-          meta.textContent = `${createdAt ? formatHistoryDate(createdAt) : item.timeText || ""} · ${amountText}${item.label ? " · " + item.label : ""}`;
-          const backend = item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND';
-          meta.textContent += ' · ' + window.__t('history.original_backend', {backend});
-          const offer = document.createElement("div");
-          offer.className = "mono copyable";
-          offer.title = window.__t("hint.tap_copy");
-          offer.textContent = item.offer || "";
-
-          offer.addEventListener("click", async () => {
-            await copyText(item.offer, window.__t("toast.offer_copied"));
-          });
-
-          const bip353Box = document.createElement("div");
-
-          if (item.bip353_aliases?.length) {
-            const title = document.createElement("div");
-            title.className = "historyMeta";
-            title.style.marginTop = "8px";
-            title.textContent = window.__t("history.bip353_address");
-            bip353Box.appendChild(title);
-
-            for (const alias of item.bip353_aliases) {
-              const row = document.createElement("div");
-              row.style.marginTop = "4px";
-
-              const addr = document.createElement("span");
-              addr.className = "mono copyable";
-              addr.textContent = alias.address;
-
-              addr.addEventListener("click", async () => {
-                await copyText(
-                  alias.address,
-                  window.__t("toast.address_copied"),
-                );
-              });
-
-              row.appendChild(addr);
-              bip353Box.appendChild(row);
-
-              const delBtn = document.createElement("button");
-              delBtn.className = "danger";
-              delBtn.type = "button";
-              delBtn.textContent = window.__t("history.delete");
-              delBtn.addEventListener("click", async () => {
-                if (!confirm(window.__t("history.delete_address", {address: alias.address}))) {
-                  return;
-                }
-
-                try {
-                  const response = await fetch(
-                    `/api/history-bip353/${encodeURIComponent(alias.history_id)}/${encodeURIComponent(alias.alias)}`,
-                    {
-                      method: "DELETE",
-                      headers: {
-                        "X-CSRF-Token": getCookie("csrf_token"),
-                      },
-                    },
-                  );
-
-                  const data = await readJsonOrThrow(response);
-
-                  await renderHistory();
-
-                  setStatus(window.__t("history.address_removed", {address: alias.address}));
-                } catch (error) {
-                  showErrorDetail(errorToMessage(error), error.liquidity);
-                }
-              });
-              row.style.display = "flex";
-              row.style.alignItems = "center";
-              row.style.gap = "10px";
-              row.appendChild(delBtn);
-            }
-          }
-
-          const actions = document.createElement("div");
-          actions.className = "historyActions";
-          const usePayBtn = document.createElement("button");
-          usePayBtn.className = "secondary";
-          usePayBtn.type = "button";
-          usePayBtn.textContent = window.__t("history.in_pay");
-          usePayBtn.addEventListener("click", () => {
-            payOfferInput.value = item.offer || "";
-            payOfferInput.dispatchEvent(new Event("input", { bubbles: true }));
-            setStatus(window.__t("toast.history_to_pay"));
-          });
-
-          const useQrBtn = document.createElement("button");
-          useQrBtn.className = "secondary";
-          useQrBtn.type = "button";
-          useQrBtn.textContent = window.__t("history.as_qr");
-          useQrBtn.addEventListener("click", () => {
-            setCurrentOffer(item.offer || "");
-            renderOfferQr(getActiveValue());
-            setStatus(window.__t("toast.history_to_qr"));
-          });
-
-          const copyBtn = document.createElement("button");
-          copyBtn.className = "secondary";
-          copyBtn.type = "button";
-          copyBtn.textContent = window.__t("history.copy");
-          copyBtn.addEventListener("click", async () => {
-            await copyText(item.offer, window.__t("toast.offer_copied"));
-          });
-
-          const publishBtn = document.createElement("button");
-          publishBtn.className = "secondary";
-          publishBtn.type = "button";
-          publishBtn.textContent = "BIP353";
-
-          publishBtn.addEventListener("click", async () => {
-            const alias = prompt(
-              window.__t("history.publish_prompt"),
-            );
-
-            if (!alias) return;
-
-            try {
-              const response = await fetch(
-                `/api/history/${item.id}/publish-bip353`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "X-CSRF-Token": getCookie("csrf_token"),
-                  },
-                  body: JSON.stringify({
-                    alias: alias.trim(),
-                  }),
-                },
-              );
-
-              const data = await readJsonOrThrow(response);
-
-              await renderHistory();
-
-              setStatus(
-                `${window.__t("toast.address_created")} ${data.address}`,
-              );
-            } catch (error) {
-              showErrorDetail(errorToMessage(error), error.liquidity);
-            }
-          });
-          const delBtn = document.createElement("button");
-          delBtn.className = "danger";
-          delBtn.type = "button";
-          delBtn.textContent = window.__t("history.delete");
-          delBtn.addEventListener("click", async () => {
-            await deleteHistoryItem(item.id);
-            await renderHistory();
-
-            setStatus(window.__t("toast.history_deleted"));
-          });
-          actions.append(usePayBtn, useQrBtn, copyBtn, publishBtn, delBtn);
-          wrap.append(meta, offer, bip353Box, actions);
-          historyList.appendChild(wrap);
-        }
-      }
-
-
       async function readJsonOrThrow(response) {
         const rawText = await response.text();
         let data = null;
@@ -8716,434 +7453,6 @@
         }
         return String(error);
       }
-
-      function renderNostrNotificationAction(busy = false) {
-        const actionKey = busy
-          ? nostrNotificationsConfigured
-            ? "btn.saving_new_notification_nsec"
-            : "btn.initializing_zap_notifications"
-          : nostrNotificationsConfigured
-            ? "btn.save_new_notification_nsec"
-            : "btn.initialize_zap_notifications";
-
-        if (initializeNostrNotificationsLabel) {
-          initializeNostrNotificationsLabel.dataset.i18n = actionKey;
-          initializeNostrNotificationsLabel.textContent = window.__t(actionKey);
-        }
-
-        const placeholderKey = nostrNotificationsConfigured
-          ? "ph.new_notification_nsec"
-          : "ph.notification_nsec";
-        if (nostrNotifyNsecInput) {
-          nostrNotifyNsecInput.dataset.i18nPlaceholder = placeholderKey;
-          nostrNotifyNsecInput.placeholder = window.__t(placeholderKey);
-        }
-
-        if (nostrNotifyChangeHint) {
-          nostrNotifyChangeHint.hidden = !nostrNotificationsConfigured;
-        }
-      }
-
-      function renderNostrServerSignerVisibility() {
-        if (toggleNostrServerSignerBtn) {
-          toggleNostrServerSignerBtn.hidden = !nostrServerSignerConfigured;
-        }
-
-        if (nostrSignerDetails) {
-          nostrSignerDetails.hidden =
-            !nostrServerSignerConfigured || !nostrServerSignerVisible;
-        }
-
-        if (toggleNostrServerSignerLabel) {
-          const key = nostrServerSignerVisible
-            ? "btn.hide_app_signer"
-            : "btn.show_app_signer";
-          toggleNostrServerSignerLabel.dataset.i18n = key;
-          toggleNostrServerSignerLabel.textContent = window.__t(key);
-        }
-      }
-
-      function renderNostrStatus(data = nostrStatusCache) {
-        if (!data) return;
-
-        const secretStore = data.secret_store || {};
-        const secretStoreState = secretStore.state || "starting";
-        nostrSecretStoreLocked = Boolean(secretStore.locked);
-        nostrServerSignerConfigured = Boolean(data.server_key_configured);
-        nostrNotificationsConfigured = Boolean(
-          data.notify_key_configured && data.server_key_configured,
-        );
-        if (!nostrServerSignerConfigured) {
-          nostrServerSignerVisible = false;
-        }
-        renderNostrServerSignerVisibility();
-        renderNostrNotificationAction();
-
-        if (nostrNotifyNsecInput) {
-          nostrNotifyNsecInput.disabled = nostrSecretStoreLocked;
-        }
-        if (saveNostrNotifyKeyBtn) {
-          saveNostrNotifyKeyBtn.disabled = nostrSecretStoreLocked;
-        }
-        if (regenerateNostrServerSignerBtn) {
-          regenerateNostrServerSignerBtn.disabled = nostrSecretStoreLocked;
-        }
-        if (resetNostrSecretStoreBtn) {
-          resetNostrSecretStoreBtn.hidden = secretStoreState !== "error";
-        }
-
-        if (nostrSecretStoreStatus) {
-          const statusKey =
-            secretStoreState === "unlocked"
-              ? (secretStore.provider === 'local-file-v1'
-                  ? 'label.nostr_keys_unlocked_local'
-                  : "label.nostr_keys_encrypted_unlocked")
-              : secretStoreState === "error"
-                ? "label.nostr_keys_encryption_error"
-                : secretStore.provider === 'lnd-ecdh-v1'
-                  ? 'label.nostr_keys_waiting_original_lnd'
-                  : "label.nostr_keys_waiting_for_lnd";
-          nostrSecretStoreStatus.dataset.i18n = statusKey;
-          nostrSecretStoreStatus.textContent = window.__t(statusKey);
-        }
-
-        if (nostrServerStatus) {
-          nostrServerStatus.dataset.i18n = data.server_key_configured ? "label.configured" : "label.missing";
-          nostrServerStatus.textContent = window.__t(nostrServerStatus.dataset.i18n);
-        }
-
-        if (nostrServerPubkey) {
-          nostrServerPubkey.textContent =
-            data.server_npub || data.server_pubkey_hex || "";
-        }
-
-        if (nostrNotifyStatus) {
-          nostrNotifyStatus.dataset.i18n = nostrNotificationsConfigured
-            ? "label.zap_notifications_ready" : "label.zap_notifications_not_initialized";
-          nostrNotifyStatus.textContent = window.__t(nostrNotifyStatus.dataset.i18n);
-        }
-
-        if (nostrNotifyPubkey) {
-          const notifyPubkey =
-            data.notify_npub || data.notify_pubkey_hex || "";
-          if (notifyPubkey) setUiText(nostrNotifyPubkey, "label.profile_value", {profile: notifyPubkey});
-          else {
-            delete nostrNotifyPubkey.dataset.i18n;
-            delete nostrNotifyPubkey.dataset.i18nParams;
-            nostrNotifyPubkey.textContent = "";
-          }
-        }
-
-        if (nostrStatusRetryTimer) {
-          clearTimeout(nostrStatusRetryTimer);
-          nostrStatusRetryTimer = null;
-        }
-        if (secretStoreState === "starting" || secretStoreState === "waiting_for_lnd") {
-          nostrStatusRetryTimer = setTimeout(() => {
-            loadNostrStatus().catch((err) =>
-              console.error("Nostr key unlock status refresh failed", err),
-            );
-          }, 5000);
-        }
-      }
-
-      async function loadNostrStatus() {
-
-        try {
-          const res = await fetch("/api/admin/nostr-status", {
-            credentials: "same-origin",
-          });
-          const data = await readJsonOrThrow(res);
-          nostrStatusCache = data;
-          renderNostrStatus(data);
-        } catch (err) {
-          console.error("loadNostrStatus failed", err);
-          for (const node of [nostrServerStatus, nostrNotifyStatus, nostrSecretStoreStatus]) {
-            if (node) setUiText(node, "label.nostr_status_unavailable");
-          }
-        }
-      }
-
-      async function saveNostrNotifyKey() {
-        const notify_nsec = (nostrNotifyNsecInput?.value || "").trim();
-        if (!notify_nsec) {
-          setStatus(window.__t("toast.nostr_nsec_required"), "warn");
-          return;
-        }
-
-        const replacingExistingNsec = nostrNotificationsConfigured;
-        if (saveNostrNotifyKeyBtn) saveNostrNotifyKeyBtn.disabled = true;
-        renderNostrNotificationAction(true);
-
-        try {
-          const res = await fetch("/api/admin/nostr-notify-key", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-CSRF-Token": getCookie("csrf_token") || "",
-            },
-            credentials: "same-origin",
-            body: JSON.stringify({ notify_nsec }),
-          });
-          const data = await readJsonOrThrow(res);
-
-          if (nostrNotifyNsecInput) nostrNotifyNsecInput.value = "";
-          nostrServerSignerVisible = false;
-          await loadNostrStatus();
-          setStatus(
-            window.__t(
-              data.server_signer_created
-                ? "toast.zap_notifications_initialized_with_signer"
-                : replacingExistingNsec
-                  ? "toast.notification_nsec_updated"
-                  : "toast.zap_notifications_initialized",
-            ),
-            "ok",
-          );
-        } catch (error) {
-          setStatus(
-            errorToMessage(error) ||
-              window.__t("error.nsec_save"),
-            "error",
-            true,
-          );
-        } finally {
-          if (saveNostrNotifyKeyBtn) {
-            saveNostrNotifyKeyBtn.disabled = nostrSecretStoreLocked;
-          }
-          renderNostrNotificationAction();
-        }
-      }
-
-      async function regenerateNostrServerSigner() {
-        const confirmed = confirm(
-          window.__t("confirm.regenerate_app_signer"),
-        );
-        if (!confirmed) return;
-
-        if (regenerateNostrServerSignerBtn) {
-          regenerateNostrServerSignerBtn.disabled = true;
-        }
-        if (regenerateNostrServerSignerLabel) {
-          regenerateNostrServerSignerLabel.dataset.i18n =
-            "btn.regenerating_app_signer";
-          regenerateNostrServerSignerLabel.textContent = window.__t("btn.regenerating_app_signer");
-        }
-
-        try {
-          const res = await fetch("/api/admin/nostr-server-key/generate", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "X-CSRF-Token": getCookie("csrf_token") || "",
-            },
-          });
-          const data = await readJsonOrThrow(res);
-
-          nostrStatusCache = data.status || null;
-          nostrServerSignerVisible = true;
-          if (nostrStatusCache) {
-            renderNostrStatus(nostrStatusCache);
-          } else {
-            await loadNostrStatus();
-          }
-          setStatus(window.__t("toast.app_signer_regenerated"), "ok");
-        } catch (error) {
-          setStatus(
-            errorToMessage(error) ||
-              window.__t("error.app_signer_regenerate_failed"),
-            "error",
-            true,
-          );
-        } finally {
-          if (regenerateNostrServerSignerBtn) {
-            regenerateNostrServerSignerBtn.disabled = nostrSecretStoreLocked;
-          }
-          if (regenerateNostrServerSignerLabel) {
-            regenerateNostrServerSignerLabel.dataset.i18n =
-              "btn.regenerate_app_signer";
-            regenerateNostrServerSignerLabel.textContent = window.__t("btn.regenerate_app_signer");
-          }
-        }
-      }
-
-      async function resetNostrSecretStore() {
-        const confirmed = confirm(
-          window.__t("confirm.reset_nostr_keys"),
-        );
-        if (!confirmed) return;
-
-        if (resetNostrSecretStoreBtn) {
-          resetNostrSecretStoreBtn.disabled = true;
-        }
-        try {
-          const res = await fetch("/api/admin/nostr-secret-store/reset", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "X-CSRF-Token": getCookie("csrf_token") || "",
-            },
-          });
-          const data = await readJsonOrThrow(res);
-          nostrStatusCache = data.status || null;
-          if (nostrStatusCache) renderNostrStatus(nostrStatusCache);
-          else await loadNostrStatus();
-          setStatus(
-            window.__t("toast.nostr_keys_reset"),
-            "ok",
-          );
-        } catch (error) {
-          setStatus(errorToMessage(error), "error", true);
-        } finally {
-          if (resetNostrSecretStoreBtn) {
-            resetNostrSecretStoreBtn.disabled = false;
-          }
-        }
-      }
-
-      async function loadIdentityConfig(alias = "") {
-        const resolvedAlias = (alias || identityAliasInput.value || "")
-          .trim()
-          .toLowerCase();
-
-        if (!resolvedAlias) {
-          setStatus(window.__t("toast.alias_required_first"), "error");
-          return;
-        }
-
-        try {
-          const response = await fetch(
-            `/api/identity-config?alias=${encodeURIComponent(resolvedAlias)}`,
-            {
-              method: "GET",
-              credentials: "same-origin",
-              cache: "no-store",
-            },
-          );
-
-          const data = await readJsonOrThrow(response);
-
-          identityAliasInput.value = data.alias || resolvedAlias;
-          identityPubkeyInput.value = data.nostr_pubkey || "";
-          identityRelaysInput.value = Array.isArray(data.relays)
-            ? data.relays.join(",")
-            : "";
-          identityNip05EnabledInput.checked = data.nip05_enabled !== false;
-          identityZapEnabledInput.checked = data.zap_enabled !== false;
-          identityResultOutput.value = JSON.stringify(data, null, 2);
-
-          setStatus(`${window.__t("toast.identity_loaded")} ${resolvedAlias}`);
-        } catch (error) {
-          const message = errorToMessage(error);
-          identityResultOutput.value = String(message);
-          showErrorDetail(message, error.liquidity);
-        }
-      }
-
-      async function sendIdentityRequest(url, options = {}) {
-        const res = await fetch(url, {
-          credentials: "include",
-          ...options,
-        });
-
-        const data = await readJsonOrThrow(res);
-
-        if (!res.ok) {
-          throw new Error(
-            data.detail || data.error || window.__t("error.identity"),
-          );
-        }
-
-        return data;
-      }
-
-      async function saveIdentityConfig() {
-        const alias = identityAliasInput.value.trim().toLowerCase();
-        const nostrPubkey = identityPubkeyInput.value.trim();
-        const relays = identityRelaysInput.value
-          .split(",")
-          .map((v) => v.trim())
-          .filter(Boolean);
-
-        if (!alias) {
-          setStatus(window.__t("toast.identity_alias_required"), "error");
-          return;
-        }
-
-        if (!nostrPubkey) {
-          setStatus(window.__t("toast.identity_pubkey_required"), "error");
-          return;
-        }
-
-        const btn = document.getElementById("saveIdentityBtn");
-        btn.disabled = true;
-        btn.innerHTML = `<span data-i18n="btn.identity_save_busy">${window.__t("btn.identity_save_busy")}</span>`;
-
-        try {
-          const response = await fetch("/api/identity-config", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify({
-              alias,
-              nostr_pubkey: nostrPubkey,
-              relays,
-              nip05_enabled: !!identityNip05EnabledInput.checked,
-              zap_enabled: !!identityZapEnabledInput.checked,
-            }),
-          });
-
-          const data = await readJsonOrThrow(response);
-          identityResultOutput.value = JSON.stringify(data, null, 2);
-          setStatus(`${window.__t("toast.identity_saved")} ${alias}`);
-        } catch (error) {
-          const message = errorToMessage(error);
-          identityResultOutput.value = String(message);
-          showErrorDetail(message, error.liquidity);
-        } finally {
-          btn.disabled = false;
-          btn.innerHTML = `<span data-i18n="btn.identity_save">${window.__t("btn.identity_save")}</span>`;
-        }
-      }
-
-      // ------------------------------------------------------------------
-      // NWC delegated events
-      // ------------------------------------------------------------------
-
-      nwcConnectionsList?.addEventListener("click", async (ev) => {
-        const target = ev.target.closest("[data-nwc-action]");
-        if (!target) return;
-
-        const action = target.dataset.nwcAction;
-
-        if (action === "copy-uri") {
-          const uri = decodeURIComponent(target.dataset.nwcUri || "");
-          if (nwcUriOutput) nwcUriOutput.value = uri;
-          renderNwcQr(uri);
-          await copyText(uri, window.__t("toast.nwc_uri_copied"));
-          return;
-        }
-
-        if (action === "show-qr") {
-          const uri = decodeURIComponent(target.dataset.nwcUri || "");
-          if (nwcUriOutput) nwcUriOutput.value = uri;
-          renderNwcQr(uri);
-          setStatus(window.__t("toast.qr_updated"));
-          return;
-        }
-        if (action === "toggle") {
-          const id = target.dataset.nwcId || "";
-          if (!id) return;
-          await toggleNwcConnection(id);
-          return;
-        }
-
-        if (action === "delete") {
-          const id = target.dataset.nwcId || "";
-          if (!id) return;
-          await deleteNwcConnection(id);
-        }
-      });
 
       function applyScanResult(rawValue) {
         if (!scannerModal.classList.contains("show")) return;
@@ -9584,61 +7893,6 @@
       }
 
       document
-        .getElementById("createOfferBtn")
-        .addEventListener("click", async () => {
-          const backendId = window.LightningBackend?.id;
-          if (!backendId) {
-            setStatus(window.__t("backend.unavailable"), "error");
-            return;
-          }
-          const amountValue = amountInput.value.trim();
-          const descriptionValue = messageInput.value.trim() || "BOLT12 Pay";
-          const payload = { description: descriptionValue };
-
-          if (amountValue) payload.amount = Number(amountValue);
-
-          const btn = document.getElementById("createOfferBtn");
-          btn.disabled = true;
-          btn.innerHTML = `<span data-i18n="btn.create_busy">${window.__t("btn.create_busy")}</span>`;
-          setStatus(window.__t("toast.create_start"), "warn");
-
-          try {
-            const response = await fetch("/api/create-offer", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-CSRF-Token": getCookie("csrf_token"),
-              },
-              body: JSON.stringify({ ...payload, backend_id: backendId }),
-            });
-
-            const data = await readJsonOrThrow(response);
-
-            setCurrentOffer(data.offer);
-            renderOfferQr(data.offer);
-
-            const amountText = amountValue
-              ? `${amountValue} sats min`
-              : "Amountless offer";
-            addHistoryItem({
-              id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-              offer: data.offer,
-              label: descriptionValue,
-              amountText,
-              createdAt: new Date().toISOString(),
-            });
-
-            setStatus(window.__t("toast.create_success"));
-          } catch (error) {
-            const message = errorToMessage(error);
-            showErrorDetail(message, error.liquidity);
-          } finally {
-            btn.disabled = false;
-            btn.innerHTML = `<span data-i18n="btn.create">${window.__t("btn.create")}</span>`;
-          }
-        });
-
-      document
         .getElementById("copyOfferBtn")
         .addEventListener("click", async () => {
           await copyText(
@@ -9661,12 +7915,7 @@
         );
       });
 
-      offerQrBox.addEventListener("click", async () => {
-        await copyText(
-          getActiveValue(),
-          window.__t("toast.active_content_copied"),
-        );
-      });
+      bindPayQr(offerQrBox, () => offerQrBox.dataset.qrValue, "toast.active_content_copied");
 
       function setUiText(element, key, values) {
         element.dataset.i18n = key;
@@ -10204,44 +8453,8 @@
         }
       }
       async function decodeOffer() {
-        const backendId = window.LightningBackend?.id;
-        if (!backendId) {
-          setStatus(window.__t("backend.unavailable"), "error");
-          return;
-        }
-        if (decodeBtn.disabled) return;
-
-        const offer = normalizeScannedText(decodeInput.value);
-        if (!offer) {
-          setStatus(window.__t("toast.enter_decode_target"), "error");
-          return;
-        }
-
-        decodeBtn.disabled = true;
-        decodeOutput.value = "";
-        setUiText(decodeBtn, "toast.decoding");
-        setStatus(window.__t("toast.decoding"), "warn");
-
-        try {
-          const response = await fetch("/api/decode-offer", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ offer, backend_id: backendId }),
-          });
-
-          const data = await readJsonOrThrow(response);
-          decodeOutput.value = data.raw_output || "";
-          setStatus(window.__t("toast.decode_success"));
-        } catch (error) {
-          const message = errorToMessage(error);
-          showErrorDetail(message, error.liquidity);
-        } finally {
-          decodeBtn.disabled = false;
-          setUiText(decodeBtn, "btn.decode");
-        }
+        await offerTools.decodePrimary();
       }
-
-      decodeBtn.addEventListener("click", decodeOffer);
 
       payOfferInput.addEventListener("input", () => {
         updatePayInputCopyState();
@@ -10252,14 +8465,6 @@
         }, 450);
       });
 
-      decodeOutput.addEventListener("click", async () => {
-        const value = decodeOutput.value.trim();
-        if (!value) {
-          setStatus(window.__t("toast.no_decode_output"), "error");
-          return;
-        }
-        await copyText(value, window.__t("toast.decode_copied"));
-      });
 
       paymentResultOutput?.addEventListener("click", async () => {
         const value = paymentResultOutput.value.trim();
@@ -10274,116 +8479,6 @@
         window.__t("toast.payment_result_copied")
       );
       });
-
-      document
-        .getElementById("clearHistoryBtn")
-        .addEventListener("click", async () => {
-          await clearHistoryApi();
-          await renderHistory();
-          setStatus(window.__t("toast.history_cleared"));
-        });
-
-      verifyHistoryDnsBtn?.addEventListener(
-        "click",
-        verifyHistoryDnsRecords,
-      );
-
-      document
-        .getElementById("cfUseCurrentOfferBtn")
-        .addEventListener("click", () => {
-          const currentOffer = getCurrentOffer();
-          if (!currentOffer || !currentOffer.startsWith("lno")) {
-            setStatus(window.__t("toast.no_current_offer_cf"), "error");
-            return;
-          }
-
-          cfOfferInput.value = currentOffer;
-          setStatus(window.__t("toast.cf_offer_used"));
-        });
-
-      document
-        .getElementById("cfCreateAliasBtn")
-        .addEventListener("click", async () => {
-          const recordName = cfRecordNameInput.value.trim().toLowerCase();
-          const offer = normalizeScannedText(cfOfferInput.value);
-
-          if (!recordName) {
-            setStatus(window.__t("toast.record_name_required"), "error");
-            return;
-          }
-
-          if (!offer || !offer.startsWith("lno")) {
-            setStatus(window.__t("toast.invalid_lno"), "error");
-            return;
-          }
-
-          const btn = document.getElementById("cfCreateAliasBtn");
-          btn.disabled = true;
-          setUiText(btn, "btn.identity_save_busy");
-          setStatus(
-            `${window.__t("toast.saving_cf_alias")} ${recordName}`,
-            "warn",
-          );
-
-          try {
-            const response = await fetch("/api/cloudflare/create-bip353", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-CSRF-Token": getCookie("csrf_token"),
-              },
-              body: JSON.stringify({
-                record_name: recordName,
-                offer: offer,
-              }),
-            });
-
-            const data = await readJsonOrThrow(response);
-
-            const humanAddress =
-              data?.human_readable_address ||
-              data?.address ||
-              data?.bip353_address ||
-              "";
-
-            cfHumanAddressOutput.value = humanAddress;
-            cfResultOutput.value = JSON.stringify(data, null, 2);
-            setStatus(
-              humanAddress
-                ? `${window.__t("toast.cf_saved")}: ${humanAddress}`
-                : window.__t("toast.cf_saved"),
-            );
-          } catch (error) {
-            const message = errorToMessage(error);
-            cfResultOutput.value = String(message);
-            showErrorDetail(message, error.liquidity);
-          } finally {
-            btn.disabled = false;
-            setUiText(btn, "btn.save_cloudflare_alias");
-          }
-        });
-      cfHumanAddressOutput.addEventListener("click", async () => {
-        await copyText(
-          cfHumanAddressOutput.value,
-          window.__t("toast.address_copied"),
-        );
-      });
-
-      cfResultOutput.addEventListener("click", async () => {
-        await copyText(
-          cfResultOutput.value,
-          window.__t("toast.cf_result_copied"),
-        );
-      });
-
-      document
-        .getElementById("cfCopyHumanAddressBtn")
-        .addEventListener("click", async () => {
-          await copyText(
-            cfHumanAddressOutput.value,
-            window.__t("toast.address_copied"),
-          );
-        });
 
       document.getElementById("qrActionsBtn").addEventListener("click", async () => {
         await openScanner("pay");
@@ -10481,6 +8576,7 @@
         const params = new URLSearchParams(window.location.search);
         const view = params.get('view');
         const sectionId = view === 'notifications' ? 'android-notifications' :
+          view === 'identity' ? 'nostrIdentitySection' :
           view === 'activity' ? 'txHistorySection' :
           view === 'onchain' ? 'onchainActivitySection' :
           view === 'liquidity' ? 'liquiditySection' :
@@ -10547,48 +8643,48 @@
         openPaySection(sectionId);
       }
 
+      function rerenderDynamicUi() {
+        renderTxHistoryItems(txHistoryItems);
+        if (contactsList?.dataset.view === "contacts") renderContacts(loadedContacts);
+        refreshPayContactStatus();
+        updatePayInputCopyState();
+        qrModeBadge.textContent = window.__t(getCurrentOffer() ? "badge.qr_offer" : "badge.qr_default");
+        if (payPreviewData) renderPayPreview(payPreviewData);
+      }
+
+      let sharedTools;
+      let offerTools;
+
       function initAdminPageUi() {
-        document.getElementById('companionUpdateNotice')?.addEventListener('click',event=>{
-          if(event.target.closest('[data-companion-open]')) openPaySection('android-notifications');
+        offerTools = Bolt12OfferTools.connect({
+          setStatus, readJsonOrThrow, errorToMessage, showErrorDetail, getCookie,
+          copyText, getCurrentOffer, normalizeOffer: normalizeScannedText,
+          onPrimaryOfferCreated: offer => {
+            setCurrentOffer(offer);
+            renderOfferQr(offer);
+          },
+          onUsePay: offer => {
+            payOfferInput.value = offer;
+            payOfferInput.dispatchEvent(new Event("input", {bubbles:true}));
+          },
+          onQr: offer => {
+            setCurrentOffer(offer);
+            renderOfferQr(getActiveValue());
+          },
         });
-        createCompanionPairingBtn?.addEventListener(
-          "click",
-          createCompanionPairing,
-        );
-        openCompanionPairingLink?.addEventListener("click", () => {
-          const pairingUri = openCompanionPairingLink.dataset.pairingUri || "";
-          if (pairingUri) window.location.href = pairingUri;
-        });
-        window.addEventListener("focus", () => {
-          if (companionPushSection?.open || document.getElementById("companionUpdateNotice")?.hidden===false) {
-            loadCompanionDevices().catch((error) =>
-              console.error("Companion device refresh failed", error),
-            );
-          }
-        });
-        companionDevicesList?.addEventListener("click", async (event) => {
-          const button = event.target.closest("[data-companion-revoke]");
-          if (!button) return;
-          try {
-            await revokeCompanionDevice(button.dataset.companionRevoke || "");
-          } catch (error) {
-            setStatus(errorToMessage(error), "error", true);
-          }
+        window.renderHistory = offerTools.renderHistory;
+        sharedTools = Bolt12SharedTools.connect({
+          setStatus, copyText, readJsonOrThrow, errorToMessage, showErrorDetail,
+          getCookie, dismissAndroidPaymentKeyboard, companionNotice: true,
+          openCompanion: () => openPaySection('android-notifications'),
         });
         document.getElementById('activityShortcutBtn').addEventListener('click', () => {
           openPaySection('txHistorySection');
         });
-        setInterval(()=>{
-          if(!document.hidden && (companionPushSection?.open || document.getElementById('companionUpdateNotice')?.hidden===false)) {
-            loadCompanionDevices().catch(()=>{});
-          }
-        },30000);
         void openRequestedPayView();
-          initNwcUi();
+
 
           setCurrentOffer("");
-
-          renderHistory();
 
           (async () => {
 
@@ -10611,46 +8707,6 @@
           requestAnimationFrame(() => {
               renderOfferQr(getActiveValue());
           });
-
-        document
-          .getElementById("loadIdentityBtn")
-          ?.addEventListener("click", async () => {
-            await loadIdentityConfig();
-          });
-
-        document
-          .getElementById("saveIdentityBtn")
-          ?.addEventListener("click", async () => {
-            await saveIdentityConfig();
-          });
-
-        document
-          .getElementById("saveNostrNotifyKeyBtn")
-          ?.addEventListener("click", async () => {
-            await saveNostrNotifyKey();
-          });
-
-        toggleNostrServerSignerBtn?.addEventListener("click", () => {
-          nostrServerSignerVisible = !nostrServerSignerVisible;
-          renderNostrServerSignerVisibility();
-        });
-
-        regenerateNostrServerSignerBtn?.addEventListener(
-          "click",
-          regenerateNostrServerSigner,
-        );
-
-        resetNostrSecretStoreBtn?.addEventListener(
-          "click",
-          resetNostrSecretStore,
-        );
-
-        identityResultOutput?.addEventListener("click", async () => {
-          await copyText(
-            identityResultOutput.value,
-            window.__t("toast.identity_result_copied"),
-          );
-        });
 
         document
           .getElementById("openConsoleBtn")
@@ -10701,25 +8757,7 @@
             sessionStorage.removeItem("public_bip353_repair_notice");
           }
 
-          try {
-            await loadCompanionDevices();
-          } catch (error) {
-            if (companionPushStatus) {
-              companionPushStatus.textContent = window.__t(
-                "companion.load_failed",
-              );
-            }
-            console.error("Companion device load failed", error);
-          }
-
-          await completeCompanionBrowserPairing();
-
-          // NWC-Daten nach erfolgreicher Auth laden
-          await initNwcData();
-
-          console.time("loadNostrStatus");
-          await loadNostrStatus();
-          console.timeEnd("loadNostrStatus");
+          await sharedTools.loadWalletNotifications();
 
           if (repairNotice) {
             setStatus(
@@ -10756,11 +8794,6 @@
 
     <script>
       window.addEventListener("i18n:language-changed", rerenderDynamicUi);
-      window.addEventListener("load", () => {
-        loadNostrStatus().catch((err) =>
-          console.error("late loadNostrStatus failed", err),
-        );
-      });
     </script>
 
     <script>

@@ -3,13 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>BOLT12 Pay</title>
+  <title data-i18n="console.title">Lightning Address Manager</title>
   <meta name="theme-color" content="#0f172a" />
   <link rel="manifest" href="/pay.webmanifest" />
+  <script src="/assets/qr-dialog.js?rev=1"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.2"></script>
-  <script src="/assets/i18n/runtime.js?v=0.4.2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=6"></script>
+  <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
+  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=13"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=57"></script>
   <script>Bolt12I18n.use('console');</script>
+  <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
+  <script src="/assets/shared-tools.js?rev=2"></script>
+  <script src="/assets/shared-offer-tools.js?rev=3"></script>
   <script
     src="/pwa-install.js?v=0.4.2"
     data-manifest="/pay.webmanifest"
@@ -26,13 +31,6 @@
   <link rel="apple-touch-icon" href="/assets/icon.png" sizes="180x180" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous">
-
-
-
-
-</script>
 
   <style>
     :root {
@@ -162,14 +160,6 @@
   flex-wrap: wrap;
 }
 
-.topActionsRow button {
-  padding: 10px 14px;
-  font-size: .95rem;
-}
-
-.topActionsRowSmall button {
-  padding: 9px 12px;
-}
     .section {
       margin-top: 18px;
       padding: 18px;
@@ -232,38 +222,7 @@
       flex: 0 0 auto;
     }
 
-    button, a.btn {
-      appearance: none;
-      border: 1px solid var(--accent);
-      background: var(--accent);
-      color: #091120;
-      font-weight: 700;
-      padding: 12px 16px;
-      border-radius: 14px;
-      cursor: pointer;
-      transition: transform .12s ease, opacity .12s ease;
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    button:hover, a.btn:hover { transform: translateY(-1px); }
-    button:disabled { opacity: .65; cursor: wait; transform: none; }
-
-    button.secondary, a.btn.secondary {
-      background: transparent;
-      color: var(--text);
-      border-color: var(--border);
-    }
-
-    button.danger {
-      background: transparent;
-      color: var(--danger);
-      border-color: rgba(255, 123, 114, .35);
-    }
-
-    input, button, select {
+    input, select {
       font-size: 16px;
     }
 
@@ -759,12 +718,15 @@
         outline-offset: 2px;
       }
     </style>
+    <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=13" />
+    <link rel="stylesheet" href="/assets/shared-tool-cards.css?rev=2" />
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
-  <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=19" defer></script>
+  <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=20" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
+  <link rel="stylesheet" href="/assets/buttons.css?rev=2">
 </head>
 <body>
 <main class="card" id="setupCard" hidden style="position:relative;">
@@ -781,7 +743,7 @@
          aria-label="Navigation" hidden>
       <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
       <a data-header-configured hidden href="/pay"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n="console.btn.go_pay"></span></a>
-      <a data-header-configured hidden href="/app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span data-i18n="nav.console"></span></a>
+      <a data-header-configured hidden href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="nav.console"></span></a>
     </nav>
   </div>
 
@@ -940,6 +902,22 @@ protocol.custom-init=39</pre>
 
       </div>
       
+      <form id="setupPrivacyForm" class="setupPrivacy" hidden>
+        <fieldset>
+          <div id="setupWildcardSetting">
+            <label><input type="checkbox" name="lnurl_wildcard" aria-describedby="setupWildcardHint"><span data-i18n="privacy.wildcard"></span></label>
+            <p class="hint" id="setupWildcardHint" data-i18n="privacy.wildcard_hint"></p>
+          </div>
+          <label><input type="checkbox" name="public_listing"><span data-i18n="privacy.public_listing"></span></label>
+          <p class="hint" data-i18n="privacy.directory_hint"></p>
+          <label class="setupQrSwitch">
+            <input type="checkbox" role="switch" name="show_standard_receiving_qr" aria-describedby="setupStandardQrHint">
+            <span data-i18n="privacy.show_standard_qr"></span>
+          </label>
+          <p class="hint" id="setupStandardQrHint" data-i18n="privacy.show_standard_qr_hint"></p>
+          <button type="submit" class="secondary" data-i18n="privacy.save"></button>
+        </fieldset>
+      </form>
       <label class="label" for="setupCurrentPassword" style="margin-top:14px;" data-i18n="setup.label.current_password"></label>
       <input id="setupCurrentPassword" type="password" autocomplete="current-password" data-i18n-placeholder="setup.ph.current_password" />
       <label class="label" for="setupPassword" style="margin-top:14px;" data-i18n="setup.label.password"></label>
@@ -1100,14 +1078,13 @@ protocol.custom-init=39</pre>
     </div>
   </div>
 
-  <div class="toastWrap">
+  <div class="toastWrap" data-qr-toast>
     <div class="statusBar" id="statusBar"></div>
   </div>
 
-<main class="card" id="payCard" hidden style="position:relative;">
+<main class="card managerPage" id="payCard" hidden>
 
   <div class="pageHeaderTools" data-header-nav>
-    <div class="pill" data-i18n="console.pill"></div>
     <div class="langSwitch">
       <button class="secondary headerIconAction" id="consoleNavToggle" type="button" aria-expanded="false" aria-controls="consoleNavPanel" data-i18n-title="nav.menu" data-i18n-aria-label="nav.menu" title="Navigation" aria-label="Navigation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
       <button class="secondary headerIconAction headerLogout" id="logoutBtn" type="button" data-i18n-title="console.btn.logout" data-i18n-aria-label="console.btn.logout" title="Logout" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg></button>
@@ -1124,157 +1101,171 @@ protocol.custom-init=39</pre>
     </nav>
   </div>
 
-  <div class="topBar">
-    <div class="titleBlock">
-      <div class="headerRow">
-<div style="display:flex;align-items:center;gap:16px;margin-top:10px;margin-bottom:12px;">
-  <a href="/" data-i18n-aria-label="ui.home" data-i18n-title="ui.home" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;">
-    <img
-      src="/assets/icon.png"
-      alt=""
-      style="display:block;width:90px;height:90px;min-width:90px;max-width:90px;object-fit:contain;flex:0 0 90px;margin:0;cursor:pointer;filter:drop-shadow(0 0 3px rgba(255,200,0,0.35));"
-    >
-  </a>
-  <h1 style="margin:0;" data-i18n="console.title"></h1>
-</div>
-      </div>
+  <header class="managerHero">
+    <a class="managerBrand" href="/" data-i18n-aria-label="ui.home" data-i18n-title="ui.home">
+      <img src="/assets/icon.png" width="105" height="105" alt="" />
+    </a>
+    <h1 data-i18n="console.title"></h1>
+    <p class="sub managerIntro" data-i18n="console.subtitle"></p>
+    <a class="btn secondary managerToolsShortcut" href="#managerToolsTitle" data-i18n="manager.tools"></a>
+  </header>
+  <span hidden><button class="secondary" id="installBtn" type="button" hidden data-i18n="console.btn.install"></button></span>
+
+
+  <dialog id="managerQrDialog" class="managerQrDialog" aria-labelledby="managerQrDialogTitle">
+    <h2 class="managerHeading" id="managerQrDialogTitle" data-i18n="manager.payment_qr"></h2>
+    <button id="managerQrCopyImage" type="button" class="managerQrCopyImage"
+            data-i18n-title="console.btn.copy_content" data-i18n-aria-label="console.btn.copy_content">
+      <img id="managerQrLargeImage" width="360" height="360" alt="" />
+    </button>
+    <div id="managerQrStatus" class="statusBar managerQrStatus" role="status"></div>
+    <button id="qrValueText" class="tiny mono qrCopyValue" type="button" data-i18n-title="console.btn.copy_content"></button>
+    <div class="managerQrDialogControls">
+      <button id="managerQrCopyBtn" type="button" class="secondary" data-i18n="console.btn.copy_content"></button>
+      <button id="managerQrCloseBtn" type="button" class="secondary" data-i18n="manager.close" autofocus></button>
     </div>
-  </div>
+  </dialog>
 
-  <div class="sub" data-i18n="console.subtitle"></div>
-
-    <section class="section">
-      <div class="qrWrap">
-        <div id="qrModeBadge" class="modeBadge" data-payment-type="payment_address" data-i18n="console.badge.qr_bolt12_address"></div>
-        <div id="qrBox" class="qrBox" data-payment-type="payment_address" data-i18n-title="ui.copy_qr"></div>
-        <div id="qrValueText" class="tiny mono" data-payment-type="payment_address" data-i18n="console.loading_qr"></div>
+  <section class="section managerAddresses" aria-labelledby="aliasManagerTitle">
+    <div class="managerAddressHeader">
+      <div>
+        <div class="managerTitleGroup">
+          <img class="managerTitleIcon" src="/assets/icons/lightning-address.svg?rev=2" width="39" height="39" alt="">
+          <h2 id="aliasManagerTitle" class="managerHeading" tabindex="-1" data-i18n="manager.addresses"></h2>
+        </div>
+        <p class="hint managerAddressIntro" data-i18n="manager.address_intro"></p>
       </div>
-    </section>
-
-<div class="topActions">
-  <div class="topActionsRow">
-    <span hidden><button class="secondary" id="installBtn" type="button" hidden data-i18n="console.btn.install"></button></span>
-    <button class="secondary" id="copyActiveBtn" type="button" data-i18n="console.btn.copy_content"></button>
-    <button class="secondary" id="walletOpenBtn" type="button" data-i18n="console.btn.wallet_open"></button>
-  </div>
-</div>
-
-    <section class="section">
-  <label class="label" style="margin-top:14px;" id="lnurlFallbackOptionalLabel" data-i18n="console.label.bolt12_address"></label>
-      <div id="addressBox" data-i18n="ui.loading_address" class="valueBox mono copyable active" data-i18n-title="ui.copy_address_qr"></div>
-
-      <label class="label" style="margin-top:14px;" id="lnurlFallbackAddressLabel" data-i18n="lnurl.address"></label>
-      <div id="fallbackAddressBox" class="valueBox mono copyable" data-i18n-title="ui.copy_fallback_qr">
-        lnurl@yourdomain.com
+      <p class="managerActiveWallet" data-lightning-backend-label role="status"></p>
+    </div>
+    <div class="managerAddressFields">
+      <div>
+        <label class="label" for="aliasNameInput" data-i18n="alias.name"></label>
+        <input id="aliasNameInput" data-i18n-placeholder="alias.name_ph" type="text" maxlength="64" autocapitalize="none" spellcheck="false" />
       </div>
+      <details class="managerAddressOptions" id="managerAddressOptions" open>
+        <summary data-i18n="manager.optional_details"></summary>
+        <div class="managerAddressOptionalFields">
+          <div>
+            <label class="label" for="aliasDescriptionInput" data-i18n="alias.description"></label>
+            <input id="aliasDescriptionInput" data-i18n-placeholder="alias.description_ph" type="text" maxlength="200" />
+          </div>
+          <div>
+            <label class="label" for="aliasAmountInput" data-i18n="alias.amount"></label>
+            <input id="aliasAmountInput" data-i18n-placeholder="alias.amount_ph" type="number" min="1" step="1" />
+          </div>
+        </div>
+      </details>
+    </div>
+    <div class="managerControls managerCreateControls">
+      <button id="createAliasBtn" data-i18n="alias.create" type="button"></button>
+      <details class="managerCreateActions" id="managerCreateActions" open>
+        <summary class="btn secondary" data-i18n="manager.more" data-i18n-aria-label="manager.more_actions"></summary>
+        <div class="managerAdditionalActions">
+          <button class="secondary" id="createBip353DraftBtn" data-i18n="alias.create_bip353_draft" type="button"></button>
+          <button class="secondary" id="refreshAliasBtn" data-i18n="alias.refresh" type="button"></button>
+        </div>
+      </details>
+    </div>
+    <div class="managerAddressFooter">
+      <p class="hint managerAddressHint" data-i18n="manager.create_hint"></p>
+    </div>
+    <div id="aliasList" class="aliasList"></div>
+    <div class="managerAddressDetails">
+      <details class="managerAddressDetail" id="managerStandardReceive">
+        <summary id="managerStandardTitle" data-i18n="manager.standard_addresses"></summary>
+        <div class="standardReceive">
+          <div class="managerQrPreview">
+            <button id="qrBox" type="button" class="managerQrButton" data-payment-type="payment_address"
+                    aria-haspopup="dialog" aria-controls="managerQrDialog"
+                    data-i18n-title="manager.enlarge_qr" data-i18n-aria-label="manager.enlarge_qr" hidden>
+              <img id="managerQrImage" width="132" height="132" alt="" loading="lazy" />
+            </button>
+            <div id="qrModeBadge" class="modeBadge" data-payment-type="payment_address" data-i18n="manager.no_qr"></div>
+          </div>
+          <div class="standardReceiveAddresses">
+            <div class="standardReceiveHeading">
+              <span id="standardSharedWallet" hidden></span>
+            </div>
+            <div class="standardReceiveRow">
+              <div class="standardReceiveLabel">
+                <label for="addressBox" data-i18n="manager.standard_bip353"></label>
+                <span id="standardBip353Wallet"></span>
+              </div>
+              <button id="addressBox" type="button" data-i18n="ui.loading_address" class="mono standardAddressValue"
+                      data-i18n-title="manager.click_to_copy" disabled></button>
+            </div>
+            <div class="standardReceiveRow">
+              <div class="standardReceiveLabel">
+                <label for="fallbackAddressBox" data-i18n="manager.standard_lnurl"></label>
+                <span id="standardLnurlWallet"></span>
+                <span id="standardLnurlUnavailable" data-i18n="manager.wallet_paused" hidden></span>
+              </div>
+              <button id="fallbackAddressBox" type="button" data-i18n="ui.loading_address" class="mono standardAddressValue"
+                      data-i18n-title="manager.click_to_copy" disabled></button>
+            </div>
+            <div class="managerQrActions">
+              <button class="secondary" id="copyActiveBtn" type="button" data-i18n="manager.copy" data-i18n-title="console.btn.copy_content" disabled></button>
+              <button class="secondary" id="walletOpenBtn" type="button" data-i18n="manager.open_wallet" data-i18n-title="manager.open_wallet" disabled></button>
+            </div>
+          </div>
+        </div>
+      </details>
 
-      <div class="row">
-        <select id="aliasPresetSelect">
-          <option value="lnurl" data-i18n="lnurl.preset_lnurl"></option>
-          <option value="coffee" data-i18n="lnurl.preset_coffee"></option>
-          <option value="alex" data-i18n="lnurl.preset_alex"></option>
-          <option value="" data-i18n="lnurl.preset_none"></option>
-        </select>
-        <input id="fallbackAddressInput" data-i18n-placeholder="setup.ph.lnurl_address" type="text" />
-        <button class="secondary" id="applyFallbackBtn" data-i18n="lnurl.set_alias" type="button"></button>
-      </div>
+      <details class="managerAddressDetail" id="managerDns">
+        <summary data-i18n="manager.dns"></summary>
+        <div class="managerControls">
+          <button class="secondary" id="verifyAliasDnsBtn" type="button" data-i18n="alias.verify.button"></button>
+          <button id="repairAliasDnsBtn" class="secondary" type="button" hidden data-i18n="alias.dns_repair.review"></button>
+        </div>
+        <div id="aliasDnsVerificationResult" class="dnsVerificationResult" aria-live="polite" hidden></div>
+      </details>
 
-      <div class="hint" id="lnurlHintText" data-i18n="lnurl.hint"></div>
+      <details class="managerAddressDetail" id="managerAdvanced">
+        <summary data-i18n="manager.advanced"></summary>
+        <label class="label" for="fallbackAddressInput" data-i18n="manager.custom_lnurl"></label>
+        <div class="managerCustomQr">
+          <select id="aliasPresetSelect" data-i18n-aria-label="manager.lnurl_presets">
+            <option value="lnurl" data-i18n="lnurl.preset_lnurl"></option>
+            <option value="coffee" data-i18n="lnurl.preset_coffee"></option>
+            <option value="alex" data-i18n="lnurl.preset_alex"></option>
+            <option value="" data-i18n="lnurl.preset_none"></option>
+          </select>
+          <input id="fallbackAddressInput" data-i18n-placeholder="setup.ph.lnurl_address" type="text" />
+          <button class="secondary" id="applyFallbackBtn" data-i18n="manager.show_custom_qr" type="button"></button>
+        </div>
+        <p class="hint" data-i18n="manager.custom_lnurl_hint"></p>
+        <h3 class="managerHeading" data-i18n="invoice.title"></h3>
+        <p class="hint" data-i18n="invoice.subtitle"></p>
+        <div class="managerInvoiceFields">
+          <div>
+            <label class="label" for="invoiceAmountInput" data-i18n="invoice.amount"></label>
+            <input id="invoiceAmountInput" data-i18n-placeholder="invoice.amount_ph" type="number" min="1" step="1" />
+          </div>
+          <div>
+            <label class="label" for="invoiceMemoInput" data-i18n="invoice.memo"></label>
+            <input id="invoiceMemoInput" data-i18n-placeholder="invoice.memo_ph" type="text" />
+          </div>
+        </div>
+        <div class="managerControls">
+          <button id="createInvoiceBtn" data-i18n="invoice.create_invoice" type="button"></button>
+          <button class="secondary" id="showInvoiceQrBtn" data-i18n="invoice.invoice_qr" type="button"></button>
+          <button class="secondary" id="copyInvoiceBtn" data-i18n="invoice.copy_invoice" type="button"></button>
+          <button class="secondary" id="payInvoiceWeblnBtn" data-i18n="invoice.pay_webln" type="button"></button>
+        </div>
+        <label class="label" for="invoiceBox" data-i18n="invoice.current_invoice"></label>
+        <button id="invoiceBox" type="button" data-i18n="invoice.no_invoice" class="secondary mono addressValue"
+                data-i18n-title="ui.copy_invoice_qr"></button>
+        <p class="hint" data-i18n="invoice.rest_hint"></p>
+      </details>
+    </div>
+  </section>
 
-      <label class="label" style="margin-top:14px;" id="lnurlCurrentOfferLabel" data-i18n="lnurl.current_offer"></label>
-      <div id="offerBox" data-i18n="ui.loading_offer" class="valueBox mono copyable" data-i18n-title="ui.copy_offer_qr"></div>
-      <div id="offerBackendOrigin" class="hint" hidden></div>
-
-      <div class="hint">
-        <span id="lnurlQrDefaultPrefix" data-i18n="lnurl.qr_prefix"></span> <span class="mono">bolt12@example.com</span>.
-        <span id="lnurlQrDefaultSuffix" data-i18n="lnurl.qr_suffix"></span>
-      </div>
-    </section>
-
-    <section class="section">
-      <label class="label" id="quickAmountLabel" data-i18n="offer.quick_amount"></label>
-      <div class="row">
-        <button class="secondary quickAmountBtn" data-amount="21" type="button">21 sats</button>
-        <button class="secondary quickAmountBtn" data-amount="1000" type="button">1k sats</button>
-        <button class="secondary quickAmountBtn" data-amount="10000" type="button">10k sats</button>
-      </div>
-       <div class="hint" id="quickAmountHint" data-i18n="offer.quick_hint"></div>
-    </section>
-
-    <section class="section">
-      <label class="label" for="amountInput" data-i18n="offer.min_amount"></label>
-      <input id="amountInput" data-i18n-placeholder="offer.min_amount_ph" type="number" min="1" step="1" />
-
-      <label class="label" for="messageInput" data-i18n="offer.description" style="margin-top:14px;"></label>
-      <input id="messageInput" data-i18n-placeholder="offer.description_ph" type="text" />
-
-      <div class="row">
-        <button id="createOfferBtn" data-i18n="offer.create_offer" type="button"></button>
-      </div>
-
-      <div class="hint" data-i18n="offer.create_offer_hint"></div>
-    </section>
-<section class="section">
-  <div class="pill" data-i18n="invoice.title"></div>
-  <div class="sub" data-i18n="invoice.subtitle"></div>
-
-  <label class="label" for="invoiceAmountInput" data-i18n="invoice.amount"></label>
-  <input id="invoiceAmountInput" data-i18n-placeholder="invoice.amount_ph" type="number" min="1" step="1" />
-
-  <label class="label" for="invoiceMemoInput" data-i18n="invoice.memo" style="margin-top:14px;"></label>
-  <input id="invoiceMemoInput" data-i18n-placeholder="invoice.memo_ph" type="text" />
-
-  <div class="row">
-    <button id="createInvoiceBtn" data-i18n="invoice.create_invoice" type="button"></button>
-    <button class="secondary" id="showInvoiceQrBtn" data-i18n="invoice.invoice_qr" type="button"></button>
-    <button class="secondary" id="copyInvoiceBtn" data-i18n="invoice.copy_invoice" type="button"></button>
-    <button class="secondary" id="payInvoiceWeblnBtn" data-i18n="invoice.pay_webln" type="button"></button>
-  </div>
-
-  <label class="label" style="margin-top:14px;" data-i18n="invoice.current_invoice"></label>
-  <div id="invoiceBox" data-i18n="invoice.no_invoice" class="valueBox mono copyable" data-i18n-title="ui.copy_invoice_qr"></div>
-
-  <div class="hint" data-i18n="invoice.rest_hint"></div>
-</section>
-    <section class="section">
-      <div class="pill" id="aliasManagerTitle" data-i18n="alias.title"></div>
-      <div class="sub" id="aliasManagerSubtitle" data-i18n="alias.subtitle"></div>
-      <p data-lightning-backend-label data-backend-switch-only hidden role="status"></p>
-
-      <label class="label" for="aliasNameInput" id="aliasNameLabel" data-i18n="alias.name"></label>
-      <input id="aliasNameInput" data-i18n-placeholder="alias.name_ph" type="text" />
-
-      <label class="label" for="aliasDescriptionInput" style="margin-top:14px;" id="aliasDescriptionLabel" data-i18n="alias.description"></label>
-      <input id="aliasDescriptionInput" data-i18n-placeholder="alias.description_ph" type="text" />
-
-      <label class="label" for="aliasAmountInput" style="margin-top:14px;" id="aliasAmountLabel" data-i18n="alias.amount"></label>
-      <input id="aliasAmountInput" data-i18n-placeholder="alias.amount_ph" type="number" min="1" step="1" />
-
-      <div class="row">
-        <button id="createAliasBtn" data-i18n="alias.create" type="button"></button>
-        <button class="secondary" id="refreshAliasBtn" data-i18n="alias.refresh" type="button"></button>
-        <button
-          class="secondary"
-          id="verifyAliasDnsBtn"
-          type="button"
-          data-i18n="alias.verify.button"
-        ></button>
-      </div>
-
-      <div class="hint" data-i18n="alias.hint"></div>
-
-      <button id="repairAliasDnsBtn" class="secondary" type="button" hidden
-        data-i18n="alias.dns_repair.review"></button>
-
-      <div
-        id="aliasDnsVerificationResult"
-        class="dnsVerificationResult"
-        aria-live="polite"
-        hidden
-      ></div>
-
-      <div id="aliasList" class="aliasList"></div>
-    </section>
+  <section class="managerToolArea" aria-labelledby="managerToolsTitle">
+    <h2 class="sharedToolsHeading" id="managerToolsTitle" tabindex="-1" data-i18n="manager.tools"></h2>
+    <div class="managerTools">
+    <!-- manager-tool:all -->
+    </div>
+  </section>
     <div class="appVersion" data-app-version hidden>
       BOLT12 Pay <span id="consoleAppVersion"></span>
     </div>
@@ -1319,8 +1310,8 @@ protocol.custom-init=39</pre>
     // Bound here rather than with onclick= so the page works under its CSP.
     document.querySelectorAll('.bolt12-onion-copy-btn').forEach((button) => {
       button.addEventListener('click', () => {
-        copyToClipboard('[protocol]\nprotocol.custom-message=513\nprotocol.custom-nodeann=39\nprotocol.custom-init=39')
-          .then(() => showConfigCopied(button));
+        copyText('[protocol]\nprotocol.custom-message=513\nprotocol.custom-nodeann=39\nprotocol.custom-init=39')
+          .then(copied => { if (copied) showConfigCopied(button); });
       });
     });
 
@@ -1336,13 +1327,13 @@ function getCookie(name) {
     const fallbackAddressInput = document.getElementById('fallbackAddressInput');
     const aliasPresetSelect = document.getElementById('aliasPresetSelect');
     const applyFallbackBtn = document.getElementById('applyFallbackBtn');
-    const offerBox = document.getElementById('offerBox');
     const qrBox = document.getElementById('qrBox');
+    const qrImage = document.getElementById('managerQrImage');
+    const qrDialog = document.getElementById('managerQrDialog');
+    const qrLargeImage = document.getElementById('managerQrLargeImage');
+    const copyActiveBtn = document.getElementById('copyActiveBtn');
     const qrValueText = document.getElementById('qrValueText');
     const qrModeBadge = document.getElementById('qrModeBadge');
-    const amountInput = document.getElementById('amountInput');
-    const messageInput = document.getElementById('messageInput');
-    const createOfferBtn = document.getElementById('createOfferBtn');
     const walletOpenBtn = document.getElementById('walletOpenBtn');
     const goPayBtn = document.getElementById('goPayBtn');
     const installBtn = document.getElementById('installBtn');
@@ -1391,7 +1382,10 @@ function getCookie(name) {
     const aliasNameInput = document.getElementById('aliasNameInput');
     const aliasDescriptionInput = document.getElementById('aliasDescriptionInput');
     const aliasAmountInput = document.getElementById('aliasAmountInput');
+    const managerAddressOptions = document.getElementById('managerAddressOptions');
+    const managerCreateActions = document.getElementById('managerCreateActions');
     const createAliasBtn = document.getElementById('createAliasBtn');
+    const createBip353DraftBtn = document.getElementById('createBip353DraftBtn');
     const refreshAliasBtn = document.getElementById('refreshAliasBtn');
     const verifyAliasDnsBtn = document.getElementById('verifyAliasDnsBtn');
     const aliasDnsVerificationResult = document.getElementById('aliasDnsVerificationResult');
@@ -1404,6 +1398,15 @@ function getCookie(name) {
     const aliasDnsRepairNowBtn = document.getElementById('aliasDnsRepairNowBtn');
     const aliasDnsRepairFeedback = document.getElementById('aliasDnsRepairFeedback');
     const aliasDnsRepairManualHint = document.getElementById('aliasDnsRepairManualHint');
+    const compactManager = window.matchMedia?.('(max-width: 700px), (pointer: coarse)');
+    if (compactManager) {
+      const arrangeAddressControls = ({matches}) => {
+        managerAddressOptions.open = !matches;
+        managerCreateActions.open = !matches;
+      };
+      arrangeAddressControls(compactManager);
+      compactManager.addEventListener?.('change', arrangeAddressControls);
+    }
     let aliasDnsRepairPlan = null;
     let aliasDnsRepairBusy = false;
     let aliasDnsRepairPreviousFocus = null;
@@ -1411,15 +1414,15 @@ function getCookie(name) {
     let statusTimer = null;
     let currentAddress = '';
     const DEFAULT_LNURL_ADDRESS = 'lnurl@yourdomain.com';
-    let fallbackAddress = DEFAULT_LNURL_ADDRESS;
+    let standardLnurlAddress = '';
+    let standardLnurlBinding = {};
+    let fallbackAddress = '';
     let currentOffer = '';
-    function showOfferOrigin(backend) {
-      const origin = document.getElementById('offerBackendOrigin');
-      origin.hidden = !backend;
-      if (backend) setLabel(origin, 'history.original_backend', {backend});
-    }
-    let currentLnurl = '';
+    let publicOffer = '';
+    let sharedOfferTools;
     let activeQrMode = 'address';
+    let activeQrValue = '';
+    let dialogQr = null;
     let currentInvoice = '';
     let loadedSetupBolt12Address = '';
     let publicReceivingUnassigned = false;
@@ -1430,15 +1433,19 @@ function getCookie(name) {
     let setupRepairInProgress = false;
     
     setValueOrLabel(addressBox, currentAddress, 'ui.loading_address');
-    setValueOrLabel(fallbackAddressBox, fallbackAddress);
-    fallbackAddressInput.value = fallbackAddress;
 
     // ------------------------------------------------------------------
     // Status and clipboard helpers
     // ------------------------------------------------------------------
     function setStatus(key, type = 'ok', persist = false, params = {}) {
-      setLabel(statusBar, key, params);
-      statusBar.className = `statusBar show ${type}`;
+      const dialogStatus = document.getElementById('managerQrStatus');
+      const sharedQr = document.querySelector('.paymentQrDialog[open]');
+      if (sharedQr && statusBar.parentElement !== sharedQr) sharedQr.append(statusBar.parentElement);
+      const target = qrDialog.open ? dialogStatus : statusBar;
+      const other = qrDialog.open ? statusBar : dialogStatus;
+      other.classList.remove('show');
+      setLabel(target, key, params);
+      target.className = `statusBar show ${type}`;
 
       if (statusTimer) {
         clearTimeout(statusTimer);
@@ -1447,30 +1454,9 @@ function getCookie(name) {
 
       if (!persist) {
         statusTimer = setTimeout(() => {
-          statusBar.className = 'statusBar';
-          setValueOrLabel(statusBar, '');
+          target.className = 'statusBar';
+          setValueOrLabel(target, '');
         }, 4200);
-      }
-    }
-
-    function copyToClipboard(text) {
-      if (navigator.clipboard && window.isSecureContext) {
-        return navigator.clipboard.writeText(text);
-      }
-
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.left = "-9999px";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-
-      try {
-        document.execCommand("copy");
-        return Promise.resolve();
-      } finally {
-        document.body.removeChild(ta);
       }
     }
 
@@ -1478,7 +1464,7 @@ function getCookie(name) {
       const text = String(value || '').trim();
       if (!text) {
         setStatus('toast.nothing_to_copy', 'error');
-        return;
+        return false;
       }
 
       try {
@@ -1488,32 +1474,35 @@ function getCookie(name) {
           throw new Error('Clipboard API unavailable');
         }
         setStatus(successKey, 'ok', false, params);
-        return;
+        return true;
       } catch (error) {
+        const textarea = document.createElement('textarea');
+        const focused = document.activeElement;
+        const container = document.querySelector('.paymentQrDialog[open]') || (qrDialog.open ? qrDialog : document.body);
         try {
-          const textarea = document.createElement('textarea');
           textarea.value = text;
           textarea.setAttribute('readonly', '');
           textarea.style.position = 'fixed';
           textarea.style.opacity = '0';
           textarea.style.pointerEvents = 'none';
           textarea.style.left = '-9999px';
-          document.body.appendChild(textarea);
+          container.appendChild(textarea);
           textarea.focus();
           textarea.select();
           textarea.setSelectionRange(0, textarea.value.length);
 
-          const ok = document.execCommand('copy');
-          document.body.removeChild(textarea);
-
-          if (!ok) {
+          if (document.execCommand('copy') !== true) {
             throw new Error('execCommand copy failed');
           }
 
           setStatus(successKey, 'ok', false, params);
-          return;
+          return true;
         } catch (fallbackError) {
           setStatus('toast.copy_failed', 'error');
+          return false;
+        } finally {
+          textarea.remove();
+          focused?.focus({preventScroll:true});
         }
       }
     }
@@ -1532,8 +1521,7 @@ function getCookie(name) {
     // ------------------------------------------------------------------
     function setActiveBox(mode) {
       addressBox.classList.toggle('active', mode === 'address');
-      fallbackAddressBox.classList.toggle('active', mode === 'fallback');
-      offerBox.classList.toggle('active', mode === 'offer');
+      fallbackAddressBox.classList.toggle('active', mode === 'standard_lnurl');
 
       if (invoiceBox) {
         invoiceBox.classList.toggle('active', mode === 'invoice');
@@ -1541,15 +1529,32 @@ function getCookie(name) {
     }
 
     function getActiveQrValue() {
-      if (activeQrMode === 'invoice') return currentInvoice;
-      if (activeQrMode === 'offer') return currentOffer;
-      if (activeQrMode === 'fallback') return currentLnurl || fallbackAddress;
-      return currentAddress;
+      return activeQrValue;
+    }
+
+    async function copyActiveQr() {
+      const {value, mode} = qrDialog.open && dialogQr
+        ? dialogQr : {value: getActiveQrValue(), mode: activeQrMode};
+      if (!value) {
+        setStatus('toast.no_active_content', 'error');
+        return;
+      }
+      const messages = {
+        offer: 'toast.offer_copied',
+        invoice: 'toast.bolt11_invoice_copied',
+        fallback: /^lnurl1/i.test(value) ? 'toast.lnurl_copied' : 'toast.fallback_copied',
+        standard_lnurl: 'toast.copied_address',
+        lnurl_address: 'toast.copied_address',
+        bip353_address: 'toast.copied_address',
+      };
+      await copyText(value, messages[mode] || 'toast.bolt12_address_copied', {address: value});
     }
 
     function getQrModeBadgeKey(mode) {
       const keys = {
         invoice: 'qr.invoice', offer: 'qr.offer', fallback: 'qr.lnurl',
+        standard_lnurl: 'list.lightning_qr',
+        lnurl_address: 'list.lightning_qr', bip353_address: 'list.bip353_qr',
         address: 'console.badge.qr_bolt12_address'
       };
       return keys[mode] || keys.address;
@@ -1558,35 +1563,61 @@ function getCookie(name) {
     function getQrPaymentType(mode) {
       const types = {
         invoice: 'bolt11_invoice', offer: 'bolt12_offer', fallback: 'lnurl',
+        standard_lnurl: 'payment_address',
+        lnurl_address: 'payment_address', bip353_address: 'payment_address',
         address: 'payment_address'
       };
       return types[mode] || types.address;
     }
 
     function renderQrForValue(value, mode) {
-      qrBox.innerHTML = '';
-
-      if (!value) {
-        throw translatedError('error.no_qr_content');
-      }
-
+      if (!value) return;
       activeQrMode = mode;
+      activeQrValue = value;
       setActiveBox(mode);
       setLabel(qrModeBadge, getQrModeBadgeKey(mode));
-      setValueOrLabel(qrValueText, value);
+      if (!qrDialog.open) setValueOrLabel(qrValueText, value);
       const paymentType = getQrPaymentType(mode);
       qrModeBadge.dataset.paymentType = paymentType;
       qrBox.dataset.paymentType = paymentType;
       qrValueText.dataset.paymentType = paymentType;
+      qrImage.src = '/api/qr/' + encodeURIComponent(value);
+      qrBox.hidden = false;
+      copyActiveBtn.disabled = false;
+      walletOpenBtn.disabled = false;
+    }
 
-      new QRCode(qrBox, {
-        text: value,
-        width: 256,
-        height: 256,
-        correctLevel: QRCode.CorrectLevel.L,
-        colorDark: '#000000',
-        colorLight: '#ffffff'
-      });
+    function openManagerQr() {
+      if (!activeQrValue) return;
+      dialogQr = {value: activeQrValue, mode: activeQrMode};
+      qrLargeImage.src = qrImage.src;
+      setValueOrLabel(qrValueText, dialogQr.value);
+      document.getElementById('managerQrStatus').classList.remove('show');
+      if (!qrDialog.open) qrDialog.showModal();
+    }
+
+    function renderWalletBadge(parent, wallet, available) {
+      parent.replaceChildren();
+      parent.classList.add('managerWallet');
+      delete parent.dataset.backend;
+      const kind = wallet === 'LND' ? 'lnd' : wallet === 'Phoenixd' ? 'phoenixd' : '';
+      const label = document.createElement('span');
+      if (kind === 'lnd') setLabel(label, 'manager.wallet_label');
+      else if (wallet) setLabel(label, 'manager.wallet', {backend:wallet});
+      else setLabel(label, 'manager.wallet_unknown');
+      parent.appendChild(label);
+      if (kind) {
+        parent.dataset.backend = kind;
+        const icon = document.createElement('img');
+        icon.src = '/assets/backend-icons/' + kind + '.svg?v=5';
+        icon.alt = kind === 'lnd' ? 'LND' : '';
+        parent.appendChild(icon);
+      }
+      if (wallet && available === false) {
+        const status = document.createElement('span');
+        setLabel(status, 'manager.wallet_paused');
+        parent.appendChild(status);
+      }
     }
 
     function isLightningAddress(value) {
@@ -1639,6 +1670,12 @@ function getCookie(name) {
       // Existing installations need no domain change or migration step.
       setupBip353Domain.value = configData.bip353_base_domain ||
         (loadedSetupBolt12Address.includes('@') ? loadedSetupBolt12Address.split('@')[1] : '');
+      if (configData.dns_mode === 'none' && loadedSetupBolt12Address === 'bolt12@pay.local' &&
+          setupBip353Domain.value === 'pay.local') {
+        loadedSetupBolt12Address = '';
+        setupBolt12Address.value = '';
+        setupBip353Domain.value = '';
+      }
       updateBip353SetupUi();
     }
 
@@ -1921,20 +1958,10 @@ function getCookie(name) {
       return data;
     }
 
-    async function loadLnurlFallback() {
-      if (!fallbackAddress) {
-        currentLnurl = '';
-        return;
-      }
-
-      const response = await fetch(`/api/lnurl/address/${encodeURIComponent(fallbackAddress)}`, { cache: 'no-store' });
+    async function loadLnurlQr(address) {
+      const response = await fetch(`/api/lnurl/address/${encodeURIComponent(address)}`, { cache: 'no-store' });
       const data = await readJsonOrThrow(response);
-
-      if (!response.ok) {
-        throw data?.detail ? new Error(data.detail) : translatedError('error.load_lnurl');
-      }
-
-      currentLnurl = data.lnurl || '';
+      return data.lnurl || address;
     }
 
     async function loadSetupState() {
@@ -1991,6 +2018,21 @@ function getCookie(name) {
         console.log('Setup config unavailable', e);
       }
       loadBip353SetupFields(configData);
+      if (configData.address_privacy) {
+        setPrivacyInputs(setupPrivacyForm, configData.address_privacy);
+        setupPrivacyForm.hidden = false;
+      }
+      const receiving = configData.receiving_addresses || {};
+      standardLnurlBinding = receiving.lnurl || {};
+      currentAddress = receiving.bip353_address ?? configData.public_bolt12_address ?? '';
+      if (currentAddress === 'bolt12@pay.local' && configData.dns_mode === 'none') currentAddress = '';
+      standardLnurlAddress = standardLnurlBinding.address ?? configData.public_lnurl_address ?? '';
+      fallbackAddress = localStorage.getItem('lnurl_fallback_address') || standardLnurlAddress;
+      fallbackAddressInput.value = fallbackAddress;
+      showStandardAddresses();
+      if (standardLnurlAddress && standardLnurlBinding.available !== false) {
+        renderQrForValue(standardLnurlAddress, 'standard_lnurl');
+      }
       
       const paymentMode =
         configData.payment_mode || 'compatibility';
@@ -2035,11 +2077,13 @@ async function saveSetup() {
 
     const nextBolt12Address = (setupBolt12Address.value || '').trim().toLowerCase();
     const nextBip353Domain = (setupBip353Domain.value || '').trim().toLowerCase().replace(/\.$/, '');
-    if (!nextBip353Domain) throw translatedError('error.bip353_domain_required');
-    if (!nextBolt12Address.includes('@') || nextBolt12Address.split('@')[1] !== nextBip353Domain) {
-      throw translatedError('error.bip353_domain_mismatch', {domain: nextBip353Domain});
-    }
     const nextDnsMode = (setupDnsMode.value || 'none').trim().toLowerCase();
+    if (loadedSetupBolt12Address || nextDnsMode !== 'none' || nextBolt12Address || nextBip353Domain) {
+      if (!nextBip353Domain) throw translatedError('error.bip353_domain_required');
+      if (!nextBolt12Address.includes('@') || nextBolt12Address.split('@')[1] !== nextBip353Domain) {
+        throw translatedError('error.bip353_domain_mismatch', {domain: nextBip353Domain});
+      }
+    }
     let deletePreviousBip353Record = false;
 
     if (
@@ -2128,6 +2172,28 @@ async function saveSetup() {
     }
   }
 }
+    function showStandardAddresses(bip353Wallet, sameReceivingWallet = false) {
+      setValueOrLabel(addressBox, currentAddress, 'state.no_address');
+      addressBox.disabled = !currentAddress;
+      setValueOrLabel(fallbackAddressBox, standardLnurlAddress, 'manager.no_lnurl');
+      fallbackAddressBox.disabled = !standardLnurlAddress;
+      const bip353 = document.getElementById('standardBip353Wallet');
+      const lnurl = document.getElementById('standardLnurlWallet');
+      const shared = document.getElementById('standardSharedWallet');
+      const matching = standardLnurlBinding.address === standardLnurlAddress;
+      const lnurlWallet = matching ? standardLnurlBinding.wallet : null;
+      const lnurlAvailable = matching ? standardLnurlBinding.available : null;
+      const group = Boolean(currentAddress && standardLnurlAddress && bip353Wallet && sameReceivingWallet
+        && bip353Wallet === lnurlWallet);
+      document.getElementById('standardLnurlUnavailable').hidden = !(group && lnurlAvailable === false);
+      shared.hidden = !group;
+      bip353.hidden = group || !currentAddress;
+      lnurl.hidden = group || !standardLnurlAddress;
+      if (group) renderWalletBadge(shared, bip353Wallet);
+      if (!bip353.hidden) renderWalletBadge(bip353, bip353Wallet);
+      if (!lnurl.hidden) renderWalletBadge(lnurl, lnurlWallet, lnurlAvailable);
+    }
+
     async function loadPublicInfo() {
       try {
         const response = await fetch('/api/info', { cache: 'no-store' });
@@ -2142,39 +2208,19 @@ async function saveSetup() {
         renderAppVersion(data.version);
 
         currentAddress = data.address || '';
-        fallbackAddress = !data.address && !data.fallback_address ? '' :
-          (localStorage.getItem('lnurl_fallback_address') || data.fallback_address || DEFAULT_LNURL_ADDRESS);
-        currentOffer = data.offer || '';
-        showOfferOrigin(currentOffer ? data.offer_backend : '');
+        standardLnurlAddress = data.fallback_address || '';
+        publicOffer = data.offer || '';
+        sharedOfferTools?.setPublicOffer(publicOffer);
 
-        setValueOrLabel(addressBox, currentAddress, 'state.no_address');
-        setValueOrLabel(fallbackAddressBox, fallbackAddress, 'state.no_fallback');
-        fallbackAddressInput.value = fallbackAddress || '';
-        setValueOrLabel(offerBox, currentOffer, 'state.no_offer');
+        showStandardAddresses(data.offer_backend, data.same_receiving_wallet);
 
-        renderQrForValue(currentAddress, 'address');
-
-        try {
-          await loadLnurlFallback();
-          setStatus('toast.public_lnurl_loaded');
-        } catch (lnurlError) {
-          currentLnurl = '';
-          setStatus('toast.public_loaded_lnurl_failed_prefix_detail', 'warn', true, {detail: errorDetail(lnurlError)});
+        if (!activeQrValue && currentAddress) {
+          renderQrForValue(currentAddress, 'address');
+        } else if (!activeQrValue && standardLnurlAddress && standardLnurlBinding.available !== false) {
+          renderQrForValue(standardLnurlAddress, 'standard_lnurl');
         }
       } catch (error) {
         console.error('Public load error:', error);
-        setValueOrLabel(addressBox, currentAddress);
-        setValueOrLabel(fallbackAddressBox, fallbackAddress || DEFAULT_LNURL_ADDRESS);
-        fallbackAddressInput.value = fallbackAddress || DEFAULT_LNURL_ADDRESS;
-        setValueOrLabel(offerBox, currentOffer, 'state.offer_not_loaded');
-
-        try {
-         if (currentAddress) {
-         renderQrForValue(currentAddress, 'address');
-        }
-        } catch (_) {}
-
-        setStatus('toast.load_failed_prefix_detail', 'error', true, {detail: errorDetail(error)});
       }
     }
 
@@ -2191,53 +2237,105 @@ function renderAliasList(items) {
 
   // Keep translator labels separate from user content, including markup-like
   // descriptions. A language switch can then update just the labelled elements.
+  const actionIcons = {
+    qr: '<path d="M2 2h4v4H2zm8 0h4v4h-4zM2 10h4v4H2zm8 0h2v2h2v2h-4z"/>',
+    copy: '<rect x="5" y="5" width="9" height="9" rx="1"/><path d="M11 3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1"/>',
+    edit: '<path d="m3 10-.7 3.7L6 13l7-7-3-3-7 7Zm6-6 3 3"/>',
+  };
   const cards = items.map((item) => {
-    const bip353Address = item.bip353_address || item.address;
+    const bip353Address = item.bip353_address || '';
+    const lightningAddress = item.lnurl_address || '';
+    const usableLnurl = item.lnurl_available ?? Boolean(lightningAddress);
+    const sharedAddress = Boolean(lightningAddress && lightningAddress === bip353Address);
+    const showsBothProtocols = item.published && usableLnurl && !item.dns_needs_republish;
+    const primaryAddress = lightningAddress || bip353Address;
     const card = document.createElement('div');
     card.className = 'aliasItem';
     card.innerHTML = `
       <div class="aliasTop">
         <div>
-          <div class="aliasTitle mono"></div>
+          <div class="aliasTitle">
+            <span class="aliasProtocol"></span>
+            <button type="button" class="mono aliasAddressValue" data-field="primary" data-i18n-title="manager.click_to_copy"></button>
+            <span class="mono" data-field="name" hidden></span>
+          </div>
           <div class="aliasMeta">
-            <span data-i18n="list.description"></span> <span data-field="description"></span><br />
-            <span data-i18n="list.amount"></span> <span data-field="amount"></span><br />
-            <span data-i18n="list.dns"></span> <span class="mono" data-field="dns"></span><br />
-            <span data-i18n="list.public_page"></span> <span class="mono" data-field="url"></span><br />
-            <span data-i18n="list.offer"></span> <span class="mono offerPreview" data-field="offer"></span>
+            <div data-row="bip353">
+              <span data-i18n="list.bip353_address"></span>
+              <button type="button" class="mono aliasAddressValue" data-field="bip353"
+                      data-i18n-title="manager.click_to_copy"></button>
+            </div>
+            <span data-field="description"></span> · <span data-field="amount"></span>
           </div>
         </div>
-        <div><span class="aliasStatus"></span></div>
+        <div class="aliasBadges">
+          <label class="aliasPrivacySwitch">
+            <input type="checkbox" role="switch" name="payment_page_enabled">
+            <span data-i18n="privacy.page_toggle"></span>
+          </label>
+          <span class="aliasWallet"></span><span class="aliasStatus"></span>
+        </div>
       </div>
-      <div class="aliasActions"></div>`;
-    card.querySelector('.aliasTitle').textContent = window.__t('list.bip353_address') + ' ' + bip353Address;
-    if (item.lnurl_address) {
-      const fallback = document.createElement('div');
-      const label = document.createElement('span');
-      setLabel(label, 'list.lnurl_address');
-      fallback.appendChild(label);
-      const value = document.createElement('span');
-      value.className = 'mono';
-      value.textContent = ' ' + item.lnurl_address;
-      fallback.appendChild(value);
-      card.querySelector('.aliasMeta').prepend(fallback);
+      <div class="aliasActions aliasPrimaryActions"></div>
+      <details class="aliasMore">
+        <summary data-i18n="manager.more_actions"></summary>
+        <div class="aliasMeta">
+          <div data-row="url"><span data-i18n="list.public_page"></span> <span class="mono" data-field="url"></span></div>
+          <div data-row="dns"><span data-i18n="list.dns"></span> <span class="mono" data-field="dns"></span></div>
+          <div data-row="offer"><span data-i18n="list.offer"></span> <span class="mono offerPreview" data-field="offer"></span></div>
+        </div>
+        <div class="aliasActions aliasSecondaryActions"></div>
+        <div class="aliasActions aliasDestructiveActions"></div>
+      </details>`;
+    const primary = card.querySelector('[data-field="primary"]');
+    primary.hidden = !primaryAddress;
+    if (primaryAddress) {
+      primary.textContent = primaryAddress;
+      primary.addEventListener('click', () => copyAliasAddress(primaryAddress));
+    } else {
+      const name = card.querySelector('[data-field="name"]');
+      name.textContent = item.name;
+      name.hidden = false;
     }
-    const wallet = document.createElement('span');
-    setLabel(wallet, 'history.original_backend', {
-      backend:item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND'
-    });
-    wallet.style.cssText = 'display:block;margin-top:4px;font:inherit;font-size:12px;color:#94a3b8';
-    card.querySelector('.aliasTitle').append(wallet);
+    const protocol = card.querySelector('.aliasProtocol');
+    protocol.hidden = !primaryAddress || (sharedAddress && showsBothProtocols);
+    if (!protocol.hidden) {
+      setLabel(protocol, lightningAddress && (!sharedAddress || usableLnurl)
+        ? 'manager.lnurl_label' : 'list.bip353_address');
+    }
+    const wallet = item.backend_id === 'lnd-default' ? 'LND' :
+      item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : null;
+    renderWalletBadge(card.querySelector('.aliasWallet'), wallet);
     card.querySelector('[data-field="description"]').textContent = item.description || '-';
     const amount = item.amount_sat ? `${item.amount_sat} sats` : '';
     setValueOrLabel(card.querySelector('[data-field="amount"]'), amount, 'list.variable');
+    const separateBip353 = Boolean(bip353Address && lightningAddress && !sharedAddress);
+    card.querySelector('[data-row="bip353"]').hidden = !separateBip353;
+    if (separateBip353) {
+      const bip353 = card.querySelector('[data-field="bip353"]');
+      bip353.textContent = bip353Address;
+      bip353.addEventListener('click', () => copyAliasAddress(bip353Address));
+    }
     card.querySelector('[data-field="dns"]').textContent = item.dns_name || '-';
+    card.querySelector('[data-row="dns"]').hidden = !item.dns_name;
     card.querySelector('[data-field="url"]').textContent = aliasPublicUrl(item.name);
     card.querySelector('[data-field="offer"]').textContent =
       item.last_offer ? shortenMiddle(item.last_offer) : '-';
+    card.querySelector('[data-row="offer"]').hidden = !item.last_offer;
     const status = card.querySelector('.aliasStatus');
-    status.classList.add(item.published && !item.dns_needs_republish ? 'published' : 'draft');
-    setLabel(status, item.dns_needs_republish ? 'list.dns_republish_required' : item.published ? 'list.published' : 'list.draft');
+    status.classList.add(
+      item.dns_needs_republish ? 'draft' : item.published || usableLnurl ? 'published' : 'draft'
+    );
+    setLabel(
+      status,
+      item.dns_needs_republish
+        ? 'list.dns_republish_required'
+        : item.published
+          ? (usableLnurl ? 'list.published' : 'list.bip353_published')
+          : usableLnurl
+            ? 'list.lnurl_active'
+            : 'list.lnurl_unavailable'
+    );
     if (item.dns_needs_republish) {
       const hint = document.createElement('div');
       hint.className = 'hint';
@@ -2246,35 +2344,109 @@ function renderAliasList(items) {
       card.querySelector('.aliasMeta').appendChild(hint);
     }
 
-    const actions = card.querySelector('.aliasActions');
-    function addAction(key, handler, className = 'secondary') {
+    const actions = card.querySelector('.aliasPrimaryActions');
+    const moreActions = card.querySelector('.aliasSecondaryActions');
+    function addAction(key, handler, {secondary = false, danger = false, icon} = {}) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = className;
-      setLabel(button, key);
+      button.className = danger ? 'danger' : 'secondary';
+      if (icon) {
+        button.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${actionIcons[icon]}</svg><span></span>`;
+        setLabel(button.lastElementChild, key);
+      } else {
+        setLabel(button, key);
+      }
       button.addEventListener('click', handler);
-      actions.appendChild(button);
+      (danger ? card.querySelector('.aliasDestructiveActions') : secondary ? moreActions : actions).appendChild(button);
+      return button;
     }
-    addAction('list.publish', () => publishAlias(item.name));
-    addAction('list.edit', () => editAlias(item.name, item.description, item.amount_sat));
-    addAction('list.renew_offer', () => refreshAliasOffer(item.name));
-    addAction('list.open', () => openAliasPage(item.name));
-    addAction('list.copy_link', () => copyAliasPageLink(item.name));
-    addAction('list.address_qr', () => showAliasAddressQr(item.name, bip353Address));
-    addAction('list.copy_address', () => copyAliasAddress(bip353Address));
+    if (usableLnurl) {
+      addAction('list.lightning_qr', () => showAliasAddressQr(item.name, lightningAddress), {icon:'qr'});
+      addAction('list.copy_lightning', () => copyAliasAddress(lightningAddress), {icon:'copy'});
+    }
+    if (bip353Address) {
+      addAction('list.bip353_qr', () => showAliasAddressQr(item.name, bip353Address, 'bip353_address'), {icon:'qr'});
+      addAction('list.copy_bip353', () => copyAliasAddress(bip353Address), {icon:'copy'});
+    }
+    addAction('list.edit', () => editAlias(item.name, item.description, item.amount_sat), {icon:'edit'});
+    if (item.published) addAction('list.renew_offer', () => refreshAliasOffer(item.name), {secondary:true});
+    else addAction('list.publish', () => publishAlias(item.name), {secondary:true});
+    const open = addAction('list.open', () => openAliasPage(item.name), {secondary:true});
+    const copyLink = addAction('list.copy_link', () => copyAliasPageLink(item.name), {secondary:true});
     if (item.last_offer) {
-      addAction('list.offer_qr', () => showAliasOfferQr(item.name, item.last_offer, item.backend_id));
-      addAction('list.copy_offer', () => copyAliasOffer(item.last_offer));
+      addAction('list.offer_qr', () => showAliasOfferQr(item.name, item.last_offer), {secondary:true});
+      addAction('list.copy_offer', () => copyAliasOffer(item.last_offer), {secondary:true});
     }
-    addAction('list.delete', () => deleteAlias(item.name), 'danger');
+    addAction('list.delete', () => deleteAlias(item.name), {secondary:true, danger:true});
     if (item.dns_name) {
-      addAction('list.delete_dns', () => deleteAliasWithDns(item.name), 'danger');
+      addAction('list.delete_dns', () => deleteAliasWithDns(item.name), {secondary:true, danger:true});
     }
+    const toggle = card.querySelector('[name="payment_page_enabled"]');
+    function showPrivacy(settings) {
+      toggle.checked = settings.payment_page_enabled === true;
+      open.hidden = copyLink.hidden = card.querySelector('[data-row="url"]').hidden = !toggle.checked;
+    }
+    showPrivacy(item);
+    toggle.addEventListener('change', async () => {
+      const requested = toggle.checked;
+      const endpoint = '/api/alias/' + encodeURIComponent(item.name) + '/privacy';
+      toggle.disabled = true;
+      try {
+        showPrivacy(await saveAddressPrivacy(endpoint, {payment_page_enabled: requested}));
+        setStatus('privacy.saved');
+      } catch {
+        showPrivacy({payment_page_enabled: !requested});
+        try {
+          const response = await fetch('/api/alias', {cache:'no-store'});
+          if (response.ok) {
+            const state = (await readJsonOrThrow(response)).items.find(alias => alias.name === item.name);
+            if (state) showPrivacy(state);
+          }
+        } catch { /* Keep the last confirmed state while the server is unreachable. */ }
+        setStatus('privacy.save_failed', 'error');
+      } finally {
+        toggle.disabled = false;
+      }
+    });
     return card;
   });
   aliasList.replaceChildren(...cards);
   window.applyTranslations(aliasList);
 }
+
+    function setPrivacyInputs(form, settings) {
+      for (const input of form.querySelectorAll('input[type="checkbox"]')) {
+        input.checked = settings[input.name] === true;
+      }
+    }
+
+    async function saveAddressPrivacy(endpoint, settings) {
+      const response = await fetch(endpoint, {
+        method: 'PATCH',
+        headers: {'Content-Type':'application/json', 'X-CSRF-Token':getCookie('csrf_token') || ''},
+        body: JSON.stringify(settings),
+      });
+      if (!response.ok) throw translatedError('privacy.save_failed');
+      return readJsonOrThrow(response);
+    }
+
+    const setupPrivacyForm = document.getElementById('setupPrivacyForm');
+    setupPrivacyForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const section = setupPrivacyForm.querySelector('fieldset');
+      if (section.disabled) return;
+      const settings = Object.fromEntries(Array.from(setupPrivacyForm.querySelectorAll('input[type="checkbox"]'),
+        input => [input.name, input.checked]));
+      section.disabled = true;
+      try {
+        setPrivacyInputs(setupPrivacyForm, await saveAddressPrivacy('/api/address-privacy', settings));
+        setStatus('privacy.saved');
+      } catch {
+        setStatus('privacy.save_failed', 'error');
+      } finally {
+        section.disabled = false;
+      }
+    });
 
     async function loadAliases() {
       try {
@@ -2512,7 +2684,7 @@ function renderAliasList(items) {
     // ------------------------------------------------------------------
     // Alias CRUD
     // ------------------------------------------------------------------
-    async function createAlias() {
+    async function createAlias(kind) {
       const backendId = window.LightningBackend?.id;
       if (!backendId) {
         setStatus('backend.unavailable', 'error');
@@ -2531,19 +2703,31 @@ function renderAliasList(items) {
         backend_id: backendId,
         name,
         description,
+        publish_dns: false,
       };
+      if (kind) payload.kind = kind;
 
       if (amountValue) {
         payload.amount_sat = Number(amountValue);
+        if (!Number.isSafeInteger(payload.amount_sat) || payload.amount_sat < 1) {
+          setStatus('toast.invalid_amount', 'error');
+          return;
+        }
       }
 
       createAliasBtn.disabled = true;
-      setLabel(createAliasBtn, 'ui.creating');
+      createBip353DraftBtn.disabled = true;
+      const submittedButton = kind ? createAliasBtn : createBip353DraftBtn;
+      setLabel(submittedButton, 'ui.creating');
 
       try {
         const response = await fetch('/api/alias', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': getCookie('csrf_token') || ''
+          },
           body: JSON.stringify(payload)
         });
 
@@ -2558,20 +2742,24 @@ function renderAliasList(items) {
         aliasAmountInput.value = '';
 
         await loadAliases();
-        await checkAliasDnsAfterUpdate(false, false);
-        setStatus('alias.created', 'ok', false, {name: data.address});
+        setStatus(kind ? 'alias.created' : 'alias.bip353_draft_created', 'ok', false, {
+          name: kind ? data.lnurl_address : data.name
+        });
       } catch (error) {
         setStatus('error.create_alias_detail', 'error', true, {detail: errorDetail(error)});
       } finally {
         createAliasBtn.disabled = false;
-        setLabel(createAliasBtn, 'alias.create');
+        createBip353DraftBtn.disabled = false;
+        setLabel(submittedButton, kind ? 'alias.create' : 'alias.create_bip353_draft');
       }
     }
 
     async function publishAlias(name) {
       try {
         const response = await fetch(`/api/alias/${encodeURIComponent(name)}/publish`, {
-          method: 'POST'
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-CSRF-Token': getCookie('csrf_token') || '' }
         });
 
         const data = await readJsonOrThrow(response);
@@ -2590,7 +2778,9 @@ function renderAliasList(items) {
     async function refreshAliasOffer(name) {
       try {
         const response = await fetch(`/api/alias/${encodeURIComponent(name)}/refresh-offer`, {
-          method: 'POST'
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-CSRF-Token': getCookie('csrf_token') || '' }
         });
 
         const data = await readJsonOrThrow(response);
@@ -2614,7 +2804,9 @@ function renderAliasList(items) {
 
       try {
         const response = await fetch(`/api/alias/${encodeURIComponent(name)}`, {
-          method: 'DELETE'
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'X-CSRF-Token': getCookie('csrf_token') || '' }
         });
 
         const data = await readJsonOrThrow(response);
@@ -2638,7 +2830,9 @@ function renderAliasList(items) {
 
       try {
         const response = await fetch(`/api/alias/${encodeURIComponent(name)}?delete_dns=true`, {
-          method: 'DELETE'
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'X-CSRF-Token': getCookie('csrf_token') || '' }
         });
 
         const data = await readJsonOrThrow(response);
@@ -2658,21 +2852,21 @@ function renderAliasList(items) {
     // ------------------------------------------------------------------
     // Alias helpers
     // ------------------------------------------------------------------
-    function showAliasAddressQr(name, address) {
-      renderQrForValue(address, 'fallback');
+    function showAliasAddressQr(name, address, mode = 'lnurl_address') {
+      renderQrForValue(address, mode);
+      openManagerQr();
       setStatus('alias.address_qr', 'ok', false, {name});
     }
 
-    function showAliasOfferQr(name, offer, backendId = 'lnd-default') {
+    function showAliasOfferQr(name, offer) {
       if (!offer) {
         setStatus('alias.no_offer', 'error', false, {name});
         return;
       }
 
       currentOffer = offer;
-      setValueOrLabel(offerBox, currentOffer);
-      showOfferOrigin(backendId?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND');
       renderQrForValue(offer, 'offer');
+      openManagerQr();
       setStatus('alias.offer_qr', 'ok', false, {name});
     }
 
@@ -2754,6 +2948,7 @@ function renderAliasList(items) {
       }
 
       renderQrForValue(currentInvoice, 'invoice');
+      openManagerQr();
       setStatus('toast.bolt11_qr_shown');
     }
 
@@ -2787,7 +2982,7 @@ function renderAliasList(items) {
         amount_sat: trimmedAmount === '' ? null : Number(trimmedAmount)
       };
 
-      if (trimmedAmount !== '' && (!Number.isFinite(payload.amount_sat) || payload.amount_sat < 1)) {
+      if (trimmedAmount !== '' && (!Number.isSafeInteger(payload.amount_sat) || payload.amount_sat < 1)) {
         setStatus('toast.invalid_amount', 'error');
         return;
       }
@@ -2795,7 +2990,11 @@ function renderAliasList(items) {
       try {
         const response = await fetch(`/api/alias/${encodeURIComponent(name)}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': getCookie('csrf_token') || ''
+          },
           body: JSON.stringify(payload)
         });
 
@@ -2846,24 +3045,12 @@ function renderAliasList(items) {
     window.copyAliasPageLink = copyAliasPageLink;
     window.editAlias = editAlias;
     
-   document.getElementById('copyActiveBtn').addEventListener('click', async () => {
-      const value = getActiveQrValue();
-      if (!value) {
-        setStatus('toast.no_active_content', 'error');
-        return;
-      }
-
-      await copyText(
-        value,
-        activeQrMode === 'offer'
-          ? 'toast.offer_copied'
-          : activeQrMode === 'fallback'
-            ? currentLnurl
-              ? 'toast.lnurl_copied'
-              : 'toast.fallback_copied'
-            : 'toast.bolt12_address_copied'
-      );
-    });
+    copyActiveBtn.addEventListener('click', copyActiveQr);
+    qrValueText.addEventListener('click', copyActiveQr);
+    QrDialog.dismissOnBackdrop(qrDialog);
+    document.getElementById('managerQrCopyBtn').addEventListener('click', copyActiveQr);
+    document.getElementById('managerQrCopyImage').addEventListener('click', copyActiveQr);
+    document.getElementById('managerQrCloseBtn').addEventListener('click', () => qrDialog.close());
 
     aliasPresetSelect.addEventListener('change', () => {
       const presetAddress = buildPresetAddress(aliasPresetSelect.value);
@@ -2882,14 +3069,14 @@ function renderAliasList(items) {
 
       fallbackAddress = customAddress;
       localStorage.setItem('lnurl_fallback_address', fallbackAddress);
-      setValueOrLabel(fallbackAddressBox, fallbackAddress);
 
       try {
-        await loadLnurlFallback();
-        renderQrForValue(currentLnurl || fallbackAddress, 'fallback');
+        const qrValue = await loadLnurlQr(customAddress);
+        if (fallbackAddress !== customAddress) return;
+        renderQrForValue(qrValue, qrValue === customAddress ? 'lnurl_address' : 'fallback');
+        openManagerQr();
         setStatus('toast.lnurl_alias_saved');
       } catch (error) {
-        currentLnurl = '';
         setStatus('error.load_lnurl_detail', 'error', true, {detail: errorDetail(error)});
       }
     });
@@ -2901,101 +3088,13 @@ addressBox.addEventListener('click', async () => {
     });
 
     fallbackAddressBox.addEventListener('click', async () => {
-      if (!fallbackAddress) return;
-
-      if (!currentLnurl) {
-        try {
-          await loadLnurlFallback();
-        } catch (error) {
-          setStatus('error.load_lnurl_detail', 'error', true, {detail: errorDetail(error)});
-        }
-      }
-
-      const fallbackValue = currentLnurl || fallbackAddress;
-      renderQrForValue(fallbackValue, 'fallback');
-      await copyText(fallbackValue, currentLnurl ? 'toast.lnurl_copied' : 'toast.fallback_copied');
+      if (!standardLnurlAddress) return;
+      renderQrForValue(standardLnurlAddress, 'standard_lnurl');
+      await copyAliasAddress(standardLnurlAddress);
     });
 
-    offerBox.addEventListener('click', async () => {
-      if (!currentOffer) {
-        setStatus('toast.no_offer_yet', 'error');
-        return;
-      }
-      renderQrForValue(currentOffer, 'offer');
-      await copyText(currentOffer, 'toast.offer_copied');
-    });
+    qrBox.addEventListener('click', openManagerQr);
 
-    qrBox.addEventListener('click', async () => {
-      const value = getActiveQrValue();
-      if (!value) return;
-
-      await copyText(
-        value,
-        activeQrMode === 'offer'
-          ? 'toast.offer_copied'
-          : activeQrMode === 'fallback'
-            ? currentLnurl
-              ? 'toast.lnurl_copied'
-              : 'toast.fallback_copied'
-            : 'toast.bolt12_address_copied'
-      );
-    });
-
-    document.querySelectorAll('.quickAmountBtn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        amountInput.value = btn.dataset.amount;
-        setStatus('offer.min_set', 'ok', false, {amount: btn.dataset.amount});
-      });
-    });
-
-    createOfferBtn.addEventListener('click', async () => {
-      const backendId = window.LightningBackend?.id;
-      if (!backendId) {
-        setStatus('backend.unavailable', 'error');
-        return;
-      }
-      const amountValue = amountInput.value.trim();
-      const descriptionValue = messageInput.value.trim() || currentAddress || 'bolt12';
-
-      const payload = { description: descriptionValue };
-      if (amountValue) {
-        payload.amount = Number(amountValue);
-      }
-
-      createOfferBtn.disabled = true;
-      setLabel(createOfferBtn, 'ui.creating');
-      setStatus('toast.creating_offer', 'warn');
-
-      try {
-        const response = await fetch('/api/create-offer', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': getCookie('csrf_token')
-          },
-          body: JSON.stringify({ ...payload, backend_id: backendId })
-        });
-
-        const data = await readJsonOrThrow(response);
-
-        if (!response.ok) {
-          throw new Error(data?.detail || window.__t('error.create_offer'));
-        }
-
-        currentOffer = data.offer;
-        showOfferOrigin(backendId.startsWith('phoenixd-') ? 'Phoenixd' : 'LND');
-        setValueOrLabel(offerBox, currentOffer);
-        renderQrForValue(currentOffer, 'offer');
-
-        setStatus('toast.offer_created');
-      } catch (error) {
-        console.error('Create offer error:', error);
-        setStatus('error.create_offer_detail', 'error', true, {detail: errorDetail(error)});
-      } finally {
-        createOfferBtn.disabled = false;
-        setLabel(createOfferBtn, 'offer.create_offer');
-      }
-    });
 invoiceBox.addEventListener('click', async () => {
   if (!currentInvoice) {
     setStatus('toast.no_invoice_yet', 'error');
@@ -3070,7 +3169,8 @@ logoutBtn?.addEventListener('click', async () => {
     showInvoiceQrBtn.addEventListener('click', showInvoiceQr);
     copyInvoiceBtn.addEventListener('click', copyInvoice);
     payInvoiceWeblnBtn.addEventListener('click', payInvoiceWithWebln);
-    createAliasBtn.addEventListener('click', createAlias);
+    createAliasBtn.addEventListener('click', () => createAlias('lnurl'));
+    createBip353DraftBtn.addEventListener('click', () => createAlias());
     refreshAliasBtn.addEventListener('click', async () => {
       await loadAliases();
       await checkAliasDnsAfterUpdate(false, false);
@@ -3084,13 +3184,51 @@ logoutBtn?.addEventListener('click', async () => {
       try {
         const forceSetup = new URLSearchParams(window.location.search).get('setup') === '1';
         const configured = await loadSetupState();
+        if (configured && !forceSetup && document.getElementById('managerNostr')) {
+          const showToolStatus = (message, type, persist) => setStatus('manager.tool_message', type, persist, {message});
+          const toolFeedback = {
+            setStatus: showToolStatus,
+            copyText: (value, message) => copyText(value, 'manager.tool_message', {message}),
+            readJsonOrThrow, errorToMessage: error => error.message || String(error),
+            showErrorDetail: message => showToolStatus(message, 'error', true),
+            getCookie,
+          };
+          Bolt12SharedTools.connect(toolFeedback);
+          sharedOfferTools = Bolt12OfferTools.connect({
+            ...toolFeedback,
+            getCurrentOffer: () => currentOffer || publicOffer,
+            onUsePay: offer => {
+              try {
+                sessionStorage.setItem('bolt12pay.incoming-lightning', offer);
+                window.location.assign('/pay');
+              } catch {
+                window.location.assign('/pay#lightning=' + encodeURIComponent(offer));
+              }
+            },
+            normalizeOffer: value => value.trim().replace(/^lightning:\/*/i, ''),
+            onQr: offer => {
+              if (!offer) return;
+              currentOffer = offer;
+              renderQrForValue(offer, 'offer');
+              openManagerQr();
+            },
+          });
+        }
         document.querySelectorAll('[data-header-configured]')
           .forEach(element => { element.hidden = !configured; });
 
+        const managerReady = configured && !forceSetup ? loadAliases().then(() => {
+          if (window.location.hash === '#aliasManagerTitle') {
+            document.getElementById('aliasManagerTitle').scrollIntoView({block:'start'});
+          }
+        }) : Promise.resolve();
         let bip353Status = null;
 
         if (configured) {
-          bip353Status = await loadPublicBip353Status();
+          bip353Status = await loadPublicBip353Status().catch(error => {
+            console.warn('Standard BIP353 check failed:', error);
+            return null;
+          });
           checkAliasDnsAfterUpdate();
         }
 
@@ -3111,10 +3249,10 @@ logoutBtn?.addEventListener('click', async () => {
         }
 
         if (configured) {
-          if (!['missing', 'invalid'].includes(bip353Status.status)) {
+          if (!['missing', 'invalid'].includes(bip353Status?.status)) {
             await loadPublicInfo();
           }
-          await loadAliases();
+          await managerReady;
         }
 
         if (repairNotice) {

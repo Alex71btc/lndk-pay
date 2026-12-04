@@ -38,10 +38,12 @@ from fastapi.responses import FileResponse, Response, HTMLResponse, RedirectResp
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import Request as StarletteRequest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget
+from backend import config as backend_config
+from backend.bitcoin_wallet import MAX_MONEY
 from backend.payment_outcomes import PaymentRejected
 from backend.offer_preview import amount_hint as offer_amount_hint
 from backend.nwc import (
@@ -1336,7 +1338,10 @@ def _known_offer_backend_id(offer: str, cfg: dict) -> Optional[str]:
 
 
 def _known_offer_backend_name(offer: str, cfg: dict) -> Optional[str]:
-    owner = _known_offer_backend_id(offer, cfg)
+    return _receiving_wallet_name(_known_offer_backend_id(offer, cfg))
+
+
+def _receiving_wallet_name(owner: Optional[str]) -> Optional[str]:
     if not owner:
         return None
     return 'LND' if owner == lightning_backends.LND_ID else 'Phoenixd' if owner.startswith('phoenixd-') else None
@@ -1528,6 +1533,14 @@ def _migrate_default_nostr_relays() -> None:
         if changed:
             cfg.setdefault("nostr", {})
             cfg["nostr"]["default_relays"] = normalized_current
+
+            # A direct Uvicorn start can seed the relay settings before the
+            # container entrypoint has created a configuration.
+            if (not os.path.lexists(CONFIG_JSON_PATH)
+                    and CONFIG_JSON_PATH.resolve() == Path(backend_config.CONFIG_PATH).resolve()):
+                cfg["address_privacy"] = dict(backend_config.NEW_ADDRESS_PRIVACY)
+                save_config(cfg)
+                return
 
             CONFIG_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
             CONFIG_JSON_PATH.write_text(
@@ -1722,6 +1735,7 @@ class PublicInfoResponse(BaseModel):
     fallback_address: str
     offer: str
     offer_backend: Optional[Literal['LND','Phoenixd']] = None
+    same_receiving_wallet: bool = False
 
 
 class LnurlInfoResponse(BaseModel):
@@ -1762,15 +1776,18 @@ class AliasDnsRepairRequest(BaseModel):
     replace_records: dict[str, str] = Field(default_factory=dict)
 
 class AliasCreateRequest(BaseModel):
-    backend_id: Optional[str] = None
+    backend_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    kind: Optional[Literal["lnurl"]] = None
     name: str = Field(min_length=1, max_length=64)
     description: str = Field(default="Lightning payment", min_length=1, max_length=200)
-    amount_sat: Optional[int] = Field(default=None, ge=1)
+    amount_sat: Optional[int] = Field(default=None, strict=True, ge=1, le=MAX_MONEY)
     publish_dns: bool = Field(default=False)
 
 
 class AliasResponse(BaseModel):
     backend_id: str = 'lnd-default'
+    kind: Literal['lnurl', 'combined'] = 'lnurl'
+    lnurl_available: bool = False
     name: str
     address: str
     bip353_address: Optional[str] = None
@@ -1783,6 +1800,20 @@ class AliasResponse(BaseModel):
     dns_content: Optional[str] = None
     published: bool = False
     last_offer: Optional[str] = None
+    listed: bool = True
+    payment_page_enabled: bool = True
+
+
+class AliasPrivacyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    payment_page_enabled: StrictBool
+
+
+class AddressPrivacyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    public_listing: StrictBool
+    lnurl_wildcard: StrictBool
+    show_standard_receiving_qr: StrictBool = False
 class CreateInvoiceRequest(BaseModel):
     backend_id: Optional[str] = None
     amount_sat: int = Field(ge=1)
@@ -1797,7 +1828,7 @@ class CreateInvoiceResponse(BaseModel):
 
 class AliasUpdateRequest(BaseModel):
     description: str = Field(min_length=1, max_length=200)
-    amount_sat: Optional[int] = Field(default=None, ge=1)
+    amount_sat: Optional[int] = Field(default=None, strict=True, ge=1, le=MAX_MONEY)
 
 class PayLoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=300)
@@ -2552,7 +2583,7 @@ def _encode_lnurl(url: str) -> str:
 def _lnurl_metadata_for_alias(alias: dict[str, Any]) -> str:
     return _lnurl_metadata_json(alias["identifier"], alias["description"])
 
-def _resolve_bip353_address(address: str) -> str:
+def _resolve_bip353_address(address: str, *, require_unique: bool = False) -> str:
     if not HRN_RE.match(address):
         raise HTTPException(status_code=400, detail="Invalid human-readable address format")
 
@@ -2578,6 +2609,8 @@ def _resolve_bip353_address(address: str) -> str:
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"DNS lookup failed for {address}: {exc}") from exc
 
+        offers = []
+        payment_records = 0
         for answer in answers:
             if hasattr(answer, "strings"):
                 txt_value = "".join(
@@ -2592,7 +2625,15 @@ def _resolve_bip353_address(address: str) -> str:
 
             offer = _extract_offer_from_txt_record(txt_value)
             if offer:
-                return offer
+                if not require_unique:
+                    return offer
+                offers.append(offer)
+            if require_unique and (offer or _normalize_dns_txt_record(txt_value).lower().startswith("bitcoin:")):
+                payment_records += 1
+        if require_unique and payment_records > 1:
+            raise HTTPException(409, detail="Multiple BIP353 payment records")
+        if offers:
+            return offers[0]
 
     if last_lookup_error is not None and not seen_txt_candidates:
         raise HTTPException(
@@ -2721,19 +2762,48 @@ def _lnurl_metadata_json(identifier: str, description: str) -> str:
         ensure_ascii=False,
     )
 
+def _address_privacy(cfg: dict[str, Any]) -> dict[str, bool]:
+    settings = cfg.get("address_privacy") or {}
+    return {
+        "public_listing": settings.get("public_listing", True) is True,
+        "lnurl_wildcard": settings.get("lnurl_wildcard", LNURL_ALIAS_MODE in {"open", "shared"}) is True,
+        "show_standard_receiving_qr": settings.get("show_standard_receiving_qr") is True,
+    }
+
+
+def _alias_payment_page_enabled(alias: dict[str, Any]) -> bool:
+    # Preserve the more restrictive value of the two WP2 settings. Older
+    # records without either field retain their public page and listing.
+    return alias.get("listed", True) is True and alias.get("payment_page_enabled", True) is True
+
+
 def _resolve_lnurl_alias(username: str, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     user = _normalize_lnurl_username(username)
     identifier = _lnurl_identifier(user)
 
     if cfg is None:
         cfg = load_config()
-    saved_alias = (cfg.get('aliases') or {}).get(user)
-    if isinstance(saved_alias, dict):
+    registered = cfg.get('aliases') or {}
+    if user in registered:
+        saved_alias = registered[user]
+        if not isinstance(saved_alias, dict):
+            raise HTTPException(404, "LNURL is unavailable for this alias")
+        # Explicit registrations always win. Availability is checked by the
+        # caller so a stopped/removed owner returns 404 instead of falling
+        # through to the legacy open/shared wildcard wallet.
+        public_description = saved_alias.get('description') if _alias_payment_page_enabled(saved_alias) else None
         return {'username': user, 'identifier': identifier,
-                'description': saved_alias.get('description') or LNURL_DEFAULT_DESCRIPTION,
+                'description': public_description or LNURL_DEFAULT_DESCRIPTION,
                 'fixed_amount_sat': saved_alias.get('amount_sat'),
-                'backend_id': saved_alias.get('backend_id', lightning_backends.LND_ID)}
+                'backend_id': saved_alias.get('backend_id', lightning_backends.LND_ID),
+                'discovery_enabled': _alias_payment_page_enabled(saved_alias)
+                and not lightning_backends.alias_page_hidden(cfg, saved_alias)}
 
+    return _resolve_legacy_lnurl_alias(user, identifier, cfg)
+
+
+def _resolve_legacy_lnurl_alias(user: str, identifier: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Resolve unregistered names through the original map and wildcard modes."""
     explicitly_assigned = cfg.get("public_receiving_backend_id") not in (None, privacy_cleanup.UNASSIGNED) and user in {
         str(cfg.get(field) or "").split("@", 1)[0].strip().lower()
         for field in ("public_bolt12_address", "public_lnurl_address")
@@ -2753,19 +2823,17 @@ def _resolve_lnurl_alias(username: str, cfg: dict[str, Any] | None = None) -> di
             "fixed_amount_sat": fixed_amount_sat,
         }
 
-    if LNURL_ALIAS_MODE == "open":
+    standard = cfg.get("public_receiving_backend_id") != privacy_cleanup.UNASSIGNED and identifier in {
+        str(cfg.get("public_lnurl_address") or PUBLIC_LNURL_ADDRESS).strip().lower(),
+        str(cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS).strip().lower(),
+    }
+    wildcard_enabled = _address_privacy(cfg)["lnurl_wildcard"]
+    if wildcard_enabled or (standard and "lnurl_wildcard" in (cfg.get("address_privacy") or {})):
         return {
             "username": user,
             "identifier": identifier,
-            "description": f"{LNURL_DEFAULT_DESCRIPTION}: {identifier}",
-            "fixed_amount_sat": None,
-        }
-
-    if LNURL_ALIAS_MODE == "shared":
-        return {
-            "username": user,
-            "identifier": identifier,
-            "description": LNURL_SHARED_DESCRIPTION,
+            "description": (f"{LNURL_DEFAULT_DESCRIPTION}: {identifier}"
+                            if LNURL_ALIAS_MODE == "open" else LNURL_SHARED_DESCRIPTION),
             "fixed_amount_sat": None,
         }
 
@@ -2775,7 +2843,7 @@ def _resolve_lnurl_alias(username: str, cfg: dict[str, Any] | None = None) -> di
 def _receiving_lnurl_alias(username: str) -> dict[str, Any]:
     cfg = load_config()
     alias = _resolve_lnurl_alias(username, cfg)
-    backend_id = alias.get("backend_id") or _public_receiving_backend_id(cfg)
+    backend_id = alias.get("backend_id", _public_receiving_backend_id(cfg))
     if not lightning_backends.can_issue_public_invoice(cfg, backend_id):
         raise HTTPException(status_code=404, detail="LNURL is unavailable for this alias")
     return {**alias, "backend_id": backend_id}
@@ -2809,12 +2877,18 @@ def _classify_qr_value(value: str) -> str:
 def _payment_target_discovery(username: str) -> dict[str, Any]:
     user = _normalize_lnurl_username(username)
     cfg = load_config()
-    configured_alias = (cfg.get("aliases", {}) or {}).get(user)
+    aliases = cfg.get("aliases") or {}
+    configured_alias = aliases.get(user)
     lnurl_domain = get_lnurl_base_domain()
     bip353_domain = get_bip353_base_domain()
-    if isinstance(configured_alias, dict):
-        if lightning_backends.alias_page_hidden(cfg, configured_alias):
-            raise HTTPException(status_code=404, detail="Alias not found")
+    if user in aliases:
+        # This branch never consults wildcard resolution. Page/lifecycle policy
+        # may hide an unavailable address, but an explicit name is never
+        # rebound to the wildcard wallet.
+        if (not isinstance(configured_alias, dict)
+                or not _alias_payment_page_enabled(configured_alias)
+                or lightning_backends.alias_page_hidden(cfg, configured_alias)):
+            raise HTTPException(status_code=404, detail="Alias not found", headers=_no_store_headers())
         backend_id = configured_alias.get("backend_id", lightning_backends.LND_ID)
         if lnurl_domain:
             identifier = f"{user}@{lnurl_domain}"
@@ -2829,7 +2903,7 @@ def _payment_target_discovery(username: str) -> dict[str, Any]:
         offer = str(configured_alias.get("last_offer") or "").strip()
     else:
         alias = _resolve_lnurl_alias(user, cfg)
-        backend_id = alias.get("backend_id") or _public_receiving_backend_id(cfg)
+        backend_id = alias.get("backend_id", _public_receiving_backend_id(cfg))
         identifier = alias["identifier"]
         description = alias["description"]
         fixed_amount_sat = alias["fixed_amount_sat"]
@@ -3730,17 +3804,80 @@ def _public_bip353_dns_name(address: str, zone_name: str) -> str:
 
     return f"{username}.user._bitcoin-payment.{domain}"
 
-def _build_alias_response(name: str, alias_data: dict[str, Any]) -> dict[str, Any]:
-    expected_dns_name = _alias_dns_name(name)
+
+def _address_username(value: Any) -> str:
+    normalized = str(value or "").strip().lower()
+    if not HRN_RE.fullmatch(normalized):
+        return ""
+    return normalized.split("@", 1)[0]
+
+
+def _assert_bip353_name_available(cfg: dict[str, Any], name: str) -> None:
+    if name == _address_username(cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS):
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+    if get_history_bip353_by_alias(name):
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+
+    for publication in cfg.get("bip353_publications", []) or []:
+        dns_name = str(publication.get("dns_name") or "").strip().lower()
+        if dns_name.startswith(name + ".user._bitcoin-payment."):
+            raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+
+
+def _assert_alias_name_available(cfg: dict[str, Any], name: str) -> None:
+    """Keep a new local address from shadowing an existing receiving name."""
+    if name in (cfg.get("aliases") or {}) or name in LNURL_ALIAS_MAP:
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+    if name == _address_username(cfg.get("public_lnurl_address") or PUBLIC_LNURL_ADDRESS):
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+    _assert_bip353_name_available(cfg, name)
+
+
+def _lnurl_registration_configured() -> bool:
+    domain = get_lnurl_base_domain()
+    try:
+        base_url = urlparse(get_lnurl_base_url())
+        return bool(
+            _valid_lnurl_hostname(domain) and base_url.scheme == "https"
+            and _valid_lnurl_hostname(base_url.hostname or "")
+            and (base_url.port is None or base_url.port > 0)
+            and base_url.username is None and base_url.password is None
+            and not base_url.query and not base_url.fragment
+        )
+    except ValueError:
+        return False
+
+
+def _valid_lnurl_hostname(domain: str) -> bool:
+    return "." in domain and len(domain) <= 253 and all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+        for label in domain.split(".")
+    )
+
+
+def _alias_is_combined(alias: dict[str, Any]) -> bool:
+    # Older installations may store the offer without a published flag.
+    return bool(alias.get("published") or alias.get("last_offer"))
+
+
+def _build_alias_response(name: str, alias_data: dict[str, Any], cfg=None) -> dict[str, Any]:
+    combined = _alias_is_combined(alias_data)
+    expected_dns_name = _alias_dns_name(name) if combined else None
     bip353_domain = get_bip353_base_domain() or get_lnurl_base_domain()
+    backend_id = alias_data.get('backend_id', lightning_backends.LND_ID)
+    lnurl_address = _alias_address(name) if get_lnurl_base_domain() and not privacy_mode_enabled() else None
     return {
-        "backend_id": alias_data.get('backend_id', lightning_backends.LND_ID),
+        "backend_id": backend_id,
+        "kind": "combined" if combined else "lnurl",
+        "lnurl_available": bool(lnurl_address and lightning_backends.can_issue_public_invoice(
+            load_config() if cfg is None else cfg, backend_id
+        )),
         "name": name,
         "address": _alias_address(name),
         # Retain the legacy Lightning Address field for API clients, while the
         # manager explicitly distinguishes DNS/BIP353 from the HTTPS fallback.
-        "bip353_address": f"{name}@{bip353_domain}" if bip353_domain else None,
-        "lnurl_address": _alias_address(name) if get_lnurl_base_domain() and not privacy_mode_enabled() else None,
+        "bip353_address": f"{name}@{bip353_domain}" if combined and bip353_domain else None,
+        "lnurl_address": lnurl_address,
         "description": alias_data.get("description", "Lightning payment"),
         "amount_sat": alias_data.get("amount_sat"),
         "dns_name": alias_data.get("dns_name"),
@@ -3750,6 +3887,8 @@ def _build_alias_response(name: str, alias_data: dict[str, Any]) -> dict[str, An
         "dns_content": alias_data.get("dns_content"),
         "published": bool(alias_data.get("published", False)),
         "last_offer": alias_data.get("last_offer"),
+        "listed": _alias_payment_page_enabled(alias_data),
+        "payment_page_enabled": _alias_payment_page_enabled(alias_data),
     }
 
 
@@ -4794,12 +4933,16 @@ def public_info() -> PublicInfoResponse:
 
     offer = _resolve_bip353_address(address) if address else ""
 
+    cfg = load_config()
+    owner = _known_offer_backend_id(offer, cfg)
+    _, lnurl_owner = _manager_standard_lnurl_binding(cfg, fallback_address)
     return PublicInfoResponse(
         version=APP_VERSION,
         address=address,
         fallback_address=fallback_address,
         offer=offer,
-        offer_backend=_known_offer_backend_name(offer,load_config()),
+        offer_backend=_receiving_wallet_name(owner),
+        same_receiving_wallet=owner is not None and owner == lnurl_owner,
     )
 
 @app.get("/api/lnurl/address/{address:path}", response_model=LnurlInfoResponse)
@@ -4814,15 +4957,21 @@ def lnurl_for_address(address: str) -> LnurlInfoResponse:
 
 
 @app.get("/.well-known/lnurlp/{username}", response_model=LnurlPayMetadataResponse)
-def lnurl_pay_metadata(username: str) -> LnurlPayMetadataResponse:
-
+def lnurl_pay_metadata(username: str, response: Response = None) -> LnurlPayMetadataResponse:
     if privacy_mode_enabled():
         raise HTTPException(
             status_code=404,
             detail="LNURL disabled by privacy mode",
+            headers=_no_store_headers(),
         )
 
-    alias = _receiving_lnurl_alias(username)
+    try:
+        alias = _receiving_lnurl_alias(username)
+    except HTTPException as error:
+        error.headers = _no_store_headers(error.headers)
+        raise
+    if response is not None:
+        response.headers.update(_no_store_headers())
     min_sendable = LNURL_MIN_SENDABLE_MSAT
     max_sendable = LNURL_MAX_SENDABLE_MSAT
 
@@ -4841,23 +4990,21 @@ def lnurl_pay_metadata(username: str) -> LnurlPayMetadataResponse:
         commentAllowed=max(0, LNURL_COMMENT_ALLOWED),
         allowsNostr=bool(receipt_signer_pubkey),
         nostrPubkey=receipt_signer_pubkey,
-        bolt12PayDiscovery=(
-            f"{get_lnurl_base_url()}/.well-known/bolt12-pay/{alias['username']}"
-            if get_lnurl_base_url()
-            else f"/.well-known/bolt12-pay/{alias['username']}"
-        ),
+        bolt12PayDiscovery=(f"{get_lnurl_base_url()}/.well-known/bolt12-pay/{alias['username']}"
+                            if alias.get("discovery_enabled", True) else ""),
     )
 
 
 @app.get("/.well-known/bolt12-pay/{username}")
 def payment_target_discovery(username: str):
-    payload = _payment_target_discovery(username)
+    try:
+        payload = _payment_target_discovery(username)
+    except HTTPException as error:
+        error.headers = _no_store_headers(error.headers)
+        raise
     return JSONResponse(
         payload,
-        headers={
-            "Cache-Control": "public, max-age=60, must-revalidate",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=_no_store_headers({"X-Content-Type-Options": "nosniff"}),
     )
 
 
@@ -5961,7 +6108,8 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
 
 @app.get("/api/setup/config")
 def get_setup_config(request: StarletteRequest):
-    if _is_pay_ui_enabled():
+    authenticated_setup = _is_pay_ui_enabled()
+    if authenticated_setup:
         require_pay_auth(request)
 
     cfg = load_config()
@@ -5971,8 +6119,35 @@ def get_setup_config(request: StarletteRequest):
     for field in NOSTR_SECRET_FIELDS:
         cfg.pop(field, None)
     cfg['bip353_base_domain'] = get_bip353_base_domain()
+    cfg["receiving_addresses"] = _manager_receiving_addresses(cfg)
+    if authenticated_setup:
+        cfg["address_privacy"] = _address_privacy(cfg)
+    else:
+        cfg.pop("address_privacy", None)
     cfg["lightning_backend"] = lightning_backends.public_state(cfg)
     return cfg
+
+
+def _manager_receiving_addresses(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Report the same owner the LNURL callback uses for the standard address."""
+    lnurl, _ = _manager_standard_lnurl_binding(cfg, get_public_lnurl_address().strip())
+    return {"bip353_address": get_public_bolt12_address().strip(), "lnurl": lnurl}
+
+
+def _manager_standard_lnurl_binding(cfg: dict[str, Any], address: str):
+    lnurl = {"address": address, "wallet": None, "available": None}
+    owner = None
+    username, _, domain = address.lower().partition("@")
+    if domain and domain == get_lnurl_base_domain():
+        try:
+            target = _resolve_lnurl_alias(username, cfg)
+        except HTTPException:
+            lnurl["available"] = False
+        else:
+            owner = target.get("backend_id", _public_receiving_backend_id(cfg))
+            lnurl["wallet"] = _receiving_wallet_name(owner)
+            lnurl["available"] = not privacy_mode_enabled() and lightning_backends.can_issue_public_invoice(cfg, owner)
+    return lnurl, owner
 
 
 @app.get("/api/setup/public-bip353-status")
@@ -6084,13 +6259,34 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
     )
 
     previous_public_bolt12_address = get_public_bolt12_address().strip().lower()
+    previous_public_lnurl_address = get_public_lnurl_address().strip().lower()
     previous_dns_mode = str(cfg.get("dns_mode", "none")).strip().lower()
     previous_cloudflare_config = _saved_cloudflare_config(cfg)
 
-    public_bolt12_address, bip353_domain = _bip353_setup_address_domain(safe_payload)
+    dns_mode = str(safe_payload.get("dns_mode", "none")).strip().lower()
+    lnurl_only_setup = (
+        dns_mode == "none"
+        and previous_public_bolt12_address in {"", "bolt12@pay.local"}
+        and not str(safe_payload.get("public_bolt12_address") or "").strip()
+        and not str(safe_payload.get("bip353_base_domain") or "").strip()
+    )
+    if lnurl_only_setup:
+        public_bolt12_address, bip353_domain = "", ""
+    else:
+        public_bolt12_address, bip353_domain = _bip353_setup_address_domain(safe_payload)
+    public_lnurl_address = str(safe_payload.get("public_lnurl_address", "")).strip()
+    registered_names = cfg.get("aliases") or {}
+    if (
+        public_bolt12_address != previous_public_bolt12_address
+        and _address_username(public_bolt12_address) in registered_names
+    ) or (
+        public_lnurl_address.lower() != previous_public_lnurl_address
+        and _address_username(public_lnurl_address) in registered_names
+    ):
+        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
     cfg["public_bolt12_address"] = public_bolt12_address
     cfg['bip353_base_domain'] = bip353_domain
-    cfg["public_lnurl_address"] = str(safe_payload.get("public_lnurl_address", "")).strip()
+    cfg["public_lnurl_address"] = public_lnurl_address
     cfg["lnurl_base_domain"] = str(safe_payload.get("lnurl_base_domain", "")).strip().lower()
     cfg["lnurl_base_url"] = str(safe_payload.get("lnurl_base_url", "")).strip().rstrip("/")
 
@@ -6103,7 +6299,6 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
 
     cfg["payment_mode"] = payment_mode
 
-    dns_mode = str(safe_payload.get("dns_mode", "none")).strip().lower()
     cfg["dns_mode"] = dns_mode
 
     cf = safe_payload.get("cloudflare", {}) or {}
@@ -6835,12 +7030,41 @@ def list_aliases(request: StarletteRequest):
     cfg = load_config()
     aliases = cfg.get("aliases", {}) or {}
 
-    return {
+    return JSONResponse({
         "items": [
-            _build_alias_response(name, alias_data)
+            _build_alias_response(name, alias_data, cfg)
             for name, alias_data in sorted(aliases.items())
-        ]
-    }
+        ],
+        "address_privacy": _address_privacy(cfg),
+    }, headers=_no_store_headers())
+
+
+@app.patch("/api/address-privacy")
+@_serialize_offer_publication
+async def update_address_privacy(payload: AddressPrivacyUpdate, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    cfg = load_config()
+    cfg["address_privacy"] = {**(cfg.get("address_privacy") or {}), **payload.model_dump(exclude_unset=True)}
+    save_config(cfg)
+    return JSONResponse(_address_privacy(cfg), headers=_no_store_headers())
+
+
+@app.patch("/api/alias/{name}/privacy", response_model=AliasResponse)
+@_serialize_offer_publication
+async def update_alias_privacy(name: str, payload: AliasPrivacyUpdate, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    cfg = load_config()
+    alias_name = _normalize_alias_name(name)
+    alias = (cfg.get("aliases") or {}).get(alias_name)
+    if not isinstance(alias, dict):
+        raise HTTPException(404, "Alias not found")
+    alias.update(listed=payload.payment_page_enabled, payment_page_enabled=payload.payment_page_enabled)
+    save_config(cfg)
+    return _build_alias_response(alias_name, alias, cfg)
 
 
 @app.get("/api/qr/{value}")
@@ -6865,6 +7089,8 @@ async def create_alias_http(payload: AliasCreateRequest, request: StarletteReque
     _require_csrf(request)
     async with lightning_backends.CONFIG_LOCK:
         if payload.publish_dns:
+            if payload.kind == "lnurl":
+                raise HTTPException(422, "An LNURL-only request cannot publish BIP353.")
             require_pay_auth(request)
             _check_cloudflare_rate_limit(request)
             return await _create_published_receiving_alias(payload)
@@ -6882,8 +7108,8 @@ async def _create_published_receiving_alias(payload: AliasCreateRequest):
         raise HTTPException(409, detail={"code": "receive.republish_requires_cloudflare"})
 
     def assert_name_free(config):
-        if (name in (config.get("aliases") or {}) or get_history_bip353_by_alias(name)
-                or address == get_public_bolt12_address().strip().lower()):
+        _assert_alias_name_available(config, name)
+        if address == get_public_bolt12_address().strip().lower():
             raise HTTPException(409, detail={"code": "receive.alias_conflict"})
 
     assert_name_free(cfg)
@@ -6917,6 +7143,8 @@ async def _create_published_receiving_alias(payload: AliasCreateRequest):
         "dns_name": dns_name,
         "dns_content": build_bip353_txt_value(offer),
         "last_offer": offer,
+        "listed": False,
+        "payment_page_enabled": False,
     }
     latest["aliases"] = {**(latest.get("aliases") or {}), name: alias}
     try:
@@ -6928,35 +7156,50 @@ async def _create_published_receiving_alias(payload: AliasCreateRequest):
 
 def create_alias(payload: AliasCreateRequest, request: StarletteRequest):
     require_pay_auth(request)
+    _assert_no_pending_privacy_cleanup()
     cfg = load_config()
     aliases = cfg.get("aliases", {}) or {}
 
     name = _normalize_alias_name(payload.name)
-
-    if name in aliases:
-        raise HTTPException(409, 'Alias already exists; edit it without changing its receiving wallet.')
+    if payload.kind == "lnurl":
+        if name in {".", ".."} or name in _PUBLIC_ALIAS_RESERVED_NAMES:
+            raise HTTPException(400, "Invalid Lightning address name")
+        if privacy_mode_enabled() or not _lnurl_registration_configured():
+            raise HTTPException(409, detail={"code": "receive.alias_https_required"})
+        if payload.backend_id is None:
+            raise HTTPException(422, "Select a receiving wallet.")
+        if payload.backend_id == lightning_backends.LND_ID and not _lnd_is_configured():
+            raise HTTPException(409, "LND is not configured in this installation.")
+    _assert_alias_name_available(cfg, name)
     lightning_backends.selected(cfg, payload.backend_id)
+    description = payload.description.strip()
+    if not description:
+        raise HTTPException(422, "Lightning address description cannot be empty.")
 
     aliases[name] = {
         "backend_id": lightning_backends.state(cfg).get('active', lightning_backends.LND_ID),
-        "description": payload.description.strip(),
+        "description": description,
         "amount_sat": payload.amount_sat,
         "published": False,
         "dns_name": None,
         "dns_content": None,
         "last_offer": None,
+        "listed": False,
+        "payment_page_enabled": False,
     }
 
     cfg["aliases"] = aliases
     save_config(cfg)
 
-    return _build_alias_response(name, aliases[name])
+    return _build_alias_response(name, aliases[name], cfg)
 
 
 @app.delete("/api/alias/{name}")
+@_serialize_offer_publication
 async def delete_alias(name: str, request: StarletteRequest, delete_dns: bool = False):
     require_pay_auth(request)
     _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
     cfg = load_config()
     aliases = cfg.get("aliases", {}) or {}
 
@@ -6966,13 +7209,15 @@ async def delete_alias(name: str, request: StarletteRequest, delete_dns: bool = 
         raise HTTPException(status_code=404, detail="Alias not found")
 
     deleted = aliases.pop(alias_name)
+    # A deleted registration must never begin routing to another wallet.
+    cfg["retired_payment_aliases"] = sorted(set(cfg.get("retired_payment_aliases") or ()) | {alias_name})
     cfg["aliases"] = aliases
     save_config(cfg)
 
     dns_result = None
     dns_name = deleted.get("dns_name")
 
-    if delete_dns and dns_name and cfg.get("dns_mode") == "cloudflare":
+    if delete_dns and _alias_is_combined(deleted) and dns_name and cfg.get("dns_mode") == "cloudflare":
         dns_result = await _cloudflare_delete_txt_record(name=dns_name)
 
     return {
@@ -6982,19 +7227,24 @@ async def delete_alias(name: str, request: StarletteRequest, delete_dns: bool = 
     }
 
 @app.patch("/api/alias/{name}", response_model=AliasResponse)
-def update_alias(name: str, payload: AliasUpdateRequest, request: StarletteRequest):
+@_serialize_offer_publication
+async def update_alias(name: str, payload: AliasUpdateRequest, request: StarletteRequest):
     require_pay_auth(request)
     _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
     cfg = load_config()
     aliases = cfg.get("aliases", {}) or {}
 
     alias_name = _normalize_alias_name(name)
 
     if alias_name not in aliases:
-      raise HTTPException(status_code=404, detail="Alias not found")
+        raise HTTPException(status_code=404, detail="Alias not found")
 
     alias_data = aliases[alias_name]
-    alias_data["description"] = payload.description.strip()
+    description = payload.description.strip()
+    if not description:
+        raise HTTPException(422, "Lightning address description cannot be empty.")
+    alias_data["description"] = description
     alias_data["amount_sat"] = payload.amount_sat
 
     aliases[alias_name] = alias_data
@@ -7037,7 +7287,7 @@ async def create_public_alias_bolt11_fallback(
     alias_name = _normalize_alias_name(name)
     cfg = load_config()
     alias_data = (cfg.get("aliases", {}) or {}).get(alias_name)
-    if not isinstance(alias_data, dict):
+    if not isinstance(alias_data, dict) or not _alias_payment_page_enabled(alias_data):
         raise HTTPException(status_code=404, detail="Alias not found")
     backend_id = alias_data.get('backend_id', lightning_backends.LND_ID)
     if not lightning_backends.can_issue_public_invoice(cfg, backend_id):
@@ -7088,48 +7338,18 @@ async def create_public_alias_bolt11_fallback(
 @app.post("/api/alias/{name}/publish", response_model=AliasResponse)
 @_serialize_offer_publication
 async def publish_alias(name: str, request: StarletteRequest):
-    require_pay_auth(request)
-    cfg = load_config()
-    aliases = cfg.get("aliases", {}) or {}
-
-    alias_name = _normalize_alias_name(name)
-
-    if alias_name not in aliases:
-        raise HTTPException(status_code=404, detail="Alias not found")
-
-    alias_data = aliases[alias_name]
-    description = alias_data.get("description") or f"{alias_name}@{get_lnurl_base_domain()}"
-    amount_sat = alias_data.get("amount_sat")
-
-    offer_response = await _create_bound_offer(
-        OfferRequest(
-            amount=amount_sat,
-            description=description,
-        ), alias_data.get('backend_id', lightning_backends.LND_ID), cfg,
-    )
-
-    dns_name = _alias_dns_name(alias_name)
-    dns_content = build_bip353_txt_value(offer_response.offer)
-
-    if cfg.get("dns_mode") == "cloudflare":
-        await _cloudflare_upsert_txt_record(name=dns_name, content=dns_content)
-
-    alias_data["published"] = True
-    alias_data["dns_name"] = dns_name
-    alias_data["dns_content"] = dns_content
-    alias_data["last_offer"] = offer_response.offer
-
-    aliases[alias_name] = alias_data
-    cfg["aliases"] = aliases
-    save_config(cfg)
-
-    return _build_alias_response(alias_name, alias_data)
-    from fastapi.responses import HTMLResponse
+    return await _publish_or_refresh_alias(name, request)
 
 @app.post("/api/alias/{name}/refresh-offer", response_model=AliasResponse)
 @_serialize_offer_publication
 async def refresh_alias_offer(name: str, request: StarletteRequest):
+    return await _publish_or_refresh_alias(name, request, allow_first_publication=False)
+
+
+async def _publish_or_refresh_alias(name: str, request: StarletteRequest, *, allow_first_publication: bool = True):
     require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
     cfg = load_config()
     aliases = cfg.get("aliases", {}) or {}
 
@@ -7139,6 +7359,17 @@ async def refresh_alias_offer(name: str, request: StarletteRequest):
         raise HTTPException(status_code=404, detail="Alias not found")
 
     alias_data = aliases[alias_name]
+    new_publication = not _alias_is_combined(alias_data)
+    if new_publication and not allow_first_publication:
+        raise HTTPException(409, "Publish BIP353 before renewing its offer.")
+    dns_name = _alias_dns_name(alias_name)
+    cloudflare = None
+    if new_publication:
+        _assert_bip353_name_available(cfg, alias_name)
+        if cfg.get("dns_mode") == "cloudflare":
+            cloudflare = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+            if await _lookup_receiving_txt(dns_name, cloudflare):
+                raise HTTPException(409, detail={"code": "receive.alias_conflict"})
     description = alias_data.get("description") or f"{alias_name}@{get_lnurl_base_domain()}"
     amount_sat = alias_data.get("amount_sat")
 
@@ -7149,10 +7380,13 @@ async def refresh_alias_offer(name: str, request: StarletteRequest):
         ), alias_data.get('backend_id', lightning_backends.LND_ID), cfg,
     )
 
-    dns_name = _alias_dns_name(alias_name)
     dns_content = build_bip353_txt_value(offer_response.offer)
 
-    if cfg.get("dns_mode") == "cloudflare":
+    if cloudflare is not None:
+        if await _lookup_receiving_txt(dns_name, cloudflare):
+            raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+        await _publish_receiving_txt(dns_name, offer_response.offer, cloudflare, [])
+    elif cfg.get("dns_mode") == "cloudflare":
         await _cloudflare_upsert_txt_record(name=dns_name, content=dns_content)
 
     alias_data["published"] = True
@@ -7160,9 +7394,11 @@ async def refresh_alias_offer(name: str, request: StarletteRequest):
     alias_data["dns_content"] = dns_content
     alias_data["last_offer"] = offer_response.offer
 
-    aliases[alias_name] = alias_data
-    cfg["aliases"] = aliases
-    save_config(cfg)
+    # DNS and wallet calls awaited above. Preserve unrelated config writes,
+    # including identity or pending zap updates made while they were running.
+    latest = load_config()
+    latest["aliases"] = {**(latest.get("aliases") or {}), alias_name: alias_data}
+    save_config(latest)
 
     return _build_alias_response(alias_name, alias_data)
 
@@ -7182,38 +7418,125 @@ def _public_amount_html(amount_sat: int | None) -> str:
     )
 
 
+_PUBLIC_ALIAS_RESERVED_NAMES = frozenset({
+    "admin", "pay", "app", "links", "api", "favicon.ico", "service-worker.js",
+    "pwa-install.js", "pay-intent", "bolt12-pay-companion.apk",
+    "public.webmanifest", "pay.webmanifest", "admin.webmanifest",
+    "icon.svg", "static", "alias",
+})
+
+
+async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
+    if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+        return ""
+
+    def configured_address(field: str, environment_address: str) -> str:
+        address = str(cfg.get(field) or environment_address).strip().lower()
+        if address == backend_config.DEFAULT_CONFIG[field]:
+            return ""
+        username = _address_username(address)
+        if not username or not _valid_lnurl_hostname(address.split("@", 1)[1]):
+            return ""
+        # A conflicting registration is not a standard destination.
+        return "" if username in (cfg.get("aliases") or {}) else address
+
+    bip353_address = configured_address("public_bolt12_address", PUBLIC_BIP353_ADDRESS)
+    lnurl_address = configured_address("public_lnurl_address", PUBLIC_LNURL_ADDRESS)
+    lnurl = ""
+    if lnurl_address:
+        binding, _ = _manager_standard_lnurl_binding(cfg, lnurl_address)
+        if binding["available"] is True:
+            lnurl = _build_lnurl_info_for_address(lnurl_address)["lnurl"]
+
+    offer = ""
+    if bip353_address:
+        try:
+            # Use only the DNS payment record for the configured standard
+            # address. Creating an Offer or saving history cannot select it.
+            resolved = await asyncio.to_thread(_resolve_bip353_address, bip353_address, require_unique=True)
+            if re.fullmatch(r"lno1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+", resolved, re.I):
+                owners = _offer_backend_candidates(resolved, cfg)
+                if len(owners) < 2 and all(lightning_backends.can_issue_public_invoice(cfg, owner) for owner in owners):
+                    offer = resolved
+        except HTTPException:
+            pass
+
+    qr_value = offer or lnurl
+    if not qr_value:
+        return ""
+    try:
+        qr_src = qr_data(qr_value)
+    except qrcode.exceptions.DataOverflowError:
+        if not offer or not lnurl:
+            return ""
+        offer = ""
+        qr_value = lnurl
+        qr_src = qr_data(lnurl)
+
+    address_rows = (("BIP353", bip353_address if offer else ""), ("LNURL", lnurl_address if lnurl else ""))
+    if offer and lnurl and bip353_address == lnurl_address:
+        address_rows = (("BIP353 + LNURL", bip353_address),)
+    addresses = "".join(
+        f'<div class="landingReceiveAddress"><span class="aliasMeta">{protocol}</span>'
+        f'<button type="button" class="mono landingAddressValue" data-copy-address="{escape(address)}" '
+        f'data-i18n-title="receive.copy_hint">{escape(address)}</button></div>'
+        for protocol, address in address_rows
+        if address
+    )
+    return f"""
+    <section class="aliasCard landingReceive" aria-labelledby="landingReceiveTitle">
+      <h2 id="landingReceiveTitle" data-i18n="receive.title">Standard receiving addresses</h2>
+      <div class="landingReceiveContent">
+        <img class="landingReceiveQr" src="{qr_src}" width="148" height="148"
+             alt="Standard receiving QR" data-i18n-alt="receive.qr">
+        <div>
+          {addresses}
+          <a class="btn secondary" href="lightning:{escape(qr_value)}"
+             data-i18n="receive.wallet">Open with wallet</a>
+        </div>
+      </div>
+    </section>
+    """
+
+
 @app.get("/", response_class=HTMLResponse)
 @app.get("/links", response_class=HTMLResponse)
 async def public_index_page(request: StarletteRequest):
     cfg = load_config()
-    aliases = cfg.get("aliases", {}) or {}
+    privacy = _address_privacy(cfg)
+    listing_enabled = privacy["public_listing"]
+    standard_receiving_html = await _public_standard_receiving_card(cfg) if privacy["show_standard_receiving_qr"] else ""
+    aliases = (cfg.get("aliases") or {}) if listing_enabled else {}
 
     items_html = ""
 
     for alias_name, alias in aliases.items():
-        if lightning_backends.alias_page_hidden(cfg, alias):
+        if not _alias_payment_page_enabled(alias) or lightning_backends.alias_page_hidden(cfg, alias):
             continue
         description_html = _public_description_html(alias.get("description"))
         amount_sat = alias.get("amount_sat")
         amount_html = _public_amount_html(amount_sat)
 
-        bolt12_domain = get_bip353_base_domain()
-        bip353_address = f"{alias_name}@{bolt12_domain}"
+        combined = _alias_is_combined(alias)
+        domain = get_bip353_base_domain() if combined else get_lnurl_base_domain()
+        if not domain:
+            continue
+        display_address = f"{alias_name}@{domain}"
 
         items_html += f"""
         <div class="aliasCard">
-          <div class="aliasTitle mono">{escape(bip353_address)}</div>
+          <div class="aliasTitle mono">{escape(display_address)}</div>
           <div class="aliasMeta">
             {description_html}<br />
             <span class="amount-label" data-i18n="amount.label">Amount</span>: {amount_html}
           </div>
           <div class="row">
-            <button data-i18n="action.open" data-alias-path="/alias/{escape(quote(alias_name, safe=''))}" onclick="window.open(this.dataset.aliasPath, '_blank')">Open</button>
-            <button data-i18n="action.copy_address" class="secondary" data-copy-address="{escape(bip353_address)}">Copy address</button>
+            <button data-i18n="action.open" data-alias-path="/alias/{escape(quote(alias_name, safe=''))}" onclick="window.open(this.dataset.aliasPath, '_blank', 'noopener')">Open</button>
+            <button data-i18n="action.copy_address" class="secondary" data-copy-address="{escape(display_address)}">Copy address</button>
           </div>
         </div>
         """
-    if not items_html:
+    if listing_enabled and not items_html:
         items_html = """
     <div class="aliasCard" data-empty-alias-list="1">
       <div class="aliasMeta" data-i18n="alias.empty">No public aliases available yet.</div>
@@ -7258,17 +7581,11 @@ async def public_index_page(request: StarletteRequest):
                data-i18n-aria-label="nav.menu" hidden>
             <a href="/pay">
               <img src="/assets/icons/bolt.svg" alt="" aria-hidden="true">
-              <span data-i18n="action.pay">Open Pay</span>
+              <span data-i18n="action.pay">Wallet</span>
             </a>
             <a href="/app">
-              <svg viewBox="0 0 24 24" fill="none"
-                   stroke="currentColor" stroke-width="1.7"
-                   stroke-linecap="round" stroke-linejoin="round"
-                   aria-hidden="true">
-                <rect x="3" y="4" width="18" height="16" rx="2"/>
-                <path d="m7 9 3 3-3 3m6 0h4"/>
-              </svg>
-              <span data-i18n="nav.console">Open Console</span>
+              <img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true">
+              <span data-i18n="nav.console">Lightning Address Manager</span>
             </a>
             <a href="/app?setup=1">
               <svg viewBox="0 0 24 24" fill="none"
@@ -7287,11 +7604,11 @@ async def public_index_page(request: StarletteRequest):
         owner_actions = """
           <div class="landingOwnerActions">
             <a class="landingAction" id="landingOpenPay" href="/pay">
-              <span data-i18n="action.pay">Open Pay</span>
+              <span data-i18n="action.pay">Wallet</span>
             </a>
             <a class="landingAction secondary"
                id="landingOpenApp" href="/app">
-              <span data-i18n="nav.console">Open Console</span>
+              <span data-i18n="nav.console">Lightning Address Manager</span>
             </a>
           </div>
         """
@@ -7329,7 +7646,7 @@ async def public_index_page(request: StarletteRequest):
 <html lang="en">
 <head>
 <script src="/assets/i18n/runtime.js?v={escape(APP_VERSION)}"></script>
-<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=1"></script>
+<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=5"></script>
 <script src="/assets/csrf-fetch.js"></script>
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
@@ -7349,7 +7666,7 @@ async def public_index_page(request: StarletteRequest):
   <link rel="icon" href="/assets/icon.png" sizes="192x192" />
   <link rel="icon" href="/assets/icon.png" sizes="512x512" />
   <link rel="apple-touch-icon" href="/assets/icon.png" sizes="180x180" />
-  <title data-i18n="page.title">Lightning Payments</title>
+  <title data-i18n="page.title">BOLT12 Pay</title>
   <style>
     body {{
       margin: 0;
@@ -7414,21 +7731,6 @@ async def public_index_page(request: StarletteRequest):
       gap: 10px;
       flex-wrap: wrap;
       justify-content: center;
-    }}
-    button {{
-      appearance: none;
-      border: 1px solid #f7931a;
-      background: #f7931a;
-      color: #091120;
-      font-weight: 700;
-      padding: 12px 16px;
-      border-radius: 14px;
-      cursor: pointer;
-    }}
-    button.secondary {{
-      background: transparent;
-      color: #eef2ff;
-      border-color: #26324a;
     }}
 .landingToast {{
   display: none;
@@ -7500,37 +7802,8 @@ async def public_index_page(request: StarletteRequest):
       gap: 10px;
       margin-bottom: 22px;
     }}
-    .landingAction {{
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      box-sizing: border-box;
-      min-height: 44px;
-      padding: 12px 16px;
-      border: 1px solid #f7931a;
-      border-radius: 12px;
-      background: #f7931a;
-      color: #091120;
-      font-weight: 700;
-      text-decoration: none;
-    }}
     .landingOwnerActions .landingAction {{
       flex: 1 1 140px;
-    }}
-    .landingAction.secondary {{
-      background: transparent;
-      border-color: var(--border);
-      color: var(--text);
-    }}
-    .landingAction:focus-visible {{
-      outline: 2px solid #f7931a;
-      outline-offset: 3px;
-    }}
-    .landingLogin {{
-      min-height: 36px;
-      padding: 7px 10px;
-      font-size: 13px;
     }}
     .landingLogin svg {{
       width: 18px;
@@ -7538,6 +7811,52 @@ async def public_index_page(request: StarletteRequest):
     }}
     .aliasCard .row {{
       justify-content: flex-start;
+    }}
+    .landingReceive h2 {{
+      margin: 0 0 12px;
+      font-size: 1.1rem;
+      font-weight: 680;
+    }}
+    .landingReceiveContent {{
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: center;
+      gap: 12px clamp(14px, 3vw, 30px);
+    }}
+    .landingReceiveQr {{
+      display: block;
+      width: 148px;
+      max-width: 100%;
+      height: auto;
+      border-radius: 8px;
+      image-rendering: pixelated;
+    }}
+    .landingReceiveAddress {{ margin-bottom: 5px; }}
+    .landingReceiveAddress .aliasMeta {{ display: block; margin: 0; font-size: .8rem; }}
+    .landingAddressValue {{
+      display: block;
+      min-height: 30px;
+      max-width: 100%;
+      padding: 1px 0;
+      background: none;
+      border: 0;
+      border-radius: 4px;
+      color: #a476e0;
+      font-size: .875rem;
+      font-weight: 450;
+      text-align: left;
+      text-decoration: none;
+      overflow-wrap: anywhere;
+      word-break: normal;
+    }}
+    .landingAddressValue:is(:hover, :focus-visible) {{
+      color: color-mix(in srgb, #a476e0 76%, white);
+    }}
+    @media (max-width: 460px) {{
+      .landingReceiveContent {{ grid-template-columns: minmax(0, 1fr); }}
+    }}
+    @media (max-width: 700px), (pointer: coarse) {{
+      .landingAddressValue {{ min-height: 44px; }}
     }}
     @media (max-width: 560px) {{
       body {{ padding: 10px; }}
@@ -7550,10 +7869,11 @@ async def public_index_page(request: StarletteRequest):
       }}
     }}
   </style>
+  <link rel="stylesheet" href="/assets/buttons.css?rev=2">
 </head>
 <body>
 <main class="card">
-<div id="landingToast" class="landingToast"></div>
+<div id="landingToast" class="landingToast" role="status"></div>
 
   <div class="pageHeaderTools" data-header-nav>
     <div class="pill">BOLT12 Pay Server</div>
@@ -7573,16 +7893,15 @@ async def public_index_page(request: StarletteRequest):
       style="display:block;cursor:pointer;filter:drop-shadow(0 0 3px rgba(255,200,0,0.35));"
     >
   </a>
-<h1 id="landingTitle" data-i18n="page.heading" style="margin:0;">⚡ Lightning Payments</h1>
+<h1 id="landingTitle" style="margin:0;font-weight:650;letter-spacing:-.025em;min-width:0;overflow-wrap:anywhere;"><span aria-hidden="true">⚡</span> Lightning Payments · BOLT12 Pay</h1>
 </div>
 <div class="sub">
-  <span id="landingSubtitle" data-i18n="page.subtitle">Public payment pages on</span> <span class="mono">{escape(get_lnurl_base_domain())}</span><br />
-  <span id="landingSubline" data-i18n="page.subline" style="font-size:.92rem;">BOLT12 • Lightning Address • BOLT11 fallback</span>
+  <span id="landingSubtitle" data-i18n="page.subtitle">Self-hosted Lightning addresses, payments, Nostr identity and Zaps.</span><br />
+  <span id="landingSubline" data-i18n="page.subline" style="font-size:.92rem;">BOLT12 · LNURL · BOLT11 · Nostr</span>
 </div>
     {owner_actions}
-    <div class="aliasList">
-      {items_html}
-    </div>
+    {standard_receiving_html}
+    {f'<div class="aliasList">{items_html}</div>' if listing_enabled else ''}
   </main>
 <script>
 (function () {{
@@ -7929,6 +8248,7 @@ async def enforce_api_authentication(request: StarletteRequest, call_next):
 
 # --- Admin page delivery (Content-Security-Policy) ---------------------------
 _SCRIPT_OPEN_TAG = re.compile(r"<script(?=[\s>])", re.IGNORECASE)
+_WALLET_TOOL_SECTION = re.compile(r"<!-- wallet-tool:(\w+) -->\s*(.*?)\s*<!-- /wallet-tool:\1 -->", re.DOTALL)
 
 
 def _admin_csp(nonce: str) -> str:
@@ -7952,9 +8272,24 @@ def _admin_csp(nonce: str) -> str:
     ))
 
 
-def _admin_page_response(file: Path, request: StarletteRequest) -> HTMLResponse:
+def _insert_manager_tools(html: str, *, authenticated: bool) -> str:
+    if not authenticated:
+        return html
+    wallet = (ADMIN_DIR / "index.html").read_text(encoding="utf-8")
+    sections = dict(_WALLET_TOOL_SECTION.findall(wallet))
+
+    sections["identity"] = sections["identity"].replace('id="nostrIdentitySection"', 'id="managerNostr"', 1)
+    cards = "\n".join(sections[name] for name in ("offers", "identity", "android", "zap", "nwc", "cloudflare"))
+    return html.replace("<!-- manager-tool:all -->", cards)
+
+
+def _admin_page_response(file: Path, request: StarletteRequest, *, manager: bool = False) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
-    html = _SCRIPT_OPEN_TAG.sub(f'<script nonce="{nonce}"', file.read_text(encoding="utf-8"))
+    authenticated = _is_pay_session_valid(request)
+    html = file.read_text(encoding="utf-8")
+    if manager:
+        html = _insert_manager_tools(html, authenticated=authenticated)
+    html = _SCRIPT_OPEN_TAG.sub(f'<script nonce="{nonce}"', html)
     resp = HTMLResponse(
         html,
         headers=_no_store_headers(
@@ -7966,7 +8301,7 @@ def _admin_page_response(file: Path, request: StarletteRequest) -> HTMLResponse:
             }
         ),
     )
-    if _is_pay_session_valid(request) and not request.cookies.get("csrf_token"):
+    if authenticated and not request.cookies.get("csrf_token"):
         # The CSRF cookie is a browser-session cookie while the Pay session
         # outlives a browser restart; reissue it so writes keep working.
         _set_csrf_cookie(resp)
@@ -8157,7 +8492,7 @@ async def app_shell(request: StarletteRequest):
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="frontend/public/index.html not found")
 
-    return _admin_page_response(index_file, request)
+    return _admin_page_response(index_file, request, manager=True)
 
 
 @app.get("/pay")
@@ -8712,27 +9047,7 @@ def icon_svg():
 
 @app.get("/alias/{alias_name}", response_class=HTMLResponse)
 async def public_alias_page(alias_name: str):
-
-    reserved_paths = {
-        "admin",
-        "pay",
-        "app",
-        "links",
-        "api",
-        "favicon.ico",
-        "service-worker.js",
-        "pwa-install.js",
-        "pay-intent",
-        "bolt12-pay-companion.apk",
-        "public.webmanifest",
-        "pay.webmanifest",
-        "admin.webmanifest",
-        "icon.svg",
-        "static",
-        "alias",
-    }
-
-    if alias_name in reserved_paths:
+    if alias_name in _PUBLIC_ALIAS_RESERVED_NAMES:
         raise HTTPException(status_code=404, detail="Not found")
 
     cfg = load_config()
@@ -8752,7 +9067,8 @@ async def public_alias_page(alias_name: str):
         return HTMLResponse(not_found_html, status_code=404)
 
     alias = aliases.get(alias_name)
-    if alias is None or lightning_backends.alias_page_hidden(cfg, alias):
+    if (not isinstance(alias, dict) or not _alias_payment_page_enabled(alias)
+            or lightning_backends.alias_page_hidden(cfg, alias)):
         return HTMLResponse(not_found_html, status_code=404, headers=_no_store_headers())
 
     invoice_fallback_enabled = (
@@ -8761,11 +9077,12 @@ async def public_alias_page(alias_name: str):
     )
 
     bip353_domain = get_bip353_base_domain()
-
     lnurl_domain = get_lnurl_base_domain()
+    has_bip353 = bool(_alias_is_combined(alias) and bip353_domain)
+    bip353_address = f"{alias_name}@{bip353_domain}" if has_bip353 else ""
+    lnurl_address = f"{alias_name}@{lnurl_domain}" if lnurl_domain else ""
 
-    bip353_address = f"{alias_name}@{bip353_domain}"
-    lnurl_address = f"{alias_name}@{lnurl_domain}"
+    primary_address = bip353_address or lnurl_address
 
     description_html = _public_description_html(alias.get("description"))
     amount_sat = alias.get("amount_sat")
@@ -8780,19 +9097,22 @@ async def public_alias_page(alias_name: str):
         except Exception:
             lnurl_fallback = ""
 
-    subline_key = "page.subline" if invoice_fallback_enabled else "page.private_subline"
-    subline = (
-        "BOLT12 first · LNURL and BOLT11 as fallback"
-        if invoice_fallback_enabled
-        else "BOLT12 only"
-    )
+    if has_bip353:
+        subline_key = "page.subline" if invoice_fallback_enabled else "page.private_subline"
+        subline = "BOLT12 first · LNURL and BOLT11 as fallback" if invoice_fallback_enabled else "BOLT12 only"
+    elif invoice_fallback_enabled and lnurl_domain:
+        subline_key = "page.lnurl_subline"
+        subline = "Lightning Address via LNURL · no BOLT12 offer or Nostr identity required"
+    else:
+        subline_key = "page.unavailable_subline"
+        subline = "This address currently cannot receive via LNURL"
     offer_section = ""
     if last_offer:
         offer_section = f"""
         <div class="section">
           <div id="aliasOfferTitle" data-i18n="offer.title" class="sectionTitle">BOLT12 Offer (primary)</div>
           <div class="qr">
-            <img id="aliasOfferQr" class="copyable" src="/api/qr/{escape(last_offer)}" width="260" height="260" data-payment-type="bolt12_offer" data-i18n-alt="qr.offer" alt="BOLT12 Offer QR" data-i18n-title="hint.copy_qr" title="Tap to copy QR content">
+            <img id="aliasOfferQr" class="copyable" src="/api/qr/{escape(last_offer)}" width="260" height="260" data-payment-type="bolt12_offer" data-i18n-alt="qr.offer" alt="BOLT12 Offer QR" data-i18n-title="hint.enlarge_qr" title="Enlarge QR code">
           </div>
           <div id="aliasOfferString" class="mono copyable" data-i18n-title="hint.copy" title="Tap to copy">{escape(last_offer)}</div>
           <div class="row">
@@ -8836,7 +9156,7 @@ async def public_alias_page(alias_name: str):
           </div>
           <div id="aliasBolt11Result" hidden>
             <div class="qr">
-              <img id="aliasBolt11Qr" class="copyable" width="220" height="220" data-payment-type="bolt11_invoice" data-i18n-alt="qr.invoice" alt="BOLT11 Invoice QR" data-i18n-title="hint.copy_qr" title="Tap to copy QR content">
+              <img id="aliasBolt11Qr" class="copyable" width="220" height="220" data-payment-type="bolt11_invoice" data-i18n-alt="qr.invoice" alt="BOLT11 Invoice QR" data-i18n-title="hint.enlarge_qr" title="Enlarge QR code">
             </div>
             <div id="aliasBolt11String" class="mono copyable" data-i18n-title="hint.copy" title="Tap to copy"></div>
             <div class="row">
@@ -8857,7 +9177,7 @@ async def public_alias_page(alias_name: str):
           <div id="aliasLnurlTitle" data-i18n="lnurl.title" class="sectionTitle">LNURL Fallback</div>
           <div id="aliasLnurlString" class="mono copyable" data-i18n-title="hint.copy" title="Tap to copy">{escape(lnurl_address)}</div>
           <div class="qr">
-            <img id="aliasLnurlQr" data-copy-target="{escape(lnurl_fallback)}" data-payment-type="lnurl" class="copyable" src="/api/qr/{escape(lnurl_fallback)}" width="220" height="220" data-i18n-alt="qr.lnurl" alt="LNURL QR" data-i18n-title="hint.copy_qr" title="Tap to copy QR content">
+            <img id="aliasLnurlQr" data-copy-target="{escape(lnurl_fallback)}" data-payment-type="lnurl" class="copyable" src="/api/qr/{escape(lnurl_fallback)}" width="220" height="220" data-i18n-alt="qr.lnurl" alt="LNURL QR" data-i18n-title="hint.enlarge_qr" title="Enlarge QR code">
           </div>
           <div class="row">
           <button id="aliasCopyLnurlBtn" data-i18n="action.copy_lnurl">Copy LNURL</button>
@@ -8869,12 +9189,33 @@ async def public_alias_page(alias_name: str):
         </div>
         """
 
+    bip353_section = ""
+    if has_bip353:
+        bip353_section = f"""
+<div class="section">
+<div id="aliasBip353Title" data-i18n="bip353.title" class="sectionTitle">BIP353 Address</div>
+  <div id="aliasBip353String" class="mono">{escape(bip353_address)}</div>
+  <div class="qr">
+    <img id="aliasBip353Qr" class="copyable" src="/api/qr/{escape(bip353_address)}" width="220" height="220" data-i18n-alt="qr.bip353" alt="BIP353 QR" data-i18n-title="hint.enlarge_qr" title="Enlarge QR code">
+  </div>
+  <div class="row">
+   <button id="aliasCopyAddressBtn" data-i18n="action.copy_address">Copy address</button>
+   <button id="aliasOpenWalletBtn" data-i18n="action.wallet" class="secondary" data-wallet-target="{escape(bip353_address)}" onclick="window.location.href='lightning:'+this.dataset.walletTarget">Open with wallet</button>
+  </div>
+  <div id="aliasBip353Hint" data-i18n="bip353.hint" class="hint">
+  Human-readable address for this payment page.
+  </div>
+</div>
+        """
+
     html = f"""
 <!doctype html>
 <html lang="en">
 <head>
 <script src="/assets/i18n/runtime.js?v={escape(APP_VERSION)}"></script>
-<script src="/assets/i18n/alias.js?v={escape(APP_VERSION)}"></script>
+<script src="/assets/i18n/alias.js?v={escape(APP_VERSION)}&amp;rev=2"></script>
+<script src="/assets/qr-dialog.js?rev=1"></script>
+<link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
 <script>window.Bolt12I18n.use("alias");</script>
 
 <meta charset="UTF-8" />
@@ -8883,7 +9224,7 @@ async def public_alias_page(alias_name: str):
 <link rel="icon" href="/assets/icon.png" sizes="192x192" />
 <link rel="icon" href="/assets/icon.png" sizes="512x512" />
 <link rel="apple-touch-icon" href="/assets/icon.png" sizes="180x180" />
-<title>{escape(bip353_address)}</title>
+<title>{escape(primary_address)}</title>
 
 <style>
 body {{
@@ -8900,6 +9241,7 @@ body {{
 .card {{
   width:100%;
   max-width:720px;
+  box-sizing:border-box;
   background: rgba(18,26,43,.96);
   border:1px solid #26324a;
   border-radius:24px;
@@ -8938,6 +9280,8 @@ h1 {{
 }}
 
 .qr img {{
+  max-width:100%;
+  box-sizing:border-box;
   background:white;
   padding:12px;
   border-radius:14px;
@@ -8949,27 +9293,6 @@ h1 {{
   justify-content:center;
   flex-wrap:wrap;
   margin-top:10px;
-}}
-
-button {{
-  appearance:none;
-  border:1px solid #f7931a;
-  background:#f7931a;
-  color:#091120;
-  font-weight:700;
-  padding:12px 16px;
-  border-radius:12px;
-  cursor:pointer;
-}}
-
-button.secondary {{
-  background:transparent;
-  color:#eef2ff;
-  border-color:#26324a;
-}}
-
-button:hover {{
-  transform:translateY(-1px);
 }}
 
 .mono {{
@@ -9065,6 +9388,7 @@ button:hover {{
   color: #ffd166;
 }}
 </style>
+  <link rel="stylesheet" href="/assets/buttons.css?rev=2">
 </head>
 
 <body>
@@ -9084,7 +9408,7 @@ button:hover {{
     >
   </a>
 </div>
-<div id="aliasBip353String" class="mono copyable" data-i18n-title="hint.copy" title="Tap to copy">{escape(bip353_address)}</div>
+<div id="aliasPrimaryString" class="mono copyable" data-i18n-title="hint.copy" title="Tap to copy">{escape(primary_address)}</div>
 
 <div class="sub">
 <span id="aliasDescription">{description_html}</span><br/>
@@ -9094,20 +9418,7 @@ button:hover {{
 
 {offer_section}
 
-<div class="section">
-<div id="aliasBip353Title" data-i18n="bip353.title" class="sectionTitle">BIP353 Address</div>
-  <div class="mono">{escape(bip353_address)}</div>
-  <div class="qr">
-    <img id="aliasBip353Qr" class="copyable" src="/api/qr/{escape(bip353_address)}" width="220" height="220" data-i18n-alt="qr.bip353" alt="BIP353 QR" data-i18n-title="hint.copy_qr" title="Tap to copy QR content">
-  </div>
-  <div class="row">
-   <button id="aliasCopyAddressBtn" data-i18n="action.copy_address">Copy address</button>
-   <button id="aliasOpenWalletBtn" data-i18n="action.wallet" class="secondary" data-wallet-target="{escape(bip353_address)}" onclick="window.location.href='lightning:'+this.dataset.walletTarget">Open with wallet</button>
-  </div>
-  <div id="aliasBip353Hint" data-i18n="bip353.hint" class="hint">
-  Human-readable address for this payment page.
-  </div>
-</div>
+{bip353_section}
 
 {lnurl_section}
 
@@ -9141,6 +9452,8 @@ async function payBolt11Invoice() {{
     const toast = document.getElementById("aliasToast");
     if (!toast) return;
 
+    const dialog = document.querySelector(".paymentQrDialog[open]");
+    if (dialog) dialog.append(toast.parentElement);
     const toastKind = kind || "ok";
     toast.dataset.i18n = key;
     toast.dataset.i18nParams = JSON.stringify(params);
@@ -9183,13 +9496,19 @@ async function payBolt11Invoice() {{
         textarea.style.opacity = "0";
         textarea.style.pointerEvents = "none";
         textarea.style.left = "-9999px";
-        document.body.appendChild(textarea);
+        const host = document.querySelector(".paymentQrDialog[open]") || document.body;
+        const focused = document.activeElement;
+        host.appendChild(textarea);
         textarea.focus();
         textarea.select();
         textarea.setSelectionRange(0, textarea.value.length);
 
-        const ok = document.execCommand("copy");
-        document.body.removeChild(textarea);
+        let ok;
+        try {{ ok = document.execCommand("copy"); }}
+        finally {{
+          textarea.remove();
+          focused?.focus({{preventScroll:true}});
+        }}
 
         if (!ok) {{
           throw new Error("execCommand copy failed");
@@ -9281,6 +9600,7 @@ async function payBolt11Invoice() {{
     const bolt11WalletBtn = document.getElementById("aliasBolt11WalletBtn");
 
     const bip353String = document.getElementById("aliasBip353String");
+    const primaryString = document.getElementById("aliasPrimaryString");
     const offerString = document.getElementById("aliasOfferString");
     const lnurlString = document.getElementById("aliasLnurlString");
     const bolt11String = document.getElementById("aliasBolt11String");
@@ -9309,6 +9629,9 @@ async function payBolt11Invoice() {{
     if (bip353String) bip353String.onclick = function () {{
       copyWithToast(bip353String.textContent, "toast.address_copied");
     }};
+    if (primaryString) primaryString.onclick = function () {{
+      copyWithToast(primaryString.textContent, "toast.address_copied");
+    }};
     if (offerString) offerString.onclick = function () {{
       copyWithToast(offerString.textContent, "toast.offer_copied");
     }};
@@ -9319,23 +9642,24 @@ async function payBolt11Invoice() {{
       copyWithToast(currentAliasBolt11Invoice, "toast.invoice_copied");
     }};
 
-    if (bip353Qr) bip353Qr.onclick = function () {{
-      copyWithToast(bip353String.textContent, "toast.address_copied");
-    }};
-    if (offerQr) offerQr.onclick = function () {{
-      copyWithToast(offerString.textContent, "toast.offer_copied");
-    }};
-    if (lnurlQr) lnurlQr.onclick = function () {{
-      copyWithToast(lnurlQr.dataset.copyTarget, "toast.lnurl_copied");
-    }};
-    if (bolt11Qr) bolt11Qr.onclick = function () {{
-      copyWithToast(currentAliasBolt11Invoice, "toast.invoice_copied");
-    }};
-
+    for (const [trigger, value, key] of [
+      [bip353Qr, () => bip353String.textContent, "toast.address_copied"],
+      [offerQr, () => offerString.textContent, "toast.offer_copied"],
+      [lnurlQr, () => lnurlQr.dataset.copyTarget, "toast.lnurl_copied"],
+      [bolt11Qr, () => currentAliasBolt11Invoice, "toast.invoice_copied"],
+    ]) {{
+      QrDialog.bindTrigger(trigger, window.__t("hint.enlarge_qr"), () => {{
+        QrDialog.open({{
+          image: trigger, trigger, value: value(), copy: text => copyWithToast(text, key),
+          closeLabel: window.__t("action.close"), copyLabel: window.__t("hint.copy_qr"),
+        }});
+      }});
+      if (trigger) trigger.dataset.i18nAriaLabel = "hint.enlarge_qr";
+    }}
   }});
 }})();
 </script>
-<div class="toastWrap">
+<div class="toastWrap" data-qr-toast>
   <div id="aliasToast" class="statusBar"></div>
 </div>
 </body>
@@ -9345,32 +9669,20 @@ async function payBolt11Invoice() {{
 
 @app.get("/{alias_name}")
 async def legacy_alias_redirect(alias_name: str):
-
-    reserved_paths = {
-        "admin",
-        "pay",
-        "app",
-        "links",
-        "api",
-        "favicon.ico",
-        "service-worker.js",
-        "pwa-install.js",
-        "pay-intent",
-        "bolt12-pay-companion.apk",
-        "public.webmanifest",
-        "pay.webmanifest",
-        "admin.webmanifest",
-        "icon.svg",
-        "static",
-        "alias",
-    }
-
-    if alias_name in reserved_paths:
-        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        alias_name = _normalize_alias_name(alias_name)
+    except HTTPException:
+        raise HTTPException(404, "Not found", headers=_no_store_headers()) from None
+    cfg = load_config()
+    alias = (cfg.get("aliases") or {}).get(alias_name)
+    if (alias_name in _PUBLIC_ALIAS_RESERVED_NAMES or not isinstance(alias, dict)
+            or not _alias_payment_page_enabled(alias) or lightning_backends.alias_page_hidden(cfg, alias)):
+        raise HTTPException(status_code=404, detail="Not found", headers=_no_store_headers())
 
     return RedirectResponse(
         url=f"/alias/{alias_name}",
         status_code=301,
+        headers=_no_store_headers(),
     )
 # --- Minimal self-tests -----------------------------------------------------
 def _test_extract_offer() -> None:
@@ -9459,14 +9771,19 @@ async def nostr_well_known(name: str = Query(default=None)):
         if item:
             _add_alias(alias_name, item)
     else:
+        aliases = cfg.get("aliases") or {}
+        listing_enabled = _address_privacy(cfg)["public_listing"]
         for alias_name, item in identity_map.items():
+            alias = aliases.get(alias_name)
+            if isinstance(alias, dict) and (not listing_enabled or not _alias_payment_page_enabled(alias)):
+                continue
             _add_alias(alias_name, item)
 
     response = {"names": names}
     if relays:
         response["relays"] = relays
 
-    return JSONResponse(response, status_code=200)
+    return JSONResponse(response, status_code=200, headers=_no_store_headers())
 
 
 # ===== ZAP EVENT PUBLISHING =====

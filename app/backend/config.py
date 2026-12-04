@@ -32,6 +32,7 @@ DEFAULT_CONFIG = {
 }
 
 BACKEND_LIFECYCLE_VERSION = 1
+NEW_ADDRESS_PRIVACY = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": False}
 
 
 def _deep_merge(defaults, current):
@@ -49,7 +50,7 @@ def _deep_merge(defaults, current):
 
 def load_config():
     if not os.path.exists(CONFIG_PATH):
-        return copy.deepcopy(DEFAULT_CONFIG)
+        return {**copy.deepcopy(DEFAULT_CONFIG), "address_privacy": dict(NEW_ADDRESS_PRIVACY)}
 
     with open(CONFIG_PATH, "r") as f:
         current = json.load(f)
@@ -161,6 +162,7 @@ def initialize_backend_lifecycle(defaults_path: str) -> None:
         if os.path.isfile(defaults_path):
             with open(defaults_path, encoding="utf-8") as defaults:
                 cfg = json.load(defaults)
+        cfg["address_privacy"] = dict(NEW_ADDRESS_PRIVACY)
         cfg["lightning_backend"] = {
             "lifecycle_version": BACKEND_LIFECYCLE_VERSION,
             "active": None,

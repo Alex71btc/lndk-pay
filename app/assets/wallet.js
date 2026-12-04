@@ -115,7 +115,7 @@
       Object.assign(input.style,{position:'fixed',opacity:'0',pointerEvents:'none',left:'0',top:'0'});
       // A modal makes the rest of the page inert. The selectable fallback
       // must be inside that dialog for browser focus/copy to work.
-      ($('walletDialog') || document.body).appendChild(input);
+      (document.querySelector('.paymentQrDialog[open], .receiveQrZoom[open]') || $('walletDialog') || document.body).appendChild(input);
       try {
         input.focus();input.select();input.setSelectionRange(0,text.length);
         if(document.execCommand('copy')!==true) throw new Error('Copy failed');
@@ -636,6 +636,7 @@
             <button type="submit" id="receiveCreateBip353" data-i18n="receive.create_bip353"></button>
           </form>
         </details>
+        <p class="receiveManagerShortcut"><a href="/app#aliasManagerTitle"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="receive.manage_aliases"></span></a></p>
       </section>
       <section id="receiveLnurlPanel" hidden>
         <div id="receiveLnurlDefault"></div>
@@ -657,10 +658,14 @@
             <button type="submit" id="receiveCreateAlias" data-i18n="receive.create_alias"></button>
           </form>
         </details>
-        <p><a href="/app#aliasManagerTitle" data-i18n="receive.manage_aliases"></a></p>
+        <p class="receiveManagerShortcut"><a href="/app#aliasManagerTitle"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="receive.manage_aliases"></span></a></p>
       </section>
       <dialog id="receiveOfferQrZoom" class="walletDialog receiveQrZoom" data-i18n-aria-label="receive.qr">
-        <img id="receiveOfferQrZoomImage" class="receiveQrZoomImage" data-i18n-alt="receive.qr" alt="">
+        <button id="receiveQrCopyImage" type="button" class="receiveQrCopyImage" data-i18n-aria-label="wallet.copy">
+          <img id="receiveOfferQrZoomImage" class="receiveQrZoomImage" alt="">
+        </button>
+        <button id="receiveQrCopyValue" type="button" class="receiveQrCopyValue" data-i18n-title="wallet.copy"></button>
+        <p id="receiveQrCopyError" class="walletWarning" role="status" hidden></p>
         <button id="receiveOfferQrZoomClose" type="button" class="secondary" data-i18n="wallet.close" autofocus></button>
       </dialog>`);
     const alive=()=>epoch===state.epoch && node.isConnected && $('walletDialog')===node;
@@ -701,9 +706,12 @@
     $('receiveOnchain').onclick=()=>{if(alive() && !assignmentBusy) {node.dismiss();void receive();}};
     const qrZoom=$('receiveOfferQrZoom'),qrZoomImage=$('receiveOfferQrZoomImage');
     let qrZoomTrigger;
+    QrDialog.dismissOnBackdrop(qrZoom);
     $('receiveOfferQrZoomClose').onclick=()=>qrZoom.close();
     qrZoom.addEventListener('close',()=>{
       if(qrZoom.open) return;
+      const toast=$('toastWrap');
+      if(toast?.parentElement===qrZoom) (node.open ? node : document.body).appendChild(toast);
       if(alive() && node.open && qrZoomTrigger?.isConnected) qrZoomTrigger.focus({preventScroll:true});
       qrZoomTrigger=null;
     });
@@ -715,9 +723,9 @@
       const qr=document.createElement('img');qr.alt=walletText('receive.qr');qr.dataset.i18nAlt='receive.qr';
       qr.width=qr.height=kind==='offer'?320:192;
       qr.src='/api/qr/'+encodeURIComponent(value);qr.className='receiveQr';
-      if(kind==='offer') {
+      {
         const zoom=document.createElement('button');
-        zoom.type='button';zoom.className='receiveOfferQr';
+        zoom.type='button';zoom.className=kind==='offer'?'receiveOfferQr':'receiveSmallQr';
         zoom.dataset.i18nAriaLabel='receive.enlarge_qr';
         zoom.dataset.i18nTitle='receive.enlarge_qr';
         zoom.setAttribute('aria-label',walletText('receive.enlarge_qr'));
@@ -729,10 +737,15 @@
           if(!alive() || qrZoom.open) return;
           qrZoomTrigger=zoom;
           qrZoomImage.src=qr.src;
+          const qrValue=$('receiveQrCopyValue'), error=$('receiveQrCopyError');
+          qrValue.textContent=value;
+          error.hidden=true;
+          $('receiveQrCopyImage').onclick=qrValue.onclick=async()=>{
+            try {await copyValue(value);error.hidden=true;copiedToast(copyKinds[kind][1]);}
+            catch (_) {error.textContent=walletText('wallet.copy_failed');error.hidden=false;}
+          };
           qrZoom.showModal();
         };
-      } else {
-        parent.appendChild(qr);
       }
       const [copyKey,toastKey]=copyKinds[kind];
       const copy=document.createElement('button');copy.type='button';copy.className='secondary';label(copy,copyKey);parent.appendChild(copy);
@@ -744,7 +757,7 @@
         finally {copying=false;if(alive()) copy.disabled=false;}
       };
       copy.onclick=performCopy;
-      for(const element of kind==='offer'?[output]:[output,qr]) {
+      for(const element of [output]) {
         element.setAttribute('role','button');element.setAttribute('tabindex','0');
         element.dataset.i18nAriaLabel=copyKey;element.dataset.i18nTitle=copyKey;
         element.setAttribute('aria-label',walletText(copyKey));element.setAttribute('title',walletText(copyKey));
@@ -923,12 +936,15 @@
         if(!name || description.length>200) throw new Error(walletText('wallet.invalid_target'));
         const amount_sat=optionalAmount('receiveAliasAmount');
         aliasBusy=true;$('receiveCreateAlias').disabled=true;$('walletDialogMessage').textContent=walletText('wallet.loading');
-        const result=await appApi('/alias',{backend_id:backend,name,description,amount_sat,publish_dns:false});
+        const result=await appApi('/alias',{backend_id:backend,kind:'lnurl',name,description,amount_sat,publish_dns:false});
         if(!alive()) return;
         if(result.backend_id!==backend || !result.lnurl_address) throw new Error(walletText('wallet.unavailable'));
         aliases=aliases.filter(alias=>alias.name!==result.name);aliases.push(result);renderAliases(result.name);$('receiveAliasSelect').onchange();
         $('walletDialogMessage').textContent=walletText('receive.alias_created');
-      }catch(error) {if(alive()) $('walletDialogMessage').textContent=error.status===409?walletText('receive.alias_conflict'):error.message;}
+      }catch(error) {
+        if(alive()) $('walletDialogMessage').textContent=
+          error.status===409 && error.key==='wallet.unavailable' ? walletText('receive.alias_conflict') : error.message;
+      }
       finally {aliasBusy=false;if(alive()) $('receiveCreateAlias').disabled=false;}
     };
     for(const id of ['receiveStandardValues','receiveLnurlDefault']) $(id).textContent=walletText('wallet.loading');
@@ -1006,13 +1022,22 @@
         finally {copying=false;if(node.isConnected) button.disabled=false;}
       };
       $('walletCopyAddress').onclick=copyAddress;
-      for(const id of ['walletReceiveQr','walletReceiveAddress']) {
+      for(const id of ['walletReceiveAddress']) {
         const target=$(id);target.setAttribute('role','button');target.setAttribute('tabindex','0');
         target.dataset.i18nAriaLabel='wallet.copy';target.dataset.i18nTitle='wallet.copy';
         target.setAttribute('aria-label',walletText('wallet.copy'));target.setAttribute('title',walletText('wallet.copy'));
         target.onclick=copyAddress;
         target.onkeydown=event=>{if(event.key==='Enter'||event.key===' ') {event.preventDefault();void copyAddress();}};
       }
+      const qrTrigger=$('walletReceiveQr');
+      QrDialog.bindTrigger(qrTrigger,walletText('receive.enlarge_qr'),()=>QrDialog.open({
+        image:qrTrigger.firstElementChild,value:displayedAddress,trigger:qrTrigger,
+        copy:async value=>{
+          try {await copyValue(value);copiedToast('wallet.address_copied');}
+          catch (_) {window.dispatchEvent(new CustomEvent('lightning:toast',{detail:{type:'error',message:walletText('wallet.copy_failed')}}));}
+        },
+        closeLabel:walletText('wallet.close'),copyLabel:walletText('wallet.copy'),
+      }));
       if(result.kind==='swapin') {
         const saved=await api('/receive-addresses?backend_id='+encodeURIComponent(backend));
         if(epoch!==state.epoch || !node.isConnected) return;
@@ -2483,7 +2508,7 @@
       renderOverview();renderActivity();renderHistoryFiat();
       const node=$('walletDialog');if(node) {
         $('walletDialogTitle').textContent=walletText(node.dataset.titleKey);node.renderFeeSuggestions?.();node.renderFeeMode?.();node.renderAddresses?.();node.renderAcceleration?.();node.renderPath?.();
-        for(const id of ['walletReceiveQr','walletReceiveAddress']) {const target=$(id);if(target) {target.setAttribute('aria-label',walletText('wallet.copy'));target.setAttribute('title',walletText('wallet.copy'));}}
+        for(const [id,key] of [['walletReceiveQr','receive.enlarge_qr'],['walletReceiveAddress','wallet.copy']]) {const target=$(id);if(target) {target.setAttribute('aria-label',walletText(key));target.setAttribute('title',walletText(key));}}
         if(node.notificationResult) renderActivity($('walletNotificationDetails'),node.notificationResult);
       }
       if(state.intent) confirmation(state.intent);

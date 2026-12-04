@@ -34,7 +34,6 @@ class PayCopyKeyboardTests(unittest.TestCase):
             return match.group(0)
 
         functions = [
-            "normalizeScannedText",
             "normalizePaymentInput",
             "detectPaymentType",
             "detectClipboardPaymentTarget",
@@ -48,7 +47,10 @@ class PayCopyKeyboardTests(unittest.TestCase):
         ]
         start = cls.html.index('      payOfferInput.addEventListener("paste"')
         end = cls.html.index("      function getActiveValue()", start)
-        cls.production = "\n".join(function_source(name) for name in functions)
+        shared_offers = PAY_HTML.parents[2] / "assets" / "shared-offer-tools.js"
+        cls.production = shared_offers.read_text(encoding="utf-8")
+        cls.production += "\nconst {normalizeScannedText} = window.Bolt12OfferTools;\n"
+        cls.production += "\n".join(function_source(name) for name in functions)
         cls.production += "\n" + cls.html[start:end]
 
     def run_js(self, scenario):

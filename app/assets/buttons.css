@@ -1,0 +1,91 @@
+:where(button, a.btn, a.landingAction, [data-companion-download], summary.btn) {
+  appearance: none;
+  box-sizing: border-box;
+  border: 1px solid var(--accent, #f7931a);
+  background: var(--accent, #f7931a);
+  color: #091120;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+:where(button, a.btn, a.landingAction, [data-companion-download], summary.btn).secondary {
+  border-color: var(--border, #26324a);
+  background: transparent;
+  color: var(--text, #eef2ff);
+}
+
+:where(button, a.btn).danger {
+  border-color: rgba(255, 123, 114, .35);
+  background: transparent;
+  color: var(--danger, #ff7b72);
+}
+
+:where(a.btn, a.landingAction, [data-companion-download]):not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+:root { --action-button-radius: 7px; }
+
+/* Preserve the dedicated geometry of navigation, scanner and copy surfaces. */
+:where(button:not(.headerIconAction, .headerNavPanel button, .payInputAction,
+    .walletTitleButton, .walletLightningShortcut, .walletOnchainToggle, .walletTargetTools button, .paymentToast,
+    .standardAddressValue, .aliasAddressValue, .landingAddressValue, .managerQrButton, .managerQrCopyImage, .qrCopyValue,
+    .paymentQrPicture, .paymentQrValue),
+  a.btn, a.landingAction, [data-companion-download], summary.btn) {
+  max-inline-size: 100%;
+  min-height: max(var(--button-height, 36px), var(--button-touch-height, 0px));
+  padding: var(--button-padding, 6px 12px);
+  border-radius: var(--action-button-radius);
+  font: 550 var(--button-font-size, .875rem)/1.25 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: center;
+  transition: filter .12s ease, box-shadow .12s ease;
+}
+
+:where(.payPrimaryActions button, .receiveOptions button) { --action-button-radius: 999px; }
+
+:where(.btn-compact, .sharedTool, .managerAddressDetail, .managerQrActions,
+    .aliasActions, .walletActions, .walletPreferences, .walletExplorerInput,
+    .walletLightningTransfer, .walletTxCopyRow, .walletSavedAddress, .lightningBackendSwitch) {
+  --button-height: 33px;
+  --button-padding: 5px 12px;
+  --button-font-size: .85rem;
+}
+
+:where(button, a.btn, a.landingAction, [data-companion-download], summary.btn):focus-visible {
+  outline: 2px solid var(--accent, #f7931a);
+  outline-offset: 3px;
+}
+
+@media (hover: hover) {
+  :where(button, a.btn, a.landingAction, [data-companion-download], summary.btn):hover:where(
+    :not(:disabled, .headerIconAction, .headerNavPanel button, .payInputAction,
+      .walletTitleButton, .walletLightningShortcut, .walletOnchainToggle, .paymentToast, .standardAddressValue,
+      .aliasAddressValue, .landingAddressValue, .managerQrButton, .managerQrCopyImage, .qrCopyValue,
+      .paymentQrPicture, .paymentQrValue)) {
+    filter: brightness(1.13);
+  }
+}
+
+:where(button, a.btn, a.landingAction, [data-companion-download], summary.btn):active:where(
+  :not(:disabled, .headerIconAction, .headerNavPanel button, .paymentToast, .standardAddressValue, .aliasAddressValue, .landingAddressValue,
+    .managerQrButton, .managerQrCopyImage, .qrCopyValue, .paymentQrPicture, .paymentQrValue)) {
+  filter: brightness(.92);
+}
+
+button:disabled {
+  opacity: .65;
+  cursor: not-allowed;
+}
+
+@media (max-width: 700px), (pointer: coarse) {
+  :root { --button-touch-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(button, a.btn, a.landingAction, [data-companion-download], summary.btn) { transition: none; }
+}

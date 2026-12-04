@@ -75,14 +75,15 @@
     for (const [marker, attribute] of Object.entries(attributes)) {
       for (const element of elements(root, `[${marker}]`)) {
         const key = element.getAttribute(marker);
+        const namespace = element.closest?.("[data-i18n-scope]")?.getAttribute("data-i18n-scope") || scope;
         // Keep the reviewed inline copy (or existing accessibility attribute)
         // when a stale catalog does not contain this key. Never paint a raw
         // identifier such as "companion.title" into the interface.
-        if (translationTemplate(key) === null) continue;
+        if (translationTemplate(key, namespace) === null) continue;
         let values = {};
         try { values = JSON.parse(element.getAttribute("data-i18n-params") || "{}"); }
         catch (_) { /* Leave unresolved placeholders visible for diagnostics. */ }
-        const value = translate(key, values);
+        const value = translate(key, values, namespace);
         if (attribute) element.setAttribute(attribute, value);
         else element.textContent = value;
       }
