@@ -38,6 +38,15 @@ final class ServerUrl {
         return normalizedBase + "/pay-intent#lightning=" + encodeFragmentValue(normalizedTarget);
     }
 
+    static boolean sameOrigin(String first, String second) {
+        String a = normalize(first), b = normalize(second);
+        if (a == null || b == null) return false;
+        URI left = URI.create(a), right = URI.create(b);
+        return left.getHost().equalsIgnoreCase(right.getHost())
+                && (left.getPort() == -1 ? 443 : left.getPort())
+                        == (right.getPort() == -1 ? 443 : right.getPort());
+    }
+
     static String onchainNotification(String baseUrl, String eventId) {
         String normalizedBase = normalize(baseUrl);
         if (normalizedBase == null || eventId == null || !eventId.matches("[0-9a-f]{64}")) return null;

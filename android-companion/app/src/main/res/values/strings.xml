@@ -73,4 +73,21 @@
     <string name="push_onchain_channel_name">On-chain</string>
     <string name="push_onchain_channel_description">On-chain History updated</string>
     <string name="push_onchain_private_body">On-chain History updated</string>
+    <string name="push_endpoint_title">Choose server address</string>
+    <string name="push_pairing_endpoint_message">Saved address: %1$s\nQR address: %2$s\n\nThe app cannot verify that these addresses belong to the same BOLT12 Pay instance. Keep the saved address only if you know they do. For a different instance, use the QR address. Nothing changes until you choose.</string>
+    <string name="push_keep_endpoint">Keep saved address</string>
+    <string name="push_use_qr_endpoint">Use QR address</string>
+    <string name="push_pairing_key_changed">The pairing key has changed. Continue only if you expect a new pairing or instance.</string>
+    <string name="push_change_endpoint_message">Current address: %1$s\nNew address: %2$s\n\nReuse notification credentials only if both addresses belong to the same BOLT12 Pay instance. For a different instance, disconnect the local notification pairing and pair again. Payment comment preferences are kept.</string>
+    <string name="push_same_instance">Same instance</string>
+    <string name="push_other_instance">Different instance</string>
+    <string name="push_cancel">Cancel</string>
+    <string name="push_scan_pairing_qr">Scan pairing QR code</string>
+    <string name="scanner_hint">Point the camera at a BOLT12 Pay pairing QR code. Camera images stay on this device.</string>
+    <string name="scanner_invalid">This is not a supported BOLT12 Pay pairing QR code. Scan a new pairing code from your web app.</string>
+    <string name="scanner_permission">Camera access is needed to scan. Allow it in Android settings or use the existing pairing link instead.</string>
+    <string name="scanner_camera_error">Camera unavailable. Close other camera apps and try again, or use the existing pairing link.</string>
+    <string name="scanner_retry">Try again</string>
+    <string name="scanner_zoom_value">Zoom: %1$s×</string>
+    <string name="scanner_zoom_unavailable">Camera zoom unavailable. You can continue scanning.</string>
 </resources>

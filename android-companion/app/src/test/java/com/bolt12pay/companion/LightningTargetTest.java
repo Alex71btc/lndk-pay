@@ -26,6 +26,14 @@ public final class LightningTargetTest {
     }
 
     @Test
+    public void publicAddressQrAndWalletLinksPreserveExactlyTheSelectedAddress() {
+        for (String address:new String[]{"standard@bip.example","default@ln.example","shared@pay.example"}) {
+            assertEquals(address,LightningTarget.normalize(address));
+            assertEquals(address,LightningTarget.normalize("lightning:"+address));
+        }
+    }
+
+    @Test
     public void acceptsAmethystBip321Bolt12Uris() {
         assertEquals(
                 "lno1abcdef123",

@@ -26,6 +26,7 @@ import dns.resolver
 import dns.rdatatype
 import httpx
 import qrcode
+import qrcode.image.svg
 import hashlib
 import base64
 import bech32
@@ -7444,6 +7445,24 @@ _PUBLIC_ALIAS_RESERVED_NAMES = frozenset({
 })
 
 
+def _public_receiving_qr_data(value: str) -> str:
+    # Vector output keeps address modules sharp at any CSS size/device pixel ratio.
+    # A full four-module white quiet zone is part of the image, never CSS padding.
+    code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=4)
+    code.add_data(value)
+    try:
+        code.make(fit=True)
+    except ValueError as exc:
+        # Some qrcode versions validate the computed version before reporting overflow.
+        if str(exc).startswith("Invalid version (was 41,"):
+            raise qrcode.exceptions.DataOverflowError("QR payload exceeds maximum capacity") from None
+        raise
+    image = code.make_image(image_factory=qrcode.image.svg.SvgPathFillImage,
+                           attrib={"shape-rendering": "crispEdges"})
+    encoded = base64.b64encode(image.to_string()).decode("ascii")
+    return f"data:image/svg+xml;base64,{encoded}"
+
+
 async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
     if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
         return ""
@@ -7460,11 +7479,11 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
 
     bip353_address = configured_address("public_bolt12_address", PUBLIC_BIP353_ADDRESS)
     lnurl_address = configured_address("public_lnurl_address", PUBLIC_LNURL_ADDRESS)
-    lnurl = ""
+    lnurl_available = False
     if lnurl_address:
         binding, _ = _manager_standard_lnurl_binding(cfg, lnurl_address)
         if binding["available"] is True:
-            lnurl = _build_lnurl_info_for_address(lnurl_address)["lnurl"]
+            lnurl_available = True
 
     offer = ""
     if bip353_address:
@@ -7479,37 +7498,51 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
         except HTTPException:
             pass
 
-    qr_value = offer or lnurl
-    if not qr_value:
+    # Only the existing public standard destinations may enter the page. A DNS
+    # offer is checked for availability/ownership above but never sent to it.
+    addresses = []
+    if offer:
+        addresses.append(("BIP353", bip353_address))
+    if lnurl_available:
+        if offer and bip353_address == lnurl_address:
+            addresses[0] = ("BIP353 · LNURL", bip353_address)
+        else:
+            addresses.append(("LNURL", lnurl_address))
+    if not addresses:
         return ""
-    try:
-        qr_src = qr_data(qr_value)
-    except qrcode.exceptions.DataOverflowError:
-        if not offer or not lnurl:
-            return ""
-        offer = ""
-        qr_value = lnurl
-        qr_src = qr_data(lnurl)
-
-    address_rows = (("BIP353", bip353_address if offer else ""), ("LNURL", lnurl_address if lnurl else ""))
-    if offer and lnurl and bip353_address == lnurl_address:
-        address_rows = (("BIP353 + LNURL", bip353_address),)
-    addresses = "".join(
-        f'<div class="landingReceiveAddress"><span class="aliasMeta">{protocol}</span>'
-        f'<button type="button" class="mono landingAddressValue" data-copy-address="{escape(address)}" '
-        f'data-i18n-title="receive.copy_hint">{escape(address)}</button></div>'
-        for protocol, address in address_rows
-        if address
-    )
+    # Plain user@domain is accepted by our payment scanners and both BIP353
+    # and LUD-16 wallets. Keep the exact same address in QR, text and clipboard.
+    choices = [(protocol, address, _public_receiving_qr_data(address)) for protocol, address in addresses]
+    protocol, address, qr_src = choices[0]
+    if len(choices) > 1:
+        selector = '<div class="landingReceiveChoices" role="group" data-i18n-aria-label="receive.protocol" aria-label="Address protocol">'
+        selector += "".join(
+            f'<button type="button" class="secondary" data-receive-protocol="{kind}" '
+            f'data-receive-address="{escape(value)}" data-receive-qr="{src}" '
+            f'aria-pressed="{str(index == 0).lower()}">{kind}</button>'
+            for index, (kind, value, src) in enumerate(choices)
+        )
+        selector += '</div>'
+    else:
+        selector = f'<div class="aliasMeta landingReceiveProtocol">{protocol}</div>'
     return f"""
     <section class="aliasCard landingReceive" aria-labelledby="landingReceiveTitle">
       <h2 id="landingReceiveTitle" data-i18n="receive.title">Standard receiving addresses</h2>
       <div class="landingReceiveContent">
-        <img class="landingReceiveQr" src="{qr_src}" width="148" height="148"
-             alt="Standard receiving QR" data-i18n-alt="receive.qr">
+        <div class="landingReceiveVisual">
+          {selector}
+          <button type="button" class="landingReceiveQrAction" id="landingReceiveCopyQr"
+                  data-copy-address="{escape(address)}" data-i18n-aria-label="action.copy_address" aria-label="Copy address">
+            <img class="landingReceiveQr" id="landingReceiveQr" src="{qr_src}" width="190" height="190"
+                 alt="Standard receiving address QR" data-i18n-alt="receive.qr">
+          </button>
+        </div>
         <div>
-          {addresses}
-          <a class="btn secondary" href="lightning:{escape(qr_value)}"
+          <div class="landingReceiveAddress">
+            <button type="button" class="mono landingAddressValue" id="landingReceiveAddress"
+                    data-copy-address="{escape(address)}">{escape(address)}</button>
+          </div>
+          <a class="btn secondary" id="landingReceiveWallet" href="lightning:{escape(address)}"
              data-i18n="receive.wallet">Open with wallet</a>
         </div>
       </div>
@@ -7664,7 +7697,7 @@ async def public_index_page(request: StarletteRequest):
 <html lang="en">
 <head>
 <script src="/assets/i18n/runtime.js?v={escape(APP_VERSION)}"></script>
-<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=5"></script>
+<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=6"></script>
 <script src="/assets/csrf-fetch.js"></script>
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
@@ -7843,12 +7876,27 @@ async def public_index_page(request: StarletteRequest):
     }}
     .landingReceiveQr {{
       display: block;
-      width: 148px;
+      width: 190px;
       max-width: 100%;
       height: auto;
-      border-radius: 8px;
+      border-radius: 0;
       image-rendering: pixelated;
     }}
+    .landingReceiveVisual {{ min-width: 0; }}
+    .landingReceiveQrAction {{
+      display: block;
+      max-width: 100%;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: none;
+      cursor: pointer;
+    }}
+    .landingReceiveChoices {{ display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }}
+    .landingReceiveChoices button {{ min-height: 32px; padding: 4px 10px; font-size: .8rem; }}
+    .landingReceiveChoices button[aria-pressed="true"] {{ border-color: #a476e0; }}
+    .landingReceiveProtocol {{ margin: 0 0 8px; }}
+    .landingReceiveQrAction:focus-visible, .landingAddressValue:focus-visible {{ outline: 2px solid #a476e0; outline-offset: 3px; }}
     .landingReceiveAddress {{ margin-bottom: 5px; }}
     .landingReceiveAddress .aliasMeta {{ display: block; margin: 0; font-size: .8rem; }}
     .landingAddressValue {{
@@ -7946,6 +7994,7 @@ async def public_index_page(request: StarletteRequest):
       if (navigator.clipboard && window.isSecureContext) {{
         await navigator.clipboard.writeText(value);
       }} else {{
+        const previousFocus = document.activeElement;
         const textarea = document.createElement("textarea");
         textarea.value = value;
         textarea.setAttribute("readonly", "");
@@ -7953,11 +8002,14 @@ async def public_index_page(request: StarletteRequest):
         textarea.style.opacity = "0";
         textarea.style.left = "-9999px";
         document.body.appendChild(textarea);
-        textarea.focus();
-        textarea.select();
-        const ok = document.execCommand("copy");
-        document.body.removeChild(textarea);
-        if (!ok) throw new Error("copy failed");
+        try {{
+          textarea.focus();
+          textarea.select();
+          if (!document.execCommand("copy")) throw new Error("copy failed");
+        }} finally {{
+          document.body.removeChild(textarea);
+          previousFocus?.focus();
+        }}
       }}
         showLandingToast("toast.address_copied", "ok");
     }} catch (e) {{
@@ -7987,6 +8039,20 @@ async def public_index_page(request: StarletteRequest):
   }});
 
   window.addEventListener("load", function () {{
+    const choices = document.querySelectorAll("[data-receive-protocol]");
+    choices.forEach(choice => {{
+      choice.addEventListener("click", () => {{
+        // Synchronous update of all four representations; no remote QR service.
+        const address = choice.dataset.receiveAddress;
+        const text = document.getElementById("landingReceiveAddress");
+        text.textContent = address;
+        text.dataset.copyAddress = address;
+        document.getElementById("landingReceiveCopyQr").dataset.copyAddress = address;
+        document.getElementById("landingReceiveQr").src = choice.dataset.receiveQr;
+        document.getElementById("landingReceiveWallet").setAttribute("href", "lightning:" + address);
+        choices.forEach(button => button.setAttribute("aria-pressed", String(button === choice)));
+      }});
+    }});
     document.querySelectorAll("[data-copy-address]").forEach((btn) => {{
       btn.onclick = function () {{
         copyLandingText(btn.dataset.copyAddress);

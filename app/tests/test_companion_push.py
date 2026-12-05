@@ -103,6 +103,16 @@ class CompanionPushTests(unittest.TestCase):
         )
         self.assertEqual(companion_push.list_devices(self.db_path), [])
 
+    def test_expired_invalid_or_used_pairing_codes_cannot_replace_active_device(self):
+        used,device=self.pair_device()
+        expired,expires_at=companion_push.create_pairing_token(self.db_path,now=200)
+        original=companion_push.device_subscription(self.db_path,device['device_token'])
+        for token,now in ((used,102),(expired,expires_at+1),('synthetic-invalid-token',102)):
+            with self.assertRaises(PermissionError):
+                companion_push.register_device(self.db_path,pairing_token=token,name='Replacement',now=now,**SUBSCRIPTION)
+            self.assertEqual(companion_push.device_subscription(self.db_path,device['device_token']),original)
+            self.assertEqual(len(companion_push.list_devices(self.db_path)),1)
+
     def test_payload_uses_real_payer_note_without_private_history_fields(self):
         self.pair_device()
         item = {

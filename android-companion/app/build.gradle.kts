@@ -90,5 +90,6 @@ android {
 
 dependencies {
     implementation("org.unifiedpush.android:connector:3.3.5")
+    implementation("com.google.zxing:core:3.5.4")
     testImplementation("junit:junit:4.13.2")
 }

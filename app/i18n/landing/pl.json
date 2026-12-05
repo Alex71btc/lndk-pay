@@ -23,7 +23,8 @@
   "page.title": "BOLT12 Pay",
   "payment.default_description": "Płatność Lightning",
   "receive.copy_hint": "Kliknij, aby skopiować",
-  "receive.qr": "Domyślny kod QR do odbioru",
+  "receive.protocol": "Protokół adresu",
+  "receive.qr": "QR domyślnego adresu do odbioru",
   "receive.title": "Domyślne adresy do odbioru",
   "receive.wallet": "Otwórz w portfelu",
   "toast.address_copied": "Skopiowano adres."

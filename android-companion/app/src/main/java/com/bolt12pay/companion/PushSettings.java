@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 final class PushSettings {
     private static final String PREFS_NAME = "bolt12_pay_push";
@@ -30,6 +31,8 @@ final class PushSettings {
     private static final String KEY_LAST_ERROR = "last_error";
     private static final String KEY_SEEN_EVENTS = "seen_events";
     private static final String KEY_SHOW_PAYMENT_COMMENTS = "show_payment_comments";
+    private static final String KEY_SERVER_ORIGIN = "server_origin";
+    private static final String KEY_CONNECTION_VERSION = "connection_version";
     private static final int MAX_SEEN_EVENTS = 100;
 
     private final SharedPreferences preferences;
@@ -43,27 +46,104 @@ final class PushSettings {
     }
 
     void savePending(String pairingToken, String vapidPublicKey, String deviceName, boolean browserPairing) {
-        preferences.edit()
-                .putString(KEY_PAIRING_TOKEN, pairingToken)
-                .putString(KEY_VAPID_PUBLIC_KEY, vapidPublicKey)
-                .putString(KEY_DEVICE_NAME, deviceName)
-                .putBoolean(KEY_BROWSER_PAIRING, browserPairing)
-                .putBoolean(KEY_CLIENT_INFO_SUPPORTED, false)
-                .putString(
-                        KEY_BROWSER_OPERATION,
-                        browserPairing ? "pair" : "")
-                .putString(
-                        KEY_BROWSER_ACTION_NONCE,
-                        browserPairing ? newActionNonce() : "")
-                .remove(KEY_PUSH_ENDPOINT)
-                .remove(KEY_PUSH_P256DH)
-                .remove(KEY_PUSH_AUTH)
-                .remove(KEY_ACTIVE_PUSH_ENDPOINT)
-                .remove(KEY_ACTIVE_PUSH_P256DH)
-                .remove(KEY_ACTIVE_PUSH_AUTH)
-                .remove(KEY_DEVICE_TOKEN)
-                .remove(KEY_LAST_ERROR)
-                .apply();
+        savePending(pairingToken, vapidPublicKey, deviceName, browserPairing, null, false);
+    }
+
+    void savePending(String pairingToken, String vapidPublicKey, String deviceName,
+            boolean browserPairing, String serverUrl, boolean retainRegistration) {
+        synchronized (PushSettings.class) {
+            String normalized = ServerUrl.normalize(serverUrl);
+            if (serverUrl != null && normalized == null) throw new IllegalArgumentException("HTTPS origin required");
+            retainRegistration = retainRegistration && PairingEndpointPolicy.canRetainRegistration(
+                    preferences.getString(KEY_SERVER_ORIGIN, ""), normalized,
+                    vapidPublicKey(), vapidPublicKey, isBrowserPairing(), browserPairing);
+            SharedPreferences.Editor editor = preferences.edit()
+                    .putString(KEY_PAIRING_TOKEN, pairingToken)
+                    .putString(KEY_VAPID_PUBLIC_KEY, vapidPublicKey)
+                    .putString(KEY_DEVICE_NAME, deviceName)
+                    .putBoolean(KEY_BROWSER_PAIRING, browserPairing)
+                    .putBoolean(KEY_CLIENT_INFO_SUPPORTED, false)
+                    .putString(
+                            KEY_BROWSER_OPERATION,
+                            browserPairing ? "pair" : "")
+                    .putString(
+                            KEY_BROWSER_ACTION_NONCE,
+                            browserPairing ? newActionNonce() : "")
+                    .remove(KEY_PUSH_ENDPOINT)
+                    .remove(KEY_PUSH_P256DH)
+                    .remove(KEY_PUSH_AUTH)
+                    .putString(KEY_SERVER_ORIGIN, normalized == null ? "" : normalized)
+                    .putString(KEY_CONNECTION_VERSION, UUID.randomUUID().toString())
+                    .remove(KEY_LAST_ERROR);
+            if (!retainRegistration) {
+                editor.remove(KEY_ACTIVE_PUSH_ENDPOINT).remove(KEY_ACTIVE_PUSH_P256DH)
+                        .remove(KEY_ACTIVE_PUSH_AUTH).remove(KEY_DEVICE_TOKEN).remove(KEY_SEEN_EVENTS);
+            }
+            editor.apply();
+        }
+    }
+
+    static final class Connection {
+        final String serverUrl, pairingToken, deviceToken, version;
+        Connection(String serverUrl, String pairingToken, String deviceToken, String version) {
+            this.serverUrl=serverUrl; this.pairingToken=pairingToken;
+            this.deviceToken=deviceToken; this.version=version;
+        }
+    }
+
+    Connection connection(String configuredServer) {
+        synchronized (PushSettings.class) {
+            String normalized = ServerUrl.normalize(configuredServer);
+            if (normalized == null) return null;
+            if (preferences.getString(KEY_SERVER_ORIGIN, "").isEmpty()) {
+                // Legacy installations are bound before accepting any new pairing link.
+                rebindServer(normalized);
+            }
+            if (!ServerUrl.sameOrigin(normalized, preferences.getString(KEY_SERVER_ORIGIN, ""))) return null;
+            return new Connection(normalized, pairingToken(), deviceToken(),
+                    preferences.getString(KEY_CONNECTION_VERSION, ""));
+        }
+    }
+
+    void rebindServer(String serverUrl) {
+        synchronized (PushSettings.class) {
+            String normalized = ServerUrl.normalize(serverUrl);
+            if (normalized == null) throw new IllegalArgumentException("HTTPS origin required");
+            preferences.edit().putString(KEY_SERVER_ORIGIN, normalized)
+                    .putString(KEY_CONNECTION_VERSION, UUID.randomUUID().toString()).apply();
+        }
+    }
+
+    boolean isCurrent(Connection connection) {
+        synchronized (PushSettings.class) {
+            return connection != null && connection.version.equals(preferences.getString(KEY_CONNECTION_VERSION, ""))
+                    && ServerUrl.sameOrigin(connection.serverUrl, preferences.getString(KEY_SERVER_ORIGIN, ""));
+        }
+    }
+
+    void saveDeviceToken(Connection connection, String token) {
+        synchronized (PushSettings.class) { if (isCurrent(connection)) saveDeviceToken(token); }
+    }
+
+    void confirmPairing(String expectedPairingToken, String token) {
+        synchronized (PushSettings.class) {
+            if (!expectedPairingToken.isEmpty() && expectedPairingToken.equals(pairingToken())) saveDeviceToken(token);
+        }
+    }
+
+    void setClientInfoSupported(Connection connection, boolean value) {
+        synchronized (PushSettings.class) { if (isCurrent(connection)) setClientInfoSupported(value); }
+    }
+
+    void setLastError(Connection connection, String message) {
+        synchronized (PushSettings.class) { if (isCurrent(connection)) setLastError(message); }
+    }
+
+    boolean clearRegistration(Connection connection) {
+        synchronized (PushSettings.class) {
+            if (!isCurrent(connection)) return false;
+            clearRegistration(); return true;
+        }
     }
 
     boolean clientInfoSupported() { return preferences.getBoolean(KEY_CLIENT_INFO_SUPPORTED, false); }
@@ -77,7 +157,7 @@ final class PushSettings {
     }
 
     void saveBrowserSubscription(String endpoint, String p256dh, String auth) {
-        if (isPaired()
+        if (!isPairing() && isPaired()
                 && endpoint.equals(activeBrowserEndpoint())
                 && p256dh.equals(activeBrowserP256dh())
                 && auth.equals(activeBrowserAuth())) {
@@ -191,6 +271,7 @@ final class PushSettings {
 
     void saveDeviceToken(String deviceToken) {
         SharedPreferences.Editor editor = preferences.edit()
+                .putString(KEY_CONNECTION_VERSION, UUID.randomUUID().toString())
                 .putString(KEY_DEVICE_TOKEN, deviceToken)
                 .remove(KEY_PAIRING_TOKEN)
                 .remove(KEY_BROWSER_OPERATION)
@@ -228,24 +309,28 @@ final class PushSettings {
     }
 
     void clearRegistration() {
-        preferences.edit()
-                .remove(KEY_PAIRING_TOKEN)
-                .remove(KEY_BROWSER_PAIRING)
-                .remove(KEY_CLIENT_INFO_SUPPORTED)
-                .remove(KEY_PUSH_ENDPOINT)
-                .remove(KEY_PUSH_P256DH)
-                .remove(KEY_PUSH_AUTH)
-                .remove(KEY_ACTIVE_PUSH_ENDPOINT)
-                .remove(KEY_ACTIVE_PUSH_P256DH)
-                .remove(KEY_ACTIVE_PUSH_AUTH)
-                .remove(KEY_BROWSER_OPERATION)
-                .remove(KEY_BROWSER_ACTION_NONCE)
-                .remove(KEY_VAPID_PUBLIC_KEY)
-                .remove(KEY_DEVICE_TOKEN)
-                .remove(KEY_DEVICE_NAME)
-                .remove(KEY_LAST_ERROR)
-                .remove(KEY_SEEN_EVENTS)
-                .apply();
+        synchronized (PushSettings.class) {
+            preferences.edit()
+                    .putString(KEY_CONNECTION_VERSION, UUID.randomUUID().toString())
+                    .remove(KEY_SERVER_ORIGIN)
+                    .remove(KEY_PAIRING_TOKEN)
+                    .remove(KEY_BROWSER_PAIRING)
+                    .remove(KEY_CLIENT_INFO_SUPPORTED)
+                    .remove(KEY_PUSH_ENDPOINT)
+                    .remove(KEY_PUSH_P256DH)
+                    .remove(KEY_PUSH_AUTH)
+                    .remove(KEY_ACTIVE_PUSH_ENDPOINT)
+                    .remove(KEY_ACTIVE_PUSH_P256DH)
+                    .remove(KEY_ACTIVE_PUSH_AUTH)
+                    .remove(KEY_BROWSER_OPERATION)
+                    .remove(KEY_BROWSER_ACTION_NONCE)
+                    .remove(KEY_VAPID_PUBLIC_KEY)
+                    .remove(KEY_DEVICE_TOKEN)
+                    .remove(KEY_DEVICE_NAME)
+                    .remove(KEY_LAST_ERROR)
+                    .remove(KEY_SEEN_EVENTS)
+                    .apply();
+        }
     }
 
     private String activeBrowserEndpoint() {

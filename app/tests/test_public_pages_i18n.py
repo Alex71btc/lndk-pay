@@ -62,7 +62,7 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
             f"/assets/i18n/{scope}.js?v={version}",
         ]
         if scope == "landing":
-            expected[1] += "&rev=5"
+            expected[1] += "&rev=6"
             expected.extend([
                 "/assets/csrf-fetch.js",
                 "/assets/header-nav.js?v=1",

@@ -346,9 +346,9 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(page.status_code, 200)
                             self.assertIn("no-store", page.headers["cache-control"])
                             self.assertEqual('aria-labelledby="landingReceiveTitle"' in page.text, standard)
-                            self.assertEqual('data-copy-address="default@ln.example"' in page.text, standard)
+                            self.assertEqual('data-receive-address="default@ln.example"' in page.text, standard)
                             self.assertEqual('data-copy-address="standard@bip.example"' in page.text, standard)
-                            self.assertEqual(f'href="lightning:{standard_offer}"' in page.text, standard)
+                            self.assertEqual('href="lightning:standard@bip.example"' in page.text, standard)
                             self.assertEqual('data-copy-address="listed@ln.example"' in page.text, listing)
                             for private in (private_offer, "Private history", "Private profile", "unlisted@ln.example", PHOENIX):
                                 self.assertNotIn(private, page.text)
@@ -388,8 +388,31 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
                     page = (await self.client.get("/")).text
                     available = name in ("LND", "Phoenixd", "Dual")
                     self.assertEqual('data-copy-address="default@ln.example"' in page, available)
-                    self.assertEqual('href="lightning:lnurl1' in page, available)
+                    self.assertEqual('href="lightning:default@ln.example"' in page, available)
                     self.assertNotIn('data-copy-address="standard@bip.example"', page)
+
+    async def test_only_public_standard_qr_uses_compact_responsive_vector_output(self):
+        self.cfg['address_privacy']={'public_listing':False,'lnurl_wildcard':False,'show_standard_receiving_qr':True}
+        with patch.object(owner,'_resolve_bip353_address',return_value='lno1'+'q'*700):
+            page=(await self.client.get('/')).text
+        self.assertRegex(page,r'<img class="landingReceiveQr" id="landingReceiveQr" src="data:image/svg\+xml;base64,[^"]+" width="190" height="190"')
+        self.assertRegex(page,r'\.landingReceiveQr\s*\{[^}]*width: 190px;[^}]*max-width: 100%;[^}]*height: auto;[^}]*border-radius: 0;')
+        self.assertNotIn('.landingReceiveQr { width: 240px; }',page)
+        self.cfg['address_privacy']['show_standard_receiving_qr']=False
+        with patch.object(owner,'_public_receiving_qr_data') as generate:
+            hidden=(await self.client.get('/')).text
+        self.assertNotIn('id="landingReceiveTitle"',hidden)
+        generate.assert_not_called()
+
+    async def test_long_dns_offer_only_encodes_the_compact_standard_address(self):
+        self.cfg['address_privacy']={'public_listing':False,'lnurl_wildcard':False,'show_standard_receiving_qr':True}
+        with patch.object(owner,'_resolve_bip353_address',return_value='lno1'+'q'*5000):
+            page=(await self.client.get('/')).text
+        self.assertIn('src="data:image/svg+xml;base64,',page)
+        self.assertIn('href="lightning:standard@bip.example"',page)
+        self.assertIn('data-receive-address="default@ln.example"',page)
+        self.assertIn('data-copy-address="standard@bip.example"',page)
+        self.assertNotIn('lno1'+'q'*5000,page)
 
     async def test_homepage_omits_placeholders_unassigned_and_conflicting_aliases(self):
         self.cfg["address_privacy"] = {
@@ -416,7 +439,7 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
         records = ['"bitcoin:?lno=lno1qqqqqqq"', '"bitcoin:?lno=lno1zzzzzzz"']
         with patch.object(owner, "_resolve_bip353_txt", return_value=records):
             page = (await self.client.get("/")).text
-            self.assertIn('href="lightning:lnurl1', page)
+            self.assertIn('href="lightning:default@ln.example"', page)
             self.assertNotIn('data-copy-address="standard@bip.example"', page)
             for offer in ("lno1qqqqqqq", "lno1zzzzzzz"):
                 self.assertNotIn(offer, page)
@@ -429,13 +452,13 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
         address = self.cfg["public_bolt12_address"] = self.cfg["public_lnurl_address"]
         with patch.object(owner, "_resolve_bip353_address", return_value="lno1qqqqqqq"):
             combined = (await self.client.get("/")).text
-            self.assertEqual(combined.count(f'data-copy-address="{address}"'), 1)
-            self.assertIn(">BIP353 + LNURL<", combined)
+            self.assertEqual(combined.count(f'data-copy-address="{address}"'), 2)
+            self.assertIn(">BIP353 · LNURL<", combined)
             with patch.object(owner, "privacy_mode_enabled", return_value=True):
                 bip_only = (await self.client.get("/")).text
-                self.assertIn('href="lightning:lno1qqqqqqq"', bip_only)
+                self.assertIn(f'href="lightning:{address}"', bip_only)
                 self.assertIn(">BIP353<", bip_only)
-                self.assertNotIn(">BIP353 + LNURL<", bip_only)
+                self.assertNotIn(">BIP353 · LNURL<", bip_only)
 
     async def test_unlisted_nip05_is_still_addressable_and_lnurl_remains_zap_capable(self):
         address = "nostr-tip"

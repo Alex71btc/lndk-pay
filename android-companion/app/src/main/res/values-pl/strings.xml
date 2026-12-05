@@ -73,4 +73,21 @@
     <string name="push_onchain_channel_name">On-chain</string>
     <string name="push_onchain_channel_description">Zaktualizowano historię on-chain</string>
     <string name="push_onchain_private_body">Zaktualizowano historię on-chain</string>
+    <string name="push_endpoint_title">Wybierz adres serwera</string>
+    <string name="push_pairing_endpoint_message">Zapisany adres: %1$s\nAdres z kodu QR: %2$s\n\nAplikacja nie może sprawdzić, czy oba adresy należą do tej samej instancji BOLT12 Pay. Zachowaj zapisany adres tylko, jeśli to wiesz. Dla innej instancji użyj adresu z kodu QR. Nic się nie zmieni, dopóki nie wybierzesz.</string>
+    <string name="push_keep_endpoint">Zachowaj adres</string>
+    <string name="push_use_qr_endpoint">Użyj adresu z kodu QR</string>
+    <string name="push_pairing_key_changed">Klucz parowania się zmienił. Kontynuuj tylko, jeśli oczekujesz nowego parowania lub nowej instancji.</string>
+    <string name="push_change_endpoint_message">Obecny adres: %1$s\nNowy adres: %2$s\n\nUżywaj ponownie danych uwierzytelniających powiadomień tylko, jeśli oba adresy należą do tej samej instancji BOLT12 Pay. Dla innej instancji rozłącz lokalne parowanie i sparuj ponownie. Ustawienie komentarzy do płatności zostanie zachowane.</string>
+    <string name="push_same_instance">Ta sama instancja</string>
+    <string name="push_other_instance">Inna instancja</string>
+    <string name="push_cancel">Anuluj</string>
+    <string name="push_scan_pairing_qr">Skanuj kod QR parowania</string>
+    <string name="scanner_hint">Skieruj aparat na kod QR parowania BOLT12 Pay. Obrazy pozostają na tym urządzeniu.</string>
+    <string name="scanner_invalid">Ten kod QR parowania BOLT12 Pay nie jest obsługiwany. Zeskanuj nowy kod parowania z aplikacji internetowej.</string>
+    <string name="scanner_permission">Skanowanie wymaga dostępu do aparatu. Zezwól na niego w ustawieniach Androida lub użyj dotychczasowego linku parowania.</string>
+    <string name="scanner_camera_error">Aparat jest niedostępny. Zamknij inne aplikacje aparatu i spróbuj ponownie albo użyj dotychczasowego linku parowania.</string>
+    <string name="scanner_retry">Spróbuj ponownie</string>
+    <string name="scanner_zoom_value">Powiększenie: %1$s×</string>
+    <string name="scanner_zoom_unavailable">Powiększenie aparatu jest niedostępne. Możesz nadal skanować.</string>
 </resources>

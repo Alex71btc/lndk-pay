@@ -73,4 +73,21 @@
     <string name="push_onchain_channel_name">On-chain</string>
     <string name="push_onchain_channel_description">Historial on-chain actualizado</string>
     <string name="push_onchain_private_body">Historial on-chain actualizado</string>
+    <string name="push_endpoint_title">Elegir dirección del servidor</string>
+    <string name="push_pairing_endpoint_message">Dirección guardada: %1$s\nDirección del QR: %2$s\n\nLa app no puede verificar que ambas direcciones pertenezcan a la misma instancia de BOLT12 Pay. Conserva la dirección guardada solo si lo sabes. Para otra instancia, usa la dirección del QR. Nada cambia hasta que elijas.</string>
+    <string name="push_keep_endpoint">Conservar dirección</string>
+    <string name="push_use_qr_endpoint">Usar dirección del QR</string>
+    <string name="push_pairing_key_changed">La clave de vinculación ha cambiado. Continúa solo si esperas una nueva vinculación o instancia.</string>
+    <string name="push_change_endpoint_message">Dirección actual: %1$s\nDirección nueva: %2$s\n\nReutiliza las credenciales de notificación solo si ambas direcciones pertenecen a la misma instancia de BOLT12 Pay. Para otra instancia, desconecta la vinculación local y vuelve a vincular. Se conserva la preferencia de comentarios de pago.</string>
+    <string name="push_same_instance">Misma instancia</string>
+    <string name="push_other_instance">Otra instancia</string>
+    <string name="push_cancel">Cancelar</string>
+    <string name="push_scan_pairing_qr">Escanear QR de vinculación</string>
+    <string name="scanner_hint">Apunta la cámara a un QR de vinculación de BOLT12 Pay. Las imágenes permanecen en este dispositivo.</string>
+    <string name="scanner_invalid">Este QR de vinculación de BOLT12 Pay no es compatible. Escanea un nuevo código de vinculación desde tu app web.</string>
+    <string name="scanner_permission">Para escanear se necesita acceso a la cámara. Permítelo en los ajustes de Android o usa el enlace de vinculación existente.</string>
+    <string name="scanner_camera_error">Cámara no disponible. Cierra otras apps de cámara e inténtalo de nuevo, o usa el enlace de vinculación existente.</string>
+    <string name="scanner_retry">Reintentar</string>
+    <string name="scanner_zoom_value">Zoom: %1$s×</string>
+    <string name="scanner_zoom_unavailable">Zoom de la cámara no disponible. Puedes seguir escaneando.</string>
 </resources>

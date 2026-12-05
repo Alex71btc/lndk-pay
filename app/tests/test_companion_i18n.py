@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -29,6 +30,9 @@ class CompanionLocalizationTests(unittest.TestCase):
             with self.subTest(lang=lang):
                 translated = read(f"values-{lang}")
                 self.assertEqual(set(english), set(translated))
+                for key in english:
+                    self.assertEqual(sorted(re.findall(r'%\d+\$[sdf]', english[key])),
+                                     sorted(re.findall(r'%\d+\$[sdf]', translated[key])), key)
                 self.assertNotEqual(english["safety_note"], translated["safety_note"])
                 web = json.loads((ROOT/f'app/i18n/pay/{lang}.json').read_text())
                 for key in ('push_onchain_private_title','push_onchain_channel_description','push_onchain_private_body'):

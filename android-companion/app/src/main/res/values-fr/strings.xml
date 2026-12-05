@@ -73,4 +73,21 @@
     <string name="push_onchain_channel_name">On-chain</string>
     <string name="push_onchain_channel_description">Historique on-chain mis à jour</string>
     <string name="push_onchain_private_body">Historique on-chain mis à jour</string>
+    <string name="push_endpoint_title">Choisir l’adresse du serveur</string>
+    <string name="push_pairing_endpoint_message">Adresse enregistrée : %1$s\nAdresse du QR : %2$s\n\nL’application ne peut pas vérifier que ces adresses appartiennent à la même instance BOLT12 Pay. Gardez l’adresse enregistrée seulement si vous le savez. Pour une autre instance, utilisez l’adresse du QR. Rien ne change avant votre choix.</string>
+    <string name="push_keep_endpoint">Garder l’adresse</string>
+    <string name="push_use_qr_endpoint">Utiliser l’adresse du QR</string>
+    <string name="push_pairing_key_changed">La clé de couplage a changé. Continuez seulement si vous attendez un nouveau couplage ou une nouvelle instance.</string>
+    <string name="push_change_endpoint_message">Adresse actuelle : %1$s\nNouvelle adresse : %2$s\n\nRéutilisez les identifiants de notification seulement si les deux adresses appartiennent à la même instance BOLT12 Pay. Pour une autre instance, déconnectez le couplage local et couplez à nouveau. Le réglage des commentaires de paiement est conservé.</string>
+    <string name="push_same_instance">Même instance</string>
+    <string name="push_other_instance">Autre instance</string>
+    <string name="push_cancel">Annuler</string>
+    <string name="push_scan_pairing_qr">Scanner le QR de couplage</string>
+    <string name="scanner_hint">Pointez la caméra vers un QR de couplage BOLT12 Pay. Les images restent sur cet appareil.</string>
+    <string name="scanner_invalid">Ce QR de couplage BOLT12 Pay n’est pas pris en charge. Scannez un nouveau code de couplage depuis votre application web.</string>
+    <string name="scanner_permission">L’accès à la caméra est nécessaire. Autorisez-le dans les paramètres Android ou utilisez le lien de couplage existant.</string>
+    <string name="scanner_camera_error">Caméra indisponible. Fermez les autres applications utilisant la caméra et réessayez, ou utilisez le lien de couplage existant.</string>
+    <string name="scanner_retry">Réessayer</string>
+    <string name="scanner_zoom_value">Zoom : %1$s×</string>
+    <string name="scanner_zoom_unavailable">Zoom de la caméra indisponible. Vous pouvez continuer à scanner.</string>
 </resources>

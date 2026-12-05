@@ -73,4 +73,21 @@
     <string name="push_onchain_channel_name">On-Chain</string>
     <string name="push_onchain_channel_description">On-Chain-Verlauf aktualisiert</string>
     <string name="push_onchain_private_body">On-Chain-Verlauf aktualisiert</string>
+    <string name="push_endpoint_title">Serveradresse wählen</string>
+    <string name="push_pairing_endpoint_message">Gespeicherte Adresse: %1$s\nQR-Adresse: %2$s\n\nDie App kann nicht prüfen, ob beide Adressen zu derselben BOLT12-Pay-Instanz gehören. Behalte die gespeicherte Adresse nur, wenn du das weißt. Verwende für eine andere Instanz die QR-Adresse. Bis zu deiner Auswahl bleibt alles unverändert.</string>
+    <string name="push_keep_endpoint">Adresse behalten</string>
+    <string name="push_use_qr_endpoint">QR-Adresse verwenden</string>
+    <string name="push_pairing_key_changed">Der Kopplungsschlüssel hat sich geändert. Fahre nur fort, wenn du eine neue Kopplung oder Instanz erwartest.</string>
+    <string name="push_change_endpoint_message">Aktuelle Adresse: %1$s\nNeue Adresse: %2$s\n\nVerwende die Benachrichtigungs-Zugangsdaten nur weiter, wenn beide Adressen zu derselben BOLT12-Pay-Instanz gehören. Trenne bei einer anderen Instanz die lokale Benachrichtigungskopplung und kopple erneut. Die Einstellung für Zahlungskommentare bleibt erhalten.</string>
+    <string name="push_same_instance">Gleiche Instanz</string>
+    <string name="push_other_instance">Andere Instanz</string>
+    <string name="push_cancel">Abbrechen</string>
+    <string name="push_scan_pairing_qr">Pairing-QR-Code scannen</string>
+    <string name="scanner_hint">Richte die Kamera auf einen BOLT12-Pay-Pairing-QR-Code. Kamerabilder bleiben auf diesem Gerät.</string>
+    <string name="scanner_invalid">Dies ist kein unterstützter BOLT12-Pay-Pairing-QR-Code. Scanne einen neuen Kopplungscode aus deiner Web-App.</string>
+    <string name="scanner_permission">Zum Scannen wird Kamerazugriff benötigt. Erlaube ihn in den Android-Einstellungen oder verwende den bisherigen Kopplungslink.</string>
+    <string name="scanner_camera_error">Kamera nicht verfügbar. Schließe andere Kamera-Apps und versuche es erneut oder verwende den bisherigen Kopplungslink.</string>
+    <string name="scanner_retry">Erneut versuchen</string>
+    <string name="scanner_zoom_value">Zoom: %1$s×</string>
+    <string name="scanner_zoom_unavailable">Kamera-Zoom nicht verfügbar. Du kannst weiterhin scannen.</string>
 </resources>

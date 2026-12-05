@@ -66,7 +66,7 @@ public final class PushServiceImpl extends PushService {
                         payload.optString("device_token"));
 
                 if (deviceToken != null) {
-                    settings.saveDeviceToken(deviceToken);
+                    settings.confirmPairing(payload.optString("pairing_token"), deviceToken);
                     PushApi.reportClient(this);
                 }
                 return;
@@ -96,6 +96,7 @@ public final class PushServiceImpl extends PushService {
             }
 
             if ("onchain_event".equals(type)) {
+                if (!settings.isPaired()) return;
                 String eventId = payload.optString("event_id");
                 String stage = payload.optString("stage");
                 String backend = payload.optString("backend");
@@ -107,7 +108,7 @@ public final class PushServiceImpl extends PushService {
                 return;
             }
 
-            if (!"payment_received".equals(type)) return;
+            if (!"payment_received".equals(type) || !settings.isPaired()) return;
 
             String eventId = payload.optString("event_id");
             if (!settings.rememberEvent(eventId)) return;
@@ -130,7 +131,8 @@ public final class PushServiceImpl extends PushService {
 
     @Override
     public void onUnregistered(String instance) {
-        new PushSettings(this).setLastError(getString(R.string.push_unregistered));
+        PushSettings settings = new PushSettings(this);
+        if (!settings.isPairing()) settings.setLastError(getString(R.string.push_unregistered));
     }
 
     @Override

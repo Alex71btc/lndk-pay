@@ -23,7 +23,8 @@
   "page.title": "BOLT12 Pay",
   "payment.default_description": "Pago Lightning",
   "receive.copy_hint": "Haz clic para copiar",
-  "receive.qr": "QR de recepción predeterminado",
+  "receive.protocol": "Protocolo de la dirección",
+  "receive.qr": "QR de la dirección de recepción predeterminada",
   "receive.title": "Direcciones de recepción predeterminadas",
   "receive.wallet": "Abrir con la cartera",
   "toast.address_copied": "Dirección copiada."

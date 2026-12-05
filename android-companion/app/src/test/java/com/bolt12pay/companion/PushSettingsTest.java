@@ -58,7 +58,7 @@ public final class PushSettingsTest {
         assertTrue("revoke".equals(settings.browserOperation()));
     }
 
-    private SharedPreferences inMemoryPreferences() {
+    static SharedPreferences inMemoryPreferences() {
         Map<String, Object> values = new HashMap<>();
         SharedPreferences.Editor editor =
                 (SharedPreferences.Editor)
@@ -67,7 +67,8 @@ public final class PushSettingsTest {
                                 new Class<?>[] {SharedPreferences.Editor.class},
                                 (proxy, method, arguments) -> {
                                     if ("putBoolean".equals(method.getName())
-                                            || "putString".equals(method.getName())) {
+                                            || "putString".equals(method.getName())
+                                            || "putStringSet".equals(method.getName())) {
                                         values.put((String) arguments[0], arguments[1]);
                                         return proxy;
                                     }
@@ -88,7 +89,7 @@ public final class PushSettingsTest {
                                         (String) arguments[0],
                                         arguments[1]);
                             }
-                            if ("getString".equals(method.getName())) {
+                            if ("getString".equals(method.getName()) || "getStringSet".equals(method.getName())) {
                                 return values.getOrDefault(
                                         (String) arguments[0],
                                         arguments[1]);

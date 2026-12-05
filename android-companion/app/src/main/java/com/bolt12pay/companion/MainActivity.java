@@ -2,6 +2,7 @@ package com.bolt12pay.companion;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -34,12 +35,15 @@ import static org.unifiedpush.android.connector.ConstantsKt.INSTANCE_DEFAULT;
 
 public final class MainActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION_REQUEST = 71;
+    private static final int PAIRING_SCAN_REQUEST = 72;
     private ServerSettings serverSettings;
     private PushSettings pushSettings;
     private boolean pairingUiRequested = false;
     private boolean appResumed = false;
     private boolean autoBrowserHandoff = false;
     private long browserHandoffDeadline = 0L;
+    private AlertDialog endpointDialog;
+    private boolean pairingScannerOpen;
 
     private final Handler browserHandoffHandler =
             new Handler(Looper.getMainLooper());
@@ -78,6 +82,7 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         serverSettings = new ServerSettings(this);
         pushSettings = new PushSettings(this);
+        pushSettings.connection(serverSettings.load());
         handleIntent(getIntent());
     }
 
@@ -107,7 +112,22 @@ public final class MainActivity extends Activity {
         handleIntent(intent);
     }
 
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode!=PAIRING_SCAN_REQUEST) return;
+        pairingScannerOpen=false;
+        if (resultCode!=RESULT_OK || data==null) return;
+        String content=data.getStringExtra(PairingScannerActivity.EXTRA_PAIRING);
+        if (PairingLink.parse(content)==null) {
+            Toast.makeText(this,R.string.scanner_invalid,Toast.LENGTH_LONG).show();
+            return;
+        }
+        // Same entry point as external pairing links, including all endpoint decisions.
+        handleIntent(new Intent(Intent.ACTION_VIEW,Uri.parse(content)));
+    }
+
     private void handleIntent(Intent intent) {
+        if (endpointDialog != null) { endpointDialog.dismiss(); endpointDialog = null; }
         Uri incoming = intent == null ? null : intent.getData();
 
         if (intent != null
@@ -130,23 +150,8 @@ public final class MainActivity extends Activity {
                         ? null
                         : PairingLink.parse(intent.getData().toString());
         if (pairingLink != null) {
-            if (!serverSettings.save(pairingLink.serverUrl)) {
-                showMessageScreen(
-                        getString(R.string.push_pairing_failed_title),
-                        getString(R.string.server_save_error));
-                return;
-            }
-            pushSettings.savePending(
-                    pairingLink.pairingToken,
-                    pairingLink.vapidPublicKey,
-                    Build.MANUFACTURER + " " + Build.MODEL,
-                    pairingLink.browserPairing);
-            pushSettings.setClientInfoSupported(pairingLink.clientInfoSupported);
-            pairingUiRequested = true;
-            autoBrowserHandoff = pairingLink.browserPairing;
-            browserHandoffDeadline = SystemClock.uptimeMillis() + 30000L;
-            beginPushRegistration();
-            scheduleAutoBrowserHandoff();
+            intent.setData(null);
+            choosePairingEndpoint(pairingLink);
             return;
         }
 
@@ -171,6 +176,84 @@ public final class MainActivity extends Activity {
 
         showSettingsScreen(serverUrl == null ? "" : serverUrl);
         refreshExistingPushRegistration();
+    }
+
+    private void choosePairingEndpoint(PairingLink link) {
+        String saved = serverSettings.load();
+        boolean changedKey = saved != null && !pushSettings.vapidPublicKey().isEmpty()
+                && !pushSettings.vapidPublicKey().equals(link.vapidPublicKey);
+        if (!PairingEndpointPolicy.needsConfirmation(saved, link.serverUrl) && !changedKey) {
+            acceptPairing(link, saved == null ? link.serverUrl : saved);
+            return;
+        }
+        autoBrowserHandoff = false;
+        String message = getString(R.string.push_pairing_endpoint_message, saved, link.serverUrl);
+        if (changedKey) message += "\n\n" + getString(R.string.push_pairing_key_changed);
+        endpointDialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.push_endpoint_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.push_keep_endpoint, (dialog, which) -> acceptPairing(link, saved))
+                .setNegativeButton(R.string.push_use_qr_endpoint, (dialog, which) -> acceptPairing(link, link.serverUrl))
+                .setNeutralButton(R.string.push_cancel, (dialog, which) -> showSavedSettings())
+                .setOnCancelListener(dialog -> showSavedSettings())
+                .show();
+    }
+
+    private void showSavedSettings() {
+        String saved = serverSettings.load();
+        showSettingsScreen(saved == null ? "" : saved);
+    }
+
+    private void acceptPairing(PairingLink link, String selectedServer) {
+        String saved = serverSettings.load();
+        boolean retain = PairingEndpointPolicy.canRetainRegistration(saved, selectedServer,
+                pushSettings.vapidPublicKey(), link.vapidPublicKey,
+                pushSettings.isBrowserPairing(), link.browserPairing);
+        if (!serverSettings.save(selectedServer)) {
+            showMessageScreen(getString(R.string.push_pairing_failed_title), getString(R.string.server_save_error));
+            return;
+        }
+        if (!retain && (pushSettings.isPaired() || pushSettings.isPairing())) {
+            UnifiedPush.unregister(this, INSTANCE_DEFAULT);
+        }
+        pushSettings.savePending(link.pairingToken, link.vapidPublicKey,
+                Build.MANUFACTURER + " " + Build.MODEL, link.browserPairing, selectedServer, retain);
+        pushSettings.setClientInfoSupported(link.clientInfoSupported);
+        pairingUiRequested = true;
+        autoBrowserHandoff = link.browserPairing;
+        browserHandoffDeadline = SystemClock.uptimeMillis() + 30000L;
+        beginPushRegistration();
+        scheduleAutoBrowserHandoff();
+    }
+
+    private void chooseSavedEndpoint(String proposed, EditText input) {
+        String saved = serverSettings.load();
+        if (PairingEndpointPolicy.needsConfirmation(saved, proposed)
+                && (pushSettings.isPaired() || pushSettings.isPairing())) {
+            endpointDialog = new AlertDialog.Builder(this)
+                    .setTitle(R.string.push_endpoint_title)
+                    .setMessage(getString(R.string.push_change_endpoint_message, saved, proposed))
+                    .setPositiveButton(R.string.push_same_instance, (dialog, which) -> saveEndpoint(proposed, input, false))
+                    .setNegativeButton(R.string.push_other_instance, (dialog, which) -> saveEndpoint(proposed, input, true))
+                    .setNeutralButton(R.string.push_cancel, null)
+                    .show();
+        } else saveEndpoint(proposed, input, false);
+    }
+
+    private void saveEndpoint(String proposed, EditText input, boolean otherInstance) {
+        if (!serverSettings.save(proposed)) {
+            input.setError(getString(R.string.server_save_error));
+            return;
+        }
+        if (otherInstance) {
+            UnifiedPush.unregister(this, INSTANCE_DEFAULT);
+            pushSettings.clearRegistration();
+        } else pushSettings.rebindServer(proposed); // Explicit same-instance decision above.
+        if (pendingTarget != null) openPaymentForm(proposed, pendingTarget);
+        else {
+            Toast.makeText(this, R.string.server_saved, Toast.LENGTH_SHORT).show();
+            showSettingsScreen(proposed);
+        }
     }
 
     private void beginPushRegistration() {
@@ -332,16 +415,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
 
-                    if (!serverSettings.save(normalized)) {
-                        serverInput.setError(getString(R.string.server_save_error));
-                        return;
-                    }
-                    if (pendingTarget != null) {
-                        openPaymentForm(normalized, pendingTarget);
-                    } else {
-                        Toast.makeText(this, R.string.server_saved, Toast.LENGTH_SHORT).show();
-                        showSettingsScreen(normalized);
-                    }
+                    chooseSavedEndpoint(normalized, serverInput);
                 });
         LinearLayout.LayoutParams buttonParams =
                 new LinearLayout.LayoutParams(
@@ -363,12 +437,12 @@ public final class MainActivity extends Activity {
         } else if (pushSettings.hasPendingBrowserAction()) {
             pushStatus = getString(R.string.push_status_browser_pending);
             pushStatusColor = Color.rgb(247, 147, 26);
-        } else if (pushSettings.isPaired()) {
-            pushStatus = getString(R.string.push_status_enabled);
-            pushStatusColor = Color.rgb(110, 220, 160);
         } else if (pushSettings.isPairing()) {
             pushStatus = getString(R.string.push_status_pairing);
             pushStatusColor = Color.rgb(247, 147, 26);
+        } else if (pushSettings.isPaired()) {
+            pushStatus = getString(R.string.push_status_enabled);
+            pushStatusColor = Color.rgb(110, 220, 160);
         } else {
             pushStatus = getString(R.string.push_status_disabled);
             pushStatusColor = Color.rgb(170, 180, 198);
@@ -403,7 +477,7 @@ public final class MainActivity extends Activity {
         pushButton.setText(
                 pushSettings.hasPendingBrowserAction()
                         ? R.string.push_finish_browser_pairing
-                        : pushSettings.isPaired()
+                        : pushSettings.isPaired() && !pushSettings.isPairing()
                         ? R.string.push_disable
                         : pushSettings.isPairing()
                                 ? R.string.push_retry
@@ -418,7 +492,7 @@ public final class MainActivity extends Activity {
                 ignored -> {
                     if (pushSettings.hasPendingBrowserAction()) {
                         openBrowserAction();
-                    } else if (pushSettings.isPaired()) {
+                    } else if (pushSettings.isPaired() && !pushSettings.isPairing()) {
                         if (pushSettings.isBrowserPairing()) {
                             if (pushSettings.beginBrowserRevoke()) {
                                 openBrowserAction();
@@ -479,6 +553,22 @@ public final class MainActivity extends Activity {
         });
         content.addView(managePairingButton);
 
+        Button scanPairingButton = new Button(this);
+        scanPairingButton.setText(R.string.push_scan_pairing_qr);
+        scanPairingButton.setTextSize(14);
+        scanPairingButton.setTextColor(Color.WHITE);
+        scanPairingButton.setMinHeight(dp(40));
+        GradientDrawable scanBackground = new GradientDrawable();
+        scanBackground.setColor(Color.rgb(40,55,78));
+        scanBackground.setCornerRadius(dp(14));
+        scanPairingButton.setBackground(scanBackground);
+        scanPairingButton.setOnClickListener(ignored -> {
+            if (pairingScannerOpen) return;
+            pairingScannerOpen=true;
+            startActivityForResult(new Intent(this,PairingScannerActivity.class),PAIRING_SCAN_REQUEST);
+        });
+        content.addView(scanPairingButton);
+
         if (pushSettings.isBrowserPairing()
                 && pushSettings.isPairing()
                 && !pushSettings.hasPendingBrowserAction()) {
@@ -520,8 +610,9 @@ public final class MainActivity extends Activity {
 
     private void openBrowserAction() {
         String serverUrl = serverSettings.load();
+        PushSettings.Connection connection = pushSettings.connection(serverUrl);
 
-        if (serverUrl == null
+        if (connection == null
                 || !pushSettings.isBrowserPairing()
                 || !pushSettings.hasPendingBrowserAction()) {
             Toast.makeText(
@@ -559,6 +650,7 @@ public final class MainActivity extends Activity {
             }
             String encrypted = BrowserPairingEnvelope.encrypt(
                     payload.toString(), pushSettings.vapidPublicKey());
+            if (!pushSettings.isCurrent(connection)) return;
 
             Uri uri = Uri.parse(
                     serverUrl

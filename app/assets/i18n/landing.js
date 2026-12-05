@@ -25,7 +25,8 @@ window.Bolt12I18n.register("landing", {
     "page.title": "BOLT12 Pay",
     "payment.default_description": "Lightning-Zahlung",
     "receive.copy_hint": "Zum Kopieren anklicken",
-    "receive.qr": "Standard-Empfangs-QR",
+    "receive.protocol": "Adressprotokoll",
+    "receive.qr": "QR der Standard-Empfangsadresse",
     "receive.title": "Standard-Empfangsadressen",
     "receive.wallet": "Mit Wallet öffnen",
     "toast.address_copied": "Adresse kopiert."
@@ -55,7 +56,8 @@ window.Bolt12I18n.register("landing", {
     "page.title": "BOLT12 Pay",
     "payment.default_description": "Lightning payment",
     "receive.copy_hint": "Click to copy",
-    "receive.qr": "Standard receiving QR",
+    "receive.protocol": "Address protocol",
+    "receive.qr": "Standard receiving address QR",
     "receive.title": "Standard receiving addresses",
     "receive.wallet": "Open with wallet",
     "toast.address_copied": "Address copied."
@@ -85,7 +87,8 @@ window.Bolt12I18n.register("landing", {
     "page.title": "BOLT12 Pay",
     "payment.default_description": "Pago Lightning",
     "receive.copy_hint": "Haz clic para copiar",
-    "receive.qr": "QR de recepción predeterminado",
+    "receive.protocol": "Protocolo de la dirección",
+    "receive.qr": "QR de la dirección de recepción predeterminada",
     "receive.title": "Direcciones de recepción predeterminadas",
     "receive.wallet": "Abrir con la cartera",
     "toast.address_copied": "Dirección copiada."
@@ -115,7 +118,8 @@ window.Bolt12I18n.register("landing", {
     "page.title": "BOLT12 Pay",
     "payment.default_description": "Paiement Lightning",
     "receive.copy_hint": "Cliquer pour copier",
-    "receive.qr": "QR de réception par défaut",
+    "receive.protocol": "Protocole de l’adresse",
+    "receive.qr": "QR de l’adresse de réception par défaut",
     "receive.title": "Adresses de réception par défaut",
     "receive.wallet": "Ouvrir avec le portefeuille",
     "toast.address_copied": "Adresse copiée."
@@ -145,7 +149,8 @@ window.Bolt12I18n.register("landing", {
     "page.title": "BOLT12 Pay",
     "payment.default_description": "Płatność Lightning",
     "receive.copy_hint": "Kliknij, aby skopiować",
-    "receive.qr": "Domyślny kod QR do odbioru",
+    "receive.protocol": "Protokół adresu",
+    "receive.qr": "QR domyślnego adresu do odbioru",
     "receive.title": "Domyślne adresy do odbioru",
     "receive.wallet": "Otwórz w portfelu",
     "toast.address_copied": "Skopiowano adres."

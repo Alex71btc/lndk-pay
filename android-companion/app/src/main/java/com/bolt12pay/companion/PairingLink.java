@@ -25,11 +25,13 @@ final class PairingLink {
     }
 
     static PairingLink parse(String raw) {
-        if (raw == null) return null;
+        if (raw == null || raw.length() > 4096) return null;
         try {
             URI uri = new URI(raw);
             if (!"bolt12pay".equalsIgnoreCase(uri.getScheme())) return null;
             if (!"pair".equalsIgnoreCase(uri.getHost())) return null;
+            if (uri.getUserInfo() != null || uri.getPort() != -1 || uri.getFragment() != null) return null;
+            if (uri.getPath() != null && !uri.getPath().isEmpty() && !"/".equals(uri.getPath())) return null;
             Map<String, String> query = parseQuery(uri.getRawQuery());
             String serverUrl = ServerUrl.normalize(query.get("server"));
             String token = query.get("token");
@@ -41,7 +43,7 @@ final class PairingLink {
             }
             return new PairingLink(
                     serverUrl, token, vapid, "browser".equals(mode), "1".equals(query.get("client_info")));
-        } catch (URISyntaxException error) {
+        } catch (URISyntaxException | IllegalArgumentException error) {
             return null;
         }
     }
@@ -54,7 +56,7 @@ final class PairingLink {
             if (separator <= 0) continue;
             String key = decode(item.substring(0, separator));
             String value = decode(item.substring(separator + 1));
-            values.putIfAbsent(key, value);
+            if (values.putIfAbsent(key, value) != null) throw new IllegalArgumentException("Duplicate pairing field");
         }
         return values;
     }

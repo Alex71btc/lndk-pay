@@ -285,7 +285,7 @@ Bolt12I18n.use("intent");
 
         function normalizeLightningTarget(raw) {
           let value = String(raw || "").trim();
-          value = value.replace(/^lightning:\/\/?/i, "");
+          value = value.replace(/^lightning:(?:\/\/)?/i, "");
           if (!value || value.length > MAX_TARGET_LENGTH) return "";
           if (isLightningAddress(value)) return value;
           if (!/^[a-zA-Z0-9]+$/.test(value)) return "";
