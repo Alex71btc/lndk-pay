@@ -109,3 +109,13 @@ details.section.sharedTool[open] > summary { margin-bottom: 12px; }
 @media (max-width: 560px) {
   .historyOfferFields { grid-template-columns: minmax(0, 1fr); }
 }
+
+.sharedToolsHeading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.sharedToolsHeading .lightningToolsIcon {
+  width: 24px;
+  height: 24px;
+}

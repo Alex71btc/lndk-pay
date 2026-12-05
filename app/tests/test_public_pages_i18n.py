@@ -92,7 +92,8 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200)
             page = self.check_catalog(response, "landing")
             self.assertIn('<title data-i18n="page.title">BOLT12 Pay</title>', response.text)
-            self.assertRegex(response.text, r'<h1 id="landingTitle"[^>]*>BOLT12 Pay</h1>')
+            self.assertRegex(response.text,
+                             r'<h1 id="landingTitle"[^>]*><span aria-hidden="true">⚡</span> Lightning Payments · BOLT12 Pay</h1>')
             self.assertIn('Self-hosted Lightning addresses, payments, Nostr identity and Zaps.</span><br', response.text)
             logo = next(node for tag, node in page.tags if tag == "img" and node.get("data-i18n-alt") == "brand.logo")
             self.assertEqual(logo["src"], "/assets/icon.png")

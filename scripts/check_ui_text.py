@@ -22,7 +22,7 @@ ATTRIBUTES = ("aria-label", "title", "placeholder", "alt")
 VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 # Product names, units, protocol identifiers, and literal documentation examples.
 TECHNICAL = {
-    "BOLT12 Pay", "BOLT12", "BOLT11", "BIP353", "LNURL", "LND", "Phoenixd", "NWC", "Nostr", "Kraken", "Coinbase", "CoinGecko",
+    "BOLT12 Pay", "Lightning Payments · BOLT12 Pay", "BOLT12", "BOLT11", "BIP353", "LNURL", "LND", "Phoenixd", "NWC", "Nostr", "Kraken", "Coinbase", "CoinGecko",
     "BOLT12 Pay Server", "⚡ Lightning BOLT12 Pay", "bolt12",
     "WebLN", "Cloudflare", "Umbrel", "StartOS", "DNS", "TXT", "HTTPS", "QR",
     "sats", "sat", "sat/vB", "msat", "msats", "BTC", "EUR", "USD", "lnbc...", "lno...", "lnurl1...",

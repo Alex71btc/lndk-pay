@@ -91,7 +91,7 @@ address.
 - Use overlapping squares for copying node IDs, with a translated hover label.
   Lead the compact Wallet title with its backend logo/name and give image import a gallery
   icon, short caption and full tooltip. Open and focus the latest transaction
-  from a submitted payment with a read-only "View in activity" action.
+  from a submitted payment with a read-only "View in On-chain History" action.
 
 - Start fee increases from unconfirmed on-chain history entries, with a frozen
   review and explicit confirmation. LND uses a verified own output for CPFP or
@@ -119,7 +119,7 @@ address.
   without uploading the image or requiring camera access. Reuse the same
   Bitcoin/Lightning routing and keep image selection available after camera errors.
 - Show accepted Phoenixd splice-outs immediately with their destination and TXID,
-  including a labelled transfer in Lightning activity. Report known withdrawal
+  including a labelled transfer in Lightning History. Report known withdrawal
   fees and check block confirmations at the selected explorer. Show browser
   notices for an accepted withdrawal and a newly observed confirmation.
 - Import a public Root CA for a saved local HTTPS explorer, including StartOS.
@@ -174,7 +174,7 @@ address.
   to the on-chain form; preserve exact amounts and existing uncertain payments.
   Name the separate Lightning form explicitly and show progress on status checks.
 - Make StartOS certificate setup visible next to local HTTPS explorer URLs,
-  with a direct import action and certificate-error guidance in on-chain activity.
+  with a direct import action and certificate-error guidance in On-chain History.
   Show a compact saved-certificate state after import.
 - Describe spent deposits with unavailable historical channel proof without
   suggesting that a link is still being established; do not infer splice success.
@@ -269,7 +269,7 @@ Matt Hill for developing the security fixes.
   while disabling unavailable LNURL and BOLT11 fallbacks. Optionally hide those
   public alias pages while the connection is deactivated.
 - Remove Phoenixd credentials from Setup and choose whether to keep the local
-  Lightning Activity history. Reconnecting the same node restores its wallet
+  Lightning History. Reconnecting the same node restores its wallet
   bindings.
 - Optionally remove a Phoenixd wallet's local offers and alias pages along
   with their matching Cloudflare BIP353 records. Report DNS records that need
@@ -287,7 +287,7 @@ Matt Hill for developing the security fixes.
 
 ### Fixed
 
-- Import existing Phoenixd payments into Lightning Activity without sending
+- Import existing Phoenixd payments into Lightning History without sending
   historical Android Companion notifications. Incoming payments settled after
   the wallet is attached can still notify during the initial sync.
 - On upgrade, cancel pending or retrying historical Phoenixd deliveries left
@@ -317,14 +317,14 @@ Matt Hill for developing the security fixes.
   dismissing the dialog and refresh verification after alias changes.
 - Import Phoenixd payment history alongside LND history, preserving the wallet
   and direction of each transaction.
-- Filter Lightning Activity by wallet and export the selected wallets and date
+- Filter Lightning History by wallet and export the selected wallets and date
   range as CSV. Preserve both sides of payments between wallets.
 - Preview BOLT12 minimum amounts locally and suggest them in an empty Pay amount
   field. Distinguish offer minimums from exact LNURL amounts; keep user-entered
   amounts and do not guess currency, quantity or conflicting protocol amounts.
 - Show the receiving backend consistently in browser receipt toasts and include
   its family in encrypted Companion push messages. Android Companion 1.1.4 displays the receiving backend and
-  opens the matching payment directly in Lightning Activity.
+  opens the matching payment directly in Lightning History.
 
 ### Fixed
 
@@ -376,7 +376,7 @@ Matt Hill for developing the security fixes.
 
 - Android Companion 1.1.4 with payment-specific notification deep links,
   automatic transaction highlighting and preserved full history.
-- Wallet filters and date-based CSV export in Lightning Activity.
+- Wallet filters and date-based CSV export in Lightning History.
 - Improved Setup layout with backend selection first.
 - Live-tested Phoenixd-only, LND and dual-backend operation.
 - Existing Umbrel installations retain their LND integration;
@@ -398,10 +398,10 @@ Matt Hill for developing the security fixes.
 ### Added
 
 - Show incoming-payment notifications across Pay, Setup and Console, with a
-  direct link to the matching Lightning Activity entry.
+  direct link to the matching Lightning History entry.
 - Show read-only incoming and outgoing balances for active LND channels,
   including total capacity, peer aliases and public keys.
-- Add a Lightning Activity shortcut to the Pay action bar.
+- Add a Lightning History shortcut to the Pay action bar.
 
 ### Improved
 
@@ -419,8 +419,8 @@ Matt Hill for developing the security fixes.
 
 - Show deduplicated incoming-payment alerts with amount, payment category and
   optional comment in the authenticated Pay PWA, and open the matching
-  Lightning Activity entry when an alert is selected.
-- Copy the numeric sat value from Lightning Activity by tapping, clicking or
+  Lightning History entry when an alert is selected.
+- Copy the numeric sat value from Lightning History by tapping, clicking or
   using the keyboard on an amount.
 
 ### Fixed
@@ -468,7 +468,7 @@ Matt Hill for developing the security fixes.
 
 ### Improved
 
-- Open Android notification settings and Lightning Activity directly
+- Open Android notification settings and Lightning History directly
   from the Companion, preserving the intended destination after login.
 - Add dedicated SVG icons for Zap and Android notifications.
 - Preserve device pairing and pending notifications across restarts.
@@ -511,19 +511,19 @@ Matt Hill for developing the security fixes.
 
 ### Added
 
-- Reuse supported outgoing payment targets from Lightning Activity directly in
+- Reuse supported outgoing payment targets from Lightning History directly in
   the Pay form, including Lightning/BIP353 addresses, BOLT12 offers, LNURL-pay
   strings and Keysend pubkeys when present in stored history. Never offer
   single-use BOLT11 invoices, hashes or unrelated technical identifiers.
 
 ### Changed
 
-- Expand and refresh Lightning Activity automatically after a successful
+- Expand and refresh Lightning History automatically after a successful
   payment while retaining the Last Payment Result view.
 - Reset amount and payer note when reusing a historical target. Require an
   explicit new payment action; no automatic repeat payment.
 - Avoid opening the Android soft keyboard after automatic target insertion from
-  contacts, clipboard, payment links and Lightning Activity, and dismiss it
+  contacts, clipboard, payment links and Lightning History, and dismiss it
   after successful payments. Manual typing and clipboard fallback stay intact.
 - Open the contacts picker on Android without focusing Search Contacts or
   displaying the soft keyboard. Preserve desktop search autofocus and mobile
@@ -589,7 +589,7 @@ Matt Hill for developing the security fixes.
 
 ### Added
 
-- Show incoming BOLT12 payer notes in Lightning Activity separately from the
+- Show incoming BOLT12 payer notes in Lightning History separately from the
   offer memo. Preserve Unicode, emojis and line breaks without application-level
   truncation, and include notes in activity search.
 - Persist received notes by payment hash before returning the payable invoice,

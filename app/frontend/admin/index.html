@@ -32,7 +32,7 @@
     </script>
     <meta name="theme-color" content="#0f172a" />
     <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=57"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=60"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -1355,17 +1355,18 @@
 
     </style>
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
-<link rel="stylesheet" href="/assets/channel-liquidity.css?v=2">
-<script defer src="/assets/channel-liquidity.js?v=4"></script>
+<link rel="stylesheet" href="/assets/channel-liquidity.css?v=3">
+<script defer src="/assets/channel-liquidity.js?v=6"></script>
 <script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
-    <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=20" defer></script>
+    <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=22" defer></script>
     <link rel="stylesheet" href="/assets/wallet.css?v=44">
-    <script src="/assets/wallet.js?v=55" defer></script>
+    <script src="/assets/wallet.js?v=57" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
-<link rel="stylesheet" href="/assets/shared-tool-cards.css?rev=2">
+<link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp5a3-icons2">
 <script defer src="/assets/header-nav.js?v=1"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
+  <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2">
 </head>
   <body>
 
@@ -1394,7 +1395,7 @@
           </nav>
         </div>
         <div
-          class="headerRow"
+          class="headerRow managerHeadingRow"
           style="
             display: flex;
             align-items: center;
@@ -1430,13 +1431,14 @@
               "
             />
           </a>
-          <h1 data-i18n="title.app_wallet" style="margin: 0; line-height: 1.1">Wallet Manager</h1>
+          <h1 class="managerPageTitle" data-i18n="title.app_wallet">Wallet Manager</h1>
         </div>
       </div>
-      <div class="sub">
-        <span data-i18n="hint.top_intro"
+      <div class="sub managerDescriptionRow">
+        <span class="managerDescription" data-i18n="hint.top_intro"
           >Manage your Bitcoin and Lightning payments, offers and connected wallets.</span
         >
+        <a class="btn secondary btn-compact walletToolsShortcut managerHeaderShortcut lightningToolsShortcut" href="#walletToolsTitle"><span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span><span data-i18n="nav.more_tools"></span></a>
       </div>
       <aside id="companionUpdateNotice" class="companionUpdateNotice" role="status" aria-live="polite" hidden></aside>
       <section class="section walletOverview" id="walletOverview" aria-labelledby="walletTitle">
@@ -1469,7 +1471,7 @@
           <div class="row walletActions" id="walletOnchainActions" hidden>
             <fieldset class="backendActionGate" data-backend-required disabled><button type="button" class="secondary" id="walletReceive" data-i18n="wallet.receive">Receive</button></fieldset>
             <fieldset class="backendActionGate" data-backend-required disabled><button type="button" class="secondary" id="walletSend" data-i18n="wallet.send">Send on-chain</button></fieldset>
-            <button type="button" class="secondary" id="walletActivity"><span class="walletChainMark" aria-hidden="true"></span><span data-i18n="wallet.activity">On-chain activity</span></button>
+            <button type="button" class="secondary" id="walletActivity"><span class="walletChainMark" aria-hidden="true"></span><span data-i18n="wallet.activity">On-chain History</span></button>
           </div>
           <details class="walletDetails" id="walletDetails">
             <summary data-i18n="wallet.details">Details</summary>
@@ -1727,7 +1729,7 @@
           <div class="payBackendTools">
         <button class="secondary activityShortcut" id="activityShortcutBtn" type="button">
           <img src="/assets/icons/bolt.svg" alt="" aria-hidden="true">
-          <span data-i18n="title.lightning_activity">Lightning Activity</span>
+          <span data-i18n="title.lightning_activity">Lightning History</span>
         </button>
           </div>
           <div class="row payPrimaryActions">
@@ -1839,7 +1841,7 @@
           <span data-i18n="nav.console">Lightning Address Manager</span>
         </button>
         <a class="btn secondary" href="/app?setup=1"><span data-i18n="backend.setup">Setup</span></a>
-        <a class="btn secondary walletToolsShortcut" href="#walletToolsTitle" data-i18n="nav.more_tools"></a>
+        <a class="btn secondary walletToolsShortcut lightningToolsShortcut" href="#walletToolsTitle"><span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span><span data-i18n="nav.more_tools"></span></a>
       </div>
 
       <div class="midGrid">
@@ -1921,6 +1923,10 @@
         </section>
       </div>
 
+      <section class="walletToolsArea" aria-labelledby="walletToolsTitle">
+      <h2 class="sharedToolsHeading" id="walletToolsTitle" tabindex="-1"><span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span><span data-i18n="nav.more_tools"></span></h2>
+      <div class="managerTools">
+
       <details class="section" id="txHistorySection">
         <summary>
           <span class="sectionTitle">
@@ -1931,7 +1937,7 @@
               aria-hidden="true"
             />
             <span data-i18n="title.lightning_activity">
-              Lightning Activity
+              Lightning History
             </span>
           </span>
         </summary>
@@ -1990,7 +1996,7 @@
 
 
       <details class="section" id="onchainActivitySection">
-        <summary><span class="sectionTitle"><span class="sectionIcon walletChainMark" aria-hidden="true"></span><span data-i18n="wallet.activity">On-chain activity</span></span></summary>
+        <summary><span class="sectionTitle"><span class="sectionIcon walletChainMark" aria-hidden="true"></span><span data-i18n="wallet.activity">On-chain History</span></span></summary>
 
         <div id="walletActivityBackendPicker"
              class="walletActivityBackendPicker"
@@ -2052,9 +2058,6 @@
         <div id="walletActivityList" class="historyList" aria-live="polite"></div>
       </details>
 
-      <section class="walletToolsArea" aria-labelledby="walletToolsTitle">
-      <h2 class="sharedToolsHeading" id="walletToolsTitle" tabindex="-1" data-i18n="nav.more_tools"></h2>
-      <div class="managerTools">
       <!-- wallet-tool:offers -->
       <details data-i18n-scope="pay" class="section sharedTool" id="walletTools">
       <summary>
@@ -3241,13 +3244,17 @@
       </div>
 
 
-      <details class="section" id="liquiditySection">
+      <details class="section" id="liquiditySection" hidden>
         <summary>
           <span class="sectionTitle">
             <img src="/assets/icons/channel-liquidity.svg" class="sectionIcon" alt="" aria-hidden="true">
             <span data-i18n="liquidity.title">Channel Liquidity</span>
           </span>
         </summary>
+        <div class="liquidityBackend">
+          <img src="/assets/backend-icons/lnd.svg?v=5"
+               width="28" height="16" alt="LND">
+        </div>
         <div id="liquidityContent" role="status"></div>
         <p class="liquidityNote" data-i18n="liquidity.note"></p>
       </details>
@@ -6931,7 +6938,7 @@
             cache: "no-store",
           });
           if (!response.ok || !response.headers.get("content-type")?.startsWith("text/csv")) {
-            throw new Error("Activity export failed");
+            throw new Error("Lightning History export failed");
           }
 
           const transfersPartial =
@@ -8544,25 +8551,9 @@
       });
 
 
-      document.getElementById('liquiditySection').addEventListener('toggle', async (event) => {
-        if (!event.target.open) return;
-        const content = document.getElementById('liquidityContent');
-        content.textContent = window.__t('liquidity.loading');
-        try {
-          const response = await fetch('/api/liquidity', {credentials:'same-origin', cache:'no-store'});
-          if ([401, 403].includes(response.status)) throw new Error('session_expired');
-          if (!response.ok) throw new Error('unavailable');
-          const data = await response.json();
-          window.Bolt12ChannelLiquidity.render(content, data.channels, data.local_alias);
-        } catch (error) {
-          content.textContent = error.message === 'session_expired'
-            ? window.__t('liquidity.session_expired') : window.__t('liquidity.unavailable');
-        }
-      });
-
-      window.addEventListener('i18n:language-changed', () => {
-        const section = document.getElementById('liquiditySection');
-        if (section.open) section.dispatchEvent(new Event('toggle'));
+      document.addEventListener('DOMContentLoaded', () => {
+        window.Bolt12ChannelLiquidity.init(
+          document.getElementById('liquiditySection'), document.getElementById('liquidityContent'));
       });
 
       function openPaySection(sectionId) {

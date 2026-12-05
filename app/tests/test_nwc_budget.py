@@ -491,6 +491,44 @@ class RuntimeBudgetTests(BudgetFixture, unittest.IsolatedAsyncioTestCase):
         client.get_outgoing.assert_not_awaited()
         self.assertEqual(self.rows()[0]['state'], 'reserved')
 
+    async def test_phoenix_pause_resume_retains_uncertain_payments_and_reconciles_without_resend(self):
+        client = await self.prepare_phoenix_reservation()
+        self.cfg['lightning_backend']['active'] = PHOENIX
+        owner.save_tx_history_item({
+            'backend_id': PHOENIX, 'payment_hash': HASH, 'direction': 'outgoing',
+            'type': 'payment', 'amount_sat': 6000, 'status': 'pending', 'raw_json': {},
+        })
+        with owner._db_conn() as db:
+            db.execute("""INSERT INTO wallet_intents VALUES (
+                'splice','splice-request',?,'fingerprint','broadcast',0,0,'{}',?,NULL)""",
+                (PHOENIX, '34' * 32))
+        from tests.test_lightning_backends import request
+        def save(cfg):
+            self.cfg = copy.deepcopy(cfg)
+        with (patch.object(owner, 'require_pay_auth'), patch.object(owner, '_require_csrf'),
+              patch.object(owner, 'save_config', side_effect=save),
+              patch.object(owner, '_start_wallet_workers'),
+              patch.object(owner, '_delete_phoenixd_publications', side_effect=AssertionError('DNS cleanup'))):
+            await owner.manage_phoenix_connection(owner.PhoenixConnectionAction(
+                action='pause', backend_id=PHOENIX), request())
+            await runtime.reconcile_nwc_budgets()
+            client.get_outgoing.assert_not_awaited()
+            self.assertEqual(self.rows()[0]['state'], 'reserved')
+            self.assertEqual(owner.list_tx_history()[0]['status'], 'pending')
+            self.assertEqual(self.cfg['public_receiving_backend_id'], PHOENIX)
+            instance = self.cfg['lightning_backend']['phoenixd']
+            self.assertTrue(instance['paused'])
+            await owner.manage_phoenix_connection(owner.PhoenixConnectionAction(
+                action='resume', backend_id=PHOENIX, revision=instance.get('revision')), request())
+        client.get_outgoing.return_value = {'paymentHash': HASH, 'isPaid': True, 'preimage': PREIMAGE}
+        await runtime.reconcile_nwc_budgets()
+        await runtime.reconcile_nwc_budgets()
+        self.assertEqual(self.rows()[0]['state'], 'settled')
+        self.assertEqual(self.store.summary(self.item)['spent_sat'], 6000)
+        self.pay.assert_not_awaited()
+        with owner._db_conn() as db:
+            self.assertEqual(db.execute('SELECT status FROM wallet_intents').fetchone()[0], 'broadcast')
+
     async def test_history_deletion_refuses_reserved_phoenix_data(self):
         await self.prepare_phoenix_reservation()
         from fastapi import HTTPException

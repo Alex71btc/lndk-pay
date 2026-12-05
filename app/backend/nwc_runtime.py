@@ -906,7 +906,7 @@ async def _handle_pay_invoice_request(
         _log(f"request {_short_identifier(event_id)} payment stopped: {type(exc).__name__}")
         await _send_nwc_error(ws, event, "PAYMENT_FAILED",
             str(exc.detail) if isinstance(exc, PaymentRejected) else
-            "Payment outcome unknown. Budget remains reserved; do not resend. Check Lightning Activity.")
+            "Payment outcome unknown. Budget remains reserved; do not resend. Check Lightning History.")
         return
 
     result = _build_pay_invoice_result(pay_result)

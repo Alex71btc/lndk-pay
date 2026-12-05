@@ -64,8 +64,7 @@ Freigabe uncommitted; keine Zahlungen, produktiven DNS-Änderungen oder Releases
 
 Aufgeklappte On-Chain-Transaktionen laden den Vergleich nach Bedarf, für LND und
 Phoenixd sowie beim Öffnen einer einzelnen Transaktion. Währung, bevorzugte
-Kursquelle, erlaubte Ersatzquellen und persistenter Kurscache sind mit Lightning
-Activity identisch. Historischer Wert, aktueller Gegenwert und Differenz in Fiat
+Kursquelle, erlaubte Ersatzquellen und persistenter Kurscache sind mit dem Lightning-Verlauf identisch. Historischer Wert, aktueller Gegenwert und Differenz in Fiat
 und Prozent verwenden jeweils denselben gemeldeten Sat-Betrag.
 
 Der historische Kurs ist ein UTC-Tagesreferenzwert (`daily_open` oder
@@ -169,7 +168,7 @@ Auf einer isolierten Testinstanz, zunächst ohne reale Zahlung und ohne DNS-Änd
 4. Kombinierten URI prüfen: beide Wege und Beträge sichtbar; Abbrechen tut
    nichts, Lightning-Auswahl füllt nur das Feld, On-Chain öffnet nur die Maske.
    Backend-Wechsel während einer laufenden Anfrage darf kein altes Ziel öffnen.
-5. On-Chain-Aktivität beider Wallets: historische/current Werte, Differenzen,
+5. On-Chain-Verlauf beider Wallets: historische/current Werte, Differenzen,
    negative Differenz, Nullbetrag, fehlender Kurs und Wechsel von Währung/Quelle;
    CSV-Zeile mit derselben Transaktion vergleichen.
 6. Alle fünf Sprachen durchschalten, während eine Rechnung und Formularwerte

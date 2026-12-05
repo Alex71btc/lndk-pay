@@ -3246,7 +3246,7 @@ def _record_lnd_submission(attempt, *, unique_offer=False, node_id=None, network
                 AND status IN ('settled','pending') AND payment_hash=?""",
                 (lightning_backends.LND_ID, attempt["payment_hash"])).fetchone()
         if previous:
-            raise HTTPException(409, "Payment already submitted. Check Lightning Activity before retrying.")
+            raise HTTPException(409, "Payment already submitted. Check Lightning History before retrying.")
         conn.execute("""INSERT INTO tx_history (backend_id, direction, payment_hash, type, method,
             counterparty, origin, amount_sat, status, memo, identifier, created_at, raw_json)
             VALUES (?, 'outgoing', ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
@@ -3325,7 +3325,7 @@ async def _send_lnd_payment(attempt, destination, headers, payload, *, legacy=Fa
         raise PaymentRejected(400, "Selbstzahlungen sind nicht erlaubt.")
 
     payment_hash = attempt["payment_hash"]
-    unknown = "LND payment outcome unknown. Check Lightning Activity before retrying."
+    unknown = "LND payment outcome unknown. Check Lightning History before retrying."
     async with httpx.AsyncClient(timeout=LND_REST_TIMEOUT, verify=_lnd_rest_verify_setting()) as client:
         _record_lnd_submission(attempt, node_id=node_id, network=_lnd_network(info))
         try:
@@ -5225,11 +5225,21 @@ def _queue_wallet_payment_notification(item, previous, push_start_ms):
 
 
 @app.get("/api/lightning-backend")
-async def get_lightning_backend(request: StarletteRequest):
+async def get_lightning_backend(request: StarletteRequest, probe: bool = True, probe_backend: str | None = None):
     require_pay_auth(request)
     cfg = load_config()
     settings = _backend_setup_state(cfg)
+    # Lifecycle watchers need only persisted state, including while every
+    # backend is paused. Do not turn those display reads into node probes.
+    if not probe:
+        return JSONResponse(settings, headers=_no_store_headers())
     instance = lightning_backends.connected_phoenixd(cfg)
+    if probe_backend is not None and probe_backend not in {
+        lightning_backends.LND_ID, (instance or {}).get('id'),
+    }:
+        raise HTTPException(400, 'Unknown backend probe target.')
+    probe_lnd_selected = probe_backend in (None, lightning_backends.LND_ID)
+    probe_phoenix_selected = probe_backend is None or bool(instance and probe_backend == instance['id'])
 
     async def reachable(probe):
         try:
@@ -5242,12 +5252,12 @@ async def get_lightning_backend(request: StarletteRequest):
         _lnd_node_id(await _lnd_getinfo())
 
     async def probe_phoenix():
-        if instance:
+        if instance and probe_phoenix_selected:
             return await reachable(lightning_backends.checked_client(instance))
         return False
 
     async def lnd_reachable():
-        if settings["lnd_enabled"]:
+        if settings["lnd_enabled"] and probe_lnd_selected:
             return await reachable(probe_lnd())
         return False
 
@@ -5255,8 +5265,10 @@ async def get_lightning_backend(request: StarletteRequest):
     latest = load_config()
     if lightning_backends.state(latest) != lightning_backends.state(cfg):
         return JSONResponse(_backend_setup_state(latest), headers=_no_store_headers())
-    settings["lnd_reachable"] = lnd_online
-    settings["phoenixd_reachable"] = phoenix_online
+    if probe_lnd_selected:
+        settings["lnd_reachable"] = lnd_online
+    if probe_phoenix_selected:
+        settings["phoenixd_reachable"] = phoenix_online
     return JSONResponse(settings, headers=_no_store_headers())
 
 
@@ -5722,7 +5734,7 @@ async def manage_lnd_connection(payload: LndConnectionAction, request: Starlette
                     raise _lnd_setup_error("payments", "LND payment verification timed out. Retry when the node is responsive.",
                                            message_key="lnd_error_payment_check") from None
                 if _pending_lnd_payments():
-                    raise _lnd_setup_error("payments", "Resolve pending or unconfirmed LND payments in Activity before deactivation.")
+                    raise _lnd_setup_error("payments", "Resolve pending or unconfirmed LND payments in Lightning History before deactivation.")
                 await _assert_lnd_coins_unlocked()
                 try:
                     _confirm_lnd_bindings(payload.bindings)
@@ -6107,25 +6119,29 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
 
 
 @app.get("/api/setup/config")
-def get_setup_config(request: StarletteRequest):
+def get_setup_config(request: StarletteRequest, response: Response = None):
     authenticated_setup = _is_pay_ui_enabled()
     if authenticated_setup:
         require_pay_auth(request)
+    if response is not None:
+        response.headers.update(_no_store_headers())
 
     cfg = load_config()
-    # The browser never needs the password hash; keep it out of script reach.
-    cfg.pop("ui_password_hash", None)
-    cfg.pop("purged_payment_alias_digests", None)
-    for field in NOSTR_SECRET_FIELDS:
-        cfg.pop(field, None)
-    cfg['bip353_base_domain'] = get_bip353_base_domain()
-    cfg["receiving_addresses"] = _manager_receiving_addresses(cfg)
+    # This is a settings view, never an export of the server configuration.
+    # In particular, a hidden Setup panel must not receive saved credentials.
+    result = {key: cfg.get(key, "") for key in (
+        "public_bolt12_address", "public_lnurl_address", "lnurl_base_domain",
+        "lnurl_base_url", "payment_mode", "dns_mode", "public_receiving_backend_id",
+    )}
+    cf = _saved_cloudflare_config(cfg)
+    result["cloudflare"] = {key: cf[key] for key in ("enabled", "zone_name", "zone_id")}
+    result["cloudflare"]["api_token_set"] = bool(cf["api_token"])
+    result['bip353_base_domain'] = get_bip353_base_domain()
+    result["receiving_addresses"] = _manager_receiving_addresses(cfg)
     if authenticated_setup:
-        cfg["address_privacy"] = _address_privacy(cfg)
-    else:
-        cfg.pop("address_privacy", None)
-    cfg["lightning_backend"] = lightning_backends.public_state(cfg)
-    return cfg
+        result["address_privacy"] = _address_privacy(cfg)
+    result["lightning_backend"] = lightning_backends.public_state(cfg)
+    return result
 
 
 def _manager_receiving_addresses(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -6306,7 +6322,9 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
         "enabled": bool(cf.get("enabled")) or dns_mode == "cloudflare",
         "zone_name": str(cf.get("zone_name", "")).strip().lower().rstrip("."),
         "zone_id": str(cf.get("zone_id", "")).strip(),
-        "api_token": str(cf.get("api_token", "")).strip(),
+        # Empty/omitted means unchanged, like the existing Phoenixd settings.
+        # Never round-trip the saved token through a browser password field.
+        "api_token": str(cf.get("api_token") or "").strip() or previous_cloudflare_config["api_token"],
     }
     cfg["cloudflare"] = cloudflare_config
 
@@ -6571,12 +6589,12 @@ async def _submit_lnd_offer(offer, amount_sat, payer_note=None, target=None):
             r"BUILD_UIR_FAILURE|SIGN_ERROR|DERIVE_KEY_FAILURE)\):", str(exc.detail)
         )
         if not preflight:
-            raise HTTPException(409, "LND payment outcome unknown. Check Activity before retrying.") from None
+            raise HTTPException(409, "LND payment outcome unknown. Check Lightning History before retrying.") from None
         _finish_lnd_submission(attempt["payment_hash"], "failed", {"lndk_rejection": preflight[1]})
         raise
 
     if "Successfully paid for offer!" not in raw.splitlines():
-        raise HTTPException(409, "LNDK did not confirm settlement. Check Activity before retrying.")
+        raise HTTPException(409, "LNDK did not confirm settlement. Check Lightning History before retrying.")
     _log_tx(
         **attempt, status="settled", settled_at=str(int(time.time())),
         raw_json={"mode": "bip353" if target else "bolt12", "offer": offer,
@@ -10233,19 +10251,21 @@ def _payment_failure_detail(reason: str, amount_sat: int | None = None,
 
 
 @_guard_lnd
-async def _active_channel_liquidity(*, include_peer_aliases: bool = False) -> list[dict]:
+async def _active_channel_liquidity(*, include_peer_aliases: bool = False, include_inactive: bool = False) -> list[dict]:
     headers = {"Grpc-Metadata-macaroon": _read_macaroon_hex(LND_MACAROON_PATH)}
     verify = False if LND_REST_INSECURE else LND_TLS_CERT_PATH
     async with httpx.AsyncClient(timeout=10, verify=verify) as client:
         response = await client.get(f"{LND_REST_URL}/v1/channels", headers=headers,
-                                    params={"active_only": "true", **({"peer_alias_lookup": "true"} if include_peer_aliases else {})})
+                                    params={"active_only": "false" if include_inactive else "true", **({"peer_alias_lookup": "true"} if include_peer_aliases else {})})
         response.raise_for_status()
         payload = response.json()
     if not isinstance(payload.get("channels"), list):
         raise ValueError("Missing channel data")
     result = []
     for channel in payload["channels"]:
-        if channel.get("active") is not True:
+        if not isinstance(channel.get("active"), bool):
+            raise ValueError("Missing channel state")
+        if not include_inactive and not channel["active"]:
             continue
         # Missing/malformed balances must never become a zero-balance diagnosis.
         outgoing = int(channel["local_balance"])
@@ -10254,6 +10274,8 @@ async def _active_channel_liquidity(*, include_peer_aliases: bool = False) -> li
             raise ValueError("Invalid channel balance")
         result.append({"channel_id": str(channel["chan_id"]),
                        "outgoing_sat": outgoing, "incoming_sat": incoming})
+        if include_inactive:
+            result[-1]["active"] = channel["active"]
         if include_peer_aliases:
             try:
                 capacity = int(str(channel.get("capacity")))
@@ -10281,15 +10303,25 @@ async def _explain_payment_failure(reason: str, amount_sat: int | None = None) -
 @app.get("/api/liquidity")
 async def api_liquidity(request: StarletteRequest):
     require_pay_auth(request)
+    if not _lnd_is_enabled():
+        raise HTTPException(status_code=409, detail={"code": "lnd_disabled"})
     try:
-        channels = await _active_channel_liquidity(include_peer_aliases=True)
+        snapshot = await _active_channel_liquidity(include_peer_aliases=True, include_inactive=True)
     except Exception as exc:
+        # A pause/remove can win the operation gate after the initial check.
+        if not _lnd_is_enabled():
+            raise HTTPException(status_code=409, detail={"code": "lnd_disabled"}) from exc
+        if isinstance(exc, HTTPException) and exc.status_code == 409:
+            # App maintenance/identity conflicts are not a failed node probe.
+            raise HTTPException(status_code=409, detail={"code": "lnd_busy"}) from exc
         raise HTTPException(status_code=503, detail={"code": "lnd_unavailable"}) from exc
     try:
         local_alias = (await _lnd_getinfo()).get("alias")
     except (HTTPException, httpx.HTTPError, OSError, ValueError):
         local_alias = None
-    return JSONResponse({"channels": channels, "local_alias": local_alias}, headers=_no_store_headers())
+    return JSONResponse({"channels": [row for row in snapshot if row['active']],
+                         "inactive_channels": [row for row in snapshot if not row['active']],
+                         "local_alias": local_alias}, headers=_no_store_headers())
 
 
 async def _lookup_invoice(payment_hash, backend_id='lnd-default'):

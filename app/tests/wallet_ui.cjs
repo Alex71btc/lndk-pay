@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 let completed=false;
 process.on('beforeExit',()=>{if(!completed){console.error('Wallet UI scenario did not complete');process.exitCode=1;}});
 const nodes = new Map(), windowEvents = new Map(), documentEvents = new Map();
-let lang = 'en', nextBalance = null, confirmResolve, walletNetwork='mainnet', blockExplorerStorage=false, feeFail=false, nextFees=null, feeAge=0, fallbackCopySuccess=true;
+let lang = 'en', nextBalance = null, nextPrice = null, confirmResolve, walletNetwork='mainnet', blockExplorerStorage=false, feeFail=false, nextFees=null, feeAge=0, fallbackCopySuccess=true;
 const fixtureQr = 'data:image/png;base64,aW1hZ2U=';
 let receiveQr = fixtureQr;
 const requests = [], locals = new Map(), sessions = new Map(), copied = [];
@@ -109,6 +109,7 @@ async function fetch(url,options={}){
     value={backend_id:id,network:walletNetwork,explorer:explorerPreference(walletNetwork),version:'0.9.1',lightning_sat:id==='lnd-default'?1000:2222,onchain_sat:300,fee_credit_sat:50,splice_events:spliceEvents,swapin:id==='lnd-default'?null:nativeSwapin,
       node_alias:id==='lnd-default'?'Fixture LND ⚡':null,node_color:id==='lnd-default'?'#a84fb0':null,node_id:id==='lnd-default'?'02'+'42'.repeat(32):'03'+'11'.repeat(32)};
   }else if(url.includes('/rate?')){
+    if(nextPrice){const pending=nextPrice;nextPrice=null;return pending;}
     const provider=new URL(url,'http://fixture').searchParams.get('provider');
     value={quote:{rate:provider==='coinbase'?'60000':'50000',source:provider==='coinbase'?'Coinbase':'Kraken',fetched_at:1700000000}};
   }
@@ -250,6 +251,20 @@ const context={window,document,fetch,crypto,localStorage:store(locals),sessionSt
   MutationObserver:class{observe(){}},setInterval:fn=>intervals.push(fn),
   setTimeout:(fn,delay)=>{fn.delay=delay;timers.push(fn);return fn;},
   clearTimeout:fn=>{const index=timers.indexOf(fn);if(index>=0)timers.splice(index,1);}};
+if(process.argv[3]==='status-recovery') {
+  const shared=fs.readFileSync(path.join(path.dirname(process.argv[2]),'lightning-backend.js'),'utf8');
+  const helpers=shared.slice(shared.indexOf('  let observationSequence = 0;'),shared.indexOf('  const expectedState ='));
+  vm.runInNewContext(`
+    const current={lnd_configured:true,lnd:{enabled:true,revision:'lnd-1'},phoenixd:{id:'phoenixd-ui',revision:'phoenix-1'}};
+    function render() {}
+    ${helpers}
+    Object.assign(window.LightningBackend,{observe,report,connectionKey,
+      isCurrentObservation:sample=>sample.binding===connectionKey(sample.backend_id),
+      reachable:id=>current[id==='lnd-default'?'lnd_reachable':'phoenixd_reachable']??null,
+      testRevision:()=>{current.lnd.revision='lnd-2';current.phoenixd.revision='phoenix-2';},
+    });
+  `,context);
+}
 const html=fs.readFileSync(path.resolve(path.dirname(process.argv[2]),'../frontend/admin/index.html'),'utf8');
 const boot=html.match(/<script id="walletPrivacyBoot">([\s\S]*?)<\/script>/)[1];
 vm.runInNewContext(boot,context);
@@ -266,6 +281,81 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
 (async()=>{
   el('walletOnchainActions').hidden=true;
   await documentEvents.get('DOMContentLoaded')();
+  if(process.argv[3]==='status-recovery') {
+    const health=window.LightningBackend;
+    for(const id of ['lnd-default','phoenixd-ui']) {
+      switchBackend(id);await tick();
+      assert.equal(health.reachable(id),true);
+      assert.notEqual(el('walletLightning').textContent,'—');
+      const count=requests.length;
+      health.report(health.observe(id),false);
+      assert.equal(el('walletLightning').textContent,'—','known old balance is cleared when another native read confirms an outage');
+      assert.equal(requests.length,count,'failure does not start another timer or probe');
+      intervals[0]();await tick();
+      assert.equal(health.reachable(id),true,'wallet recovery repairs the shared header status');
+      let finishOld;nextBalance=new Promise(resolve=>{finishOld=resolve;});
+      intervals[0]();await tick();
+      health.report(health.observe(id),false);
+      finishOld(response({backend_id:id,network:'mainnet',lightning_sat:999999,onchain_sat:999999}));await tick();
+      assert.equal(el('walletLightning').textContent,'—','a pre-outage response is not a current confirmation');
+      intervals[0]();await tick();
+      assert.equal(health.reachable(id),true);
+      assert.notEqual(el('walletLightning').textContent,'999,999 sats');
+      health.testRevision();switchBackend(id);await tick();
+      assert.equal(health.reachable(id),true,'the same selected ID reads fresh data after a connection revision');
+    }
+    assert.equal(intervals.length,2);
+    completed=true;console.log('Native status: stale balances, native recovery and connection revisions passed.');
+    return;
+  }
+  if(process.argv[3]==='balance-recovery') {
+    const snapshot=(id,sats)=>({backend_id:id,network:'mainnet',lightning_sat:sats,onchain_sat:300});
+    for(const id of ['lnd-default','phoenixd-ui']) {
+      switchBackend(id);await tick();
+      const readCount=()=>requests.filter(r=>r.url.includes('/overview?')).length;
+      const timerCount=intervals.length;
+      // Outages are unknown, never actual zero balances.
+      nextBalance=Promise.resolve({ok:false,status:502,json:async()=>({detail:{code:'wallet.unavailable'}})});
+      await el('walletRefresh').onclick();await tick();
+      assert.equal(el('walletLightning').textContent,'—');
+      assert.ok(el('walletMessage').textContent.includes('wallet.unavailable'));
+      let finishSlowPrice;
+      nextPrice=new Promise(resolve=>{finishSlowPrice=resolve;});
+      nextBalance=Promise.resolve({ok:false,status:502,json:async()=>({detail:{code:'wallet.unavailable'}})});
+      intervals[0]();await tick();
+      const failedReads=readCount();
+      nextBalance=Promise.resolve(response(snapshot(id,24254236)));
+      intervals[0]();await tick();
+      assert.equal(readCount(),failedReads+1,'normal polling can recover while an older price lookup is pending');
+      assert.equal(el('walletLightning').textContent,'24,254,236 sats');
+      finishSlowPrice(response({quote:{rate:'1',source:'obsolete',fetched_at:1700000000}}));await tick();
+      // A recovered backend response paints while its fiat provider is slow.
+      let finishPrice;nextPrice=new Promise(resolve=>{finishPrice=resolve;});
+      nextBalance=Promise.resolve(response(snapshot(id,24255236)));
+      const recovered=el('walletRefresh').onclick();await tick();
+      assert.equal(el('walletLightning').textContent,'24,255,236 sats');
+      finishPrice(response({quote:{rate:'50000',source:'Kraken',fetched_at:1700000000}}));
+      await recovered;
+      // A manual Refresh must issue a new read rather than adopt a pre-outage response.
+      let finishOld;nextBalance=new Promise(resolve=>{finishOld=resolve;});
+      intervals[0]();await tick();const count=readCount();
+      nextBalance=Promise.resolve(response(snapshot(id,24256236)));
+      await el('walletRefresh').onclick();await tick();
+      assert.equal(readCount(),count+1);
+      assert.equal(el('walletLightning').textContent,'24,256,236 sats');
+      finishOld(response(snapshot(id,100)));await tick();
+      assert.equal(el('walletLightning').textContent,'24,256,236 sats','late pre-recovery response is discarded');
+      switchBackend(null);await tick();
+      assert.equal(el('walletLightning').textContent,'—');
+      nextBalance=Promise.resolve(response(snapshot(id,24257236)));
+      switchBackend(id);await tick();
+      assert.equal(el('walletLightning').textContent,'24,257,236 sats','resume starts a fresh read');
+      assert.equal(intervals.length,timerCount,'recovery does not install another timer');
+    }
+    assert.ok(!requests.some(r=>r.options.method==='POST' && !r.url.endsWith('/explorer')));
+    completed=true;console.log('Balance recovery: LND/Phoenixd, errors, slow prices, fresh manual reads and late replies passed.');
+    return;
+  }
   if(process.argv[3]==='receive-copy') {
     switchBackend('phoenixd-ui');await tick();
     const notices=[];window.addEventListener('lightning:toast',event=>notices.push(event.detail.message));

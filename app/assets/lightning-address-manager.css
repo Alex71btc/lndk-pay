@@ -14,13 +14,7 @@
 }
 .managerPage .headerNavPanel { width: min(280px, calc(100vw - 54px)); }
 
-.managerHero {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 1px clamp(12px, 2.2vw, 24px);
-  padding-right: 180px;
-}
+.managerHero .managerHeadingRow { padding-right: 180px; }
 
 .managerBrand { grid-row: span 2; justify-self: start; line-height: 0; }
 .managerBrand img {
@@ -30,8 +24,6 @@
   filter: drop-shadow(0 3px 12px rgba(0, 0, 0, .26));
 }
 
-.managerHero h1 { align-self: end; margin: 0 0 4px; font-size: clamp(1.45rem, 3.2vw, 2.15rem); }
-.managerIntro { align-self: start; margin: 0; line-height: 1.5; }
 .managerHeading { margin: 0; font-size: 1.17rem; line-height: 1.25; }
 .managerPage .section { margin-top: 16px; padding: 18px; }
 
@@ -202,11 +194,9 @@
 
 @media (max-width: 760px) {
   .managerPage > .pageHeaderTools { position: relative; inset: auto; margin-bottom: 5px; }
-  .managerHero { padding-right: 0; }
+  .managerHero .managerHeadingRow { padding-right: 0; }
   .managerBrand { grid-row: auto; }
   .managerBrand img { width: 68px; }
-  .managerHero h1 { align-self: center; }
-  .managerIntro { grid-column: 1 / -1; margin-top: 5px; font-size: .92rem; }
 }
 
 @media (max-width: 700px), (pointer: coarse) {
@@ -257,10 +247,3 @@
 }
 
 #managerToolsTitle { scroll-margin-block-start: 16px; }
-.managerToolsShortcut {
-  grid-column: 2; justify-self: start;
-  margin-top: 5px;
-}
-@media (max-width: 760px) {
-  .managerToolsShortcut { grid-column: 1 / -1; }
-}

@@ -12,6 +12,7 @@
   const state = {backend: null, epoch: 0, overview: null, quote: null, activity: null,
     intent: null, busy: false, watch: null, watchBusy: false, watchError: null, explorer: null, explorerBusy: false, explorerSequence: 0, explorerAttempts: new Set(), activitySequence: 0, history: new Map(), historyRequests: new Map(), historyParams: [], explorerOverrides: new Map(), unit: 'sats', currency: 'eur', provider: 'kraken', balanceHidden: false, collapsed: false};
   let activityRequest=null,refreshRequest=null,manualRefreshToken=0;
+  let walletConnection=null;
 
   // The selected history wallet never changes the payment wallet.
   let activityBackend=null, viewedActivity=null, activityFocus=null;
@@ -410,38 +411,59 @@
       ? walletText('wallet.rate_fallback', {source:state.quote.source, preferred:state.provider === 'auto' ? walletText('wallet.automatic') : $('walletProvider').selectedOptions?.[0]?.textContent || state.provider}) : '';
     renderExplorerSettings();renderPendingReceipts();renderPendingDeposit();
   }
-  function refresh(onlyBalance=false) {
+  function refresh(onlyBalance=false, force=false) {
     if (!state.backend) return Promise.resolve();
     const epoch = state.epoch, currency = state.currency, provider = state.provider;
-    if(refreshRequest?.epoch===epoch && refreshRequest.currency===currency && refreshRequest.provider===provider) return refreshRequest.promise;
-    const request={epoch,currency,provider,explorerSequence:state.explorerSequence};refreshRequest=request;
+    if(!force && refreshRequest?.balancePending && refreshRequest.epoch===epoch && refreshRequest.currency===currency && refreshRequest.provider===provider) return refreshRequest.promise;
+    const request={epoch,currency,provider,explorerSequence:state.explorerSequence,balancePending:true,
+      observation:window.LightningBackend?.observe?.(state.backend)};refreshRequest=request;
+    const current=()=>epoch===state.epoch && refreshRequest===request;
     request.promise=(async()=>{
       try {
-        const balance = api('/overview?backend_id=' + encodeURIComponent(state.backend));
-        const price = onlyBalance?Promise.resolve({quote:state.quote}):api('/rate?currency=' + currency + '&provider=' + provider);
-        const results = await Promise.allSettled([balance, price]);
-        if (epoch !== state.epoch || refreshRequest!==request) return;
-        const previous=state.overview?.swapin;
-        if (results[0].status === 'fulfilled') {state.overview = results[0].value; message(null);}
-        else {state.overview = null; message(results[0].reason);}
-        if(state.overview?.explorer && request.explorerSequence===state.explorerSequence && !state.explorerBusy) {
-          adoptExplorer(state.overview.explorer);
-          const network=activeNetwork();
-          if(!state.explorer.configured && !state.explorerAttempts.has(network)) {
-            state.explorerAttempts.add(network);
-            const source=explorerOverride(network) || state.explorer.source;
-            await configureExplorer({enabled:state.explorer.enabled,source,initialize:true});
-            if(epoch!==state.epoch) return;
+        // A slow fiat provider must not hold back a fresh backend balance.
+        const balance = api('/overview?backend_id=' + encodeURIComponent(state.backend)).then(async value=>{
+          request.balancePending=false;
+          if(!current()) return;
+          if(request.observation && !window.LightningBackend.isCurrentObservation(request.observation)) return;
+          const accepted=window.LightningBackend?.report?.(request.observation,true);
+          if(accepted===false && window.LightningBackend?.reachable?.(state.backend)===false) return;
+          const previous=state.overview?.swapin;
+          state.overview=value;message(null);renderOverview();
+          if(state.overview?.explorer && request.explorerSequence===state.explorerSequence && !state.explorerBusy) {
+            adoptExplorer(state.overview.explorer);
+            const network=activeNetwork();
+            if(!state.explorer.configured && !state.explorerAttempts.has(network)) {
+              state.explorerAttempts.add(network);
+              const source=explorerOverride(network) || state.explorer.source;
+              await configureExplorer({enabled:state.explorer.enabled,source,initialize:true});
+              if(!current()) return;
+            }
           }
-        }
-        if (currency === state.currency && provider === state.provider && !onlyBalance) state.quote = results[1].status === 'fulfilled' ? results[1].value.quote : null;
-        renderOverview();renderHistoryFiat();
-        if(state.activity) renderActivity();
-        if(state.overview) void notifySplices(state.overview.splice_events,epoch);
-        const next=state.overview?.swapin;
-        const changed=next && JSON.stringify(previous)!==JSON.stringify(next) &&
-          (Object.values(previous || {}).some(value=>Number(value)>0) || Object.values(next).some(value=>Number(value)>0));
-        if(changed || depositFlowActive() || withdrawalFlowActive() || state.backend!=='lnd-default' && !state.activity) await activity(Boolean(changed));
+          renderOverview();renderHistoryFiat();
+          if(state.activity) renderActivity();
+          void notifySplices(value.splice_events,epoch);
+          const next=value.swapin;
+          const changed=next && JSON.stringify(previous)!==JSON.stringify(next) &&
+            (Object.values(previous || {}).some(value=>Number(value)>0) || Object.values(next).some(value=>Number(value)>0));
+          if(changed || depositFlowActive() || withdrawalFlowActive() ||
+             !state.activity && (activityVisible() || state.backend!=='lnd-default') ||
+             activityVisible() && activityRequest && activityRequest.sequence!==state.activitySequence) await activity(Boolean(changed));
+        }, error=>{
+          request.balancePending=false;
+          if(!current()) return;
+          if(error.key==='wallet.unavailable' && [502,503,504].includes(error.status))
+            window.LightningBackend?.report?.(request.observation,false);
+          state.overview=null;message(error);renderOverview();
+        });
+        const price=onlyBalance?Promise.resolve():api('/rate?currency=' + currency + '&provider=' + provider).then(result=>{
+          if(!current()) return;
+          state.quote=result.quote;renderOverview();renderHistoryFiat();
+          if(state.activity) renderActivity();
+        }, ()=>{
+          if(!current()) return;
+          state.quote=null;renderOverview();renderHistoryFiat();
+        });
+        await Promise.allSettled([balance,price]);
       }finally {if(refreshRequest===request) refreshRequest=null;}
     })();
     return request.promise;
@@ -2322,7 +2344,8 @@
     }
   }
   function backendChanged(id) {
-    if(id===state.backend) {
+    const connection=window.LightningBackend?.connectionKey?.(id) ?? null;
+    if(id===state.backend && connection===walletConnection) {
       const available=activityWalletIds();
 
       for(const cached of viewedActivityCache.keys()) {
@@ -2355,6 +2378,7 @@
     viewedActivityRequest=null;
     viewedActivityError=null;
     stopNotificationRefresh();
+    walletConnection=connection;
     state.epoch++;state.backend=id;state.overview=null;state.quote=null;state.activity=null;state.busy=false;state.watch=null;state.watchBusy=false;state.watchError=null;state.explorer=null;state.explorerBusy=false;state.explorerAttempts.clear();
     manualRefreshToken++;$('walletRefresh').disabled=false;$('walletRefresh').dataset.i18n='wallet.refresh';$('walletRefresh').textContent=walletText('wallet.refresh');
     if(!$('walletDialog')?.dataset.notification) $('walletDialog')?.dismiss();
@@ -2375,7 +2399,7 @@
     state.collapsed=stored('bolt12pay.wallet.privacy.collapsed')==='1' || document.documentElement.dataset.walletCollapsed==='1';
     renderOverview();
     $('walletToggle').onclick=()=>{
-      state.collapsed=!state.collapsed;stored('bolt12pay.wallet.privacy.collapsed',state.collapsed?'1':'0');renderOverview();if(activityVisible() && !state.activity) void activity();
+      state.collapsed=!state.collapsed;stored('bolt12pay.wallet.privacy.collapsed',state.collapsed?'1':'0');renderOverview();if(!state.collapsed) void refresh(true);if(activityVisible() && !state.activity) void activity();
     };
     const lightningShortcut=$('walletLightningShortcut');
     if(lightningShortcut) {
@@ -2439,7 +2463,7 @@
     $('walletRefresh').onclick=async()=>{
       const button=$('walletRefresh');if(button.disabled) return;
       const token=++manualRefreshToken;button.disabled=true;button.dataset.i18n='wallet.loading';button.textContent=walletText('wallet.loading');
-      try {await Promise.allSettled([refresh(),activityVisible() || state.backend!=='lnd-default'?activity(true):Promise.resolve(),refreshViewedActivity(true)]);}
+      try {await Promise.allSettled([refresh(false,true),activityVisible() || state.backend!=='lnd-default'?activity(true):Promise.resolve(),refreshViewedActivity(true)]);}
       finally {if(token===manualRefreshToken) {button.disabled=false;button.dataset.i18n='wallet.refresh';button.textContent=walletText('wallet.refresh');}}
     };
     $('walletReceive').onclick=()=>{if(state.backend && !$('walletDialog')) void receive();};
@@ -2494,6 +2518,15 @@
     });
     $('txHistorySearchInput')?.addEventListener('input',renderLightningTransfers);
     window.addEventListener('lightning:backend-changed',event=>backendChanged(event.detail.backend_id));
+    window.addEventListener('lightning:reachability-changed',event=>{
+      const sample=event.detail;
+      if(sample.backend_id!==state.backend || sample.connection_key!==walletConnection) return;
+      if(sample.reachable===false) {
+        // Retire only old display reads, never payment/intent tracking.
+        if(refreshRequest?.observation?.sequence < sample.sequence) refreshRequest=null;
+        state.overview=null;message(new Error(walletText('wallet.unavailable')));renderOverview();
+      }else if(!state.overview && !refreshRequest && !document.hidden) void refresh(true);
+    });
     window.addEventListener('wallet:onchain-notification',event=>onchainNotification(event.detail));
     window.addEventListener('wallet:scanned',event=>{if($('walletTarget')) applyOnchainTarget(event.detail.value);});
     window.addEventListener('wallet:open-onchain',event=>{

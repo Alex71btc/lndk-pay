@@ -27,6 +27,17 @@
   };
   window.LightningBackend = {
     id: null,
+    get lndEnabled() { return lndEnabled(); },
+    get lndRevision() { return current?.lnd?.revision ?? null; },
+    observe: id => observe(id),
+    report: (observation, reachable) => report(observation, reachable),
+    isCurrentObservation: observation => Boolean(observation && observation.binding === connectionKey(observation.backend_id)),
+    connectionKey: id => connectionKey(id),
+    reachable: id => {
+      if (!connectionKey(id)) return null;
+      return current[id === 'lnd-default' ? 'lnd_reachable' : 'phoenixd_reachable'] ?? null;
+    },
+    refreshState: () => checkState(),
     checkLndPayment: payment_hash => api('/api/lightning/lnd/reconcile', {payment_hash}),
     get activityWallets() {
       const ids = [];
@@ -49,7 +60,7 @@
   let refreshSequence = 0;
   let selectionDirty = false;
   let urlDirty = false;
-  const lndEnabled = () => Boolean(current?.lnd_configured && current.lnd?.enabled !== false);
+  const lndEnabled = () => Boolean(current?.lnd_configured && current.lnd?.enabled !== false && !current.lnd?.removed);
   const lndAvailable = () => Boolean(current?.lnd_configured || current?.lnd_access_managed);
   const phoenixEnabled = () => Boolean(current?.phoenixd?.id && !current.phoenixd.paused);
   const choosingMode = () => Boolean(current?.lifecycle_version && !current.active &&
@@ -57,6 +68,38 @@
   const canSwitch = () => lndEnabled() && phoenixEnabled() && Boolean(current.active);
   const connectedCount = () => Number(lndEnabled() && current.lnd_reachable !== false)
     + Number(phoenixEnabled() && current.phoenixd_reachable !== false);
+  let observationSequence = 0;
+  const observations = new Map();
+  function connectionKey(id, settings = current) {
+    if (!settings || !id) return null;
+    const wallet = id === 'lnd-default' ? settings.lnd : settings.phoenixd;
+    if (id === 'lnd-default' ? !settings.lnd_configured || wallet?.enabled === false || wallet?.removed
+        : !wallet || wallet.id !== id || wallet.paused) return null;
+    return JSON.stringify([id, wallet?.revision ?? null, wallet?.node_id ?? null, wallet?.url ?? null]);
+  }
+  function observe(id) {
+    const binding = connectionKey(id);
+    return binding ? {backend_id:id, binding, sequence:++observationSequence} : null;
+  }
+  function emitReachability(id) {
+    const sample = observations.get(id);
+    window.dispatchEvent(new CustomEvent('lightning:reachability-changed', {detail:{
+      backend_id:id, reachable:sample.reachable, sequence:sample.sequence, connection_key:sample.binding,
+    }}));
+  }
+  function report(observation, reachable) {
+    if (!observation || typeof reachable !== 'boolean' || observation.binding !== connectionKey(observation.backend_id)) return false;
+    const id = observation.backend_id, previous = observations.get(id);
+    if (previous?.binding === observation.binding && previous.sequence > observation.sequence) return false;
+    observations.set(id, {...observation, reachable, checked_at:Date.now()});
+    const key = id === 'lnd-default' ? 'lnd_reachable' : 'phoenixd_reachable';
+    if (current[key] !== reachable) {
+      current[key] = reachable;
+      render();
+      emitReachability(id);
+    }
+    return true;
+  }
   const expectedState = () => ({
     expected_backend_id: current?.active ?? null,
     expected_lnd_revision: current?.lnd?.revision ?? null,
@@ -79,8 +122,6 @@
     }
   }
   function render() {
-    const liquidity = document.getElementById('liquiditySection');
-    if (liquidity && current) liquidity.hidden = !lndEnabled();
     const phoenix = phoenixEnabled() && current.active === current.phoenixd.id;
     const available = phoenix || current?.active === 'lnd-default' && lndEnabled();
     const connected = connectedCount();
@@ -261,10 +302,32 @@
       }
     }
   }
-  async function refresh() {
+  async function refresh(probe = true, probeBackend = null) {
     const sequence = ++refreshSequence;
-    const next = await api('/api/lightning-backend');
+    const probeSequence = probe ? ++observationSequence : 0;
+    const next = await api(!probe ? '/api/lightning-backend?probe=false'
+      : '/api/lightning-backend' + (probeBackend ? '?probe_backend=' + encodeURIComponent(probeBackend) : ''));
     if (sequence !== refreshSequence) return;
+    const previous = current;
+    const changed = [];
+    for (const [id, key] of [['lnd-default', 'lnd_reachable'], [next.phoenixd?.id, 'phoenixd_reachable']]) {
+      const binding = connectionKey(id, next);
+      if (!binding) continue;
+      let sample = observations.get(id);
+      if (sample?.binding !== binding) sample = null;
+      if (probe && typeof next[key] === 'boolean' && (!sample || probeSequence >= sample.sequence)) {
+        sample = {backend_id:id, binding, sequence:probeSequence, reachable:next[key], checked_at:Date.now()};
+        observations.set(id, sample);
+      }
+      // Config reads carry no reachability evidence. An older probe must
+      // also yield to newer, already completed wallet/liquidity reads.
+      if (sample) next[key] = sample.reachable;
+      if (sample && (connectionKey(id, previous) !== binding || previous?.[key] !== sample.reachable)) changed.push(id);
+    }
+    for (const [id, sample] of observations) {
+      if (sample.binding !== connectionKey(id, next)) observations.delete(id);
+    }
+    if (!probe && JSON.stringify(next) === JSON.stringify(current)) return;
     current = next;
     window.LightningBackend.id = current.active === 'lnd-default' && lndEnabled()
       || phoenixEnabled() && current.active === current.phoenixd.id ? current.active : null;
@@ -276,6 +339,28 @@
     if (url && !urlDirty) url.value = current.phoenixd?.url || '';
     render();
     window.dispatchEvent(new CustomEvent('lightning:backend-changed', {detail: {backend_id: window.LightningBackend.id}}));
+    changed.forEach(emitReachability);
+  }
+  let stateTimer = null;
+  let stateRequest = null;
+  function checkState() {
+    if (document.hidden) return Promise.resolve();
+    if (stateRequest) return stateRequest;
+    clearTimeout(stateTimer);
+    stateRequest = (async () => {
+      await refresh(false);
+      // Existing display reads normally recover status. Retry only an idle,
+      // enabled wallet that remains offline, using this same lifecycle timer.
+      const retry = Array.from(observations.values()).find(sample => sample.reachable === false &&
+        sample.binding === connectionKey(sample.backend_id) && Date.now() - sample.checked_at >= 60000);
+      if (retry && !document.hidden) await refresh(true, retry.backend_id);
+    })().catch(() => {
+      // A failed app request is not evidence that a wallet was deactivated.
+    }).finally(() => {
+      stateRequest = null;
+      if (!document.hidden) stateTimer = setTimeout(checkState, 30000);
+    });
+    return stateRequest;
   }
   async function init() {
     for (const buttonId of ['payOfferBtn', 'createInvoiceBtn']) {
@@ -749,6 +834,18 @@
       render();
     }
   }
-  document.addEventListener('DOMContentLoaded', init);
+  document.addEventListener('DOMContentLoaded', () => {
+    void init().finally(() => {
+      if (!document.hidden && !stateRequest) {
+        clearTimeout(stateTimer);
+        stateTimer = setTimeout(checkState, 30000);
+      }
+    });
+  });
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(stateTimer);
+    if (!document.hidden) void checkState();
+  });
+  window.addEventListener('focus', () => { void checkState(); });
   window.addEventListener('i18n:language-changed', render);
 })();

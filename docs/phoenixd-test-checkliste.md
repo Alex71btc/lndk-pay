@@ -88,8 +88,8 @@ CA-Import wurde anschließend vom Nutzer bestätigt.
 - [ ] Nach Neubau: hervorgehobenen StartOS-Zertifikatshinweis direkt unter der
   lokalen HTTPS-Adresse prüfen; bei gespeicherter CA erscheint stattdessen
   eine knappe Bestätigung mit Verwaltungsschaltfläche.
-- [ ] Bei tatsächlichem Zertifikatsfehler: direkter Weg aus der
-  On-Chain-Aktivität zum Dateiimport, ohne in Untermenüs suchen zu müssen.
+- [ ] Bei tatsächlichem Zertifikatsfehler: direkter Weg aus dem
+  On-Chain-Verlauf zum Dateiimport, ohne in Untermenüs suchen zu müssen.
 - [ ] Ältester nachträglich importierter Testeingang: verständliche Kennzeichnung
   „Splice-Zuordnung nicht verfügbar“, ohne behaupteten automatischen Abschluss.
 
@@ -145,7 +145,7 @@ Phoenixd-Guthaben. Das ist das aktuelle Verhalten von `get_balance`.
   über diese NWC-Verbindung zu bezahlen versuchen.
 - [x] Danach zwei unterschiedliche externe Rechnungen über jeweils **21 sats**
   über NWC bezahlen.
-- [x] Nach jeder erfolgreichen Zahlung Guthabenanzeige und Lightning-Aktivität
+- [x] Nach jeder erfolgreichen Zahlung Guthabenanzeige und Lightning-Verlauf
   prüfen. Im Empfänger nachsehen, ob das Geld tatsächlich angekommen ist.
 - [x] Eine dritte externe Rechnung über **21 sats** über NWC zu bezahlen versuchen.
 
@@ -477,7 +477,7 @@ Quellen (Stand des Abrufs 18.11.2026):
   tatsächlich empfangen und bestätigt (Nutzer-Rückmeldung und Screenshots).
 - [x] Nach Korrektur der Historienpagination dieselben Ausgänge mit 10.143 bzw.
   10.283 Sats Gesamtbelastung, 143 bzw. 283 Sats Gebühr, Empfängeradresse und
-  einer Bestätigung in der Phoenixd-On-Chain-Aktivität sichtbar.
+  einer Bestätigung im On-Chain-Verlauf von Phoenixd sichtbar.
 - [x] Weiterer Test: 1.000 Sats Empfängerbetrag, 424 Sats Gebühr, 1.424 Sats
   Abgang; angenommen und anschließend mit 0 Bestätigungen im Mempool sichtbar.
 - [ ] Allgemeinen QR-Scanner nach neuem Build ohne Zahlung prüfen: Bitcoin-
@@ -640,7 +640,7 @@ Weitere Korrekturen nach den Screenshots: Node-ID-Kopie mit zwei überlappenden
 Kästchen statt Clipboard-Symbol und übersetztem Tooltip, Wallet-Überschrift
 wieder dezent mit 15 px und vorangestelltem Backend-Logo/-Namen, Galerie-Symbol plus „Bild laden“ und
 vollständigem Tooltip in Scanner und QR-Menü. Die Ergebnisansicht gesendeter
-Zahlungen bietet „In Aktivitäten ansehen“: lädt die Historie neu, öffnet und
+Zahlungen bietet „Im On-Chain-Verlauf ansehen“: lädt die Historie neu, öffnet und
 fokussiert genau die aktuelle TXID, auch nach RBF. Sendet keine neue Zahlung
 und ändert das Backend nicht. Diese letzten Korrekturen sind automatisiert
 geprüft. Kopierknopf und Bildimport inzwischen vom Nutzer live positiv bestätigt.

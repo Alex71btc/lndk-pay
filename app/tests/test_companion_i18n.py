@@ -1,3 +1,4 @@
+import json
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -21,11 +22,17 @@ class CompanionLocalizationTests(unittest.TestCase):
         english = read("values")
         self.assertEqual(english, read("values-en"))
         self.assertEqual(english["save_server"], "Save server")
+        web_english = json.loads((ROOT/'app/i18n/pay/en.json').read_text())
+        for key in ('push_onchain_private_title','push_onchain_channel_description','push_onchain_private_body'):
+            self.assertEqual(english[key],web_english['notice.onchain.private'])
         for lang in ("de", "es", "fr", "pl"):
             with self.subTest(lang=lang):
                 translated = read(f"values-{lang}")
                 self.assertEqual(set(english), set(translated))
                 self.assertNotEqual(english["safety_note"], translated["safety_note"])
+                web = json.loads((ROOT/f'app/i18n/pay/{lang}.json').read_text())
+                for key in ('push_onchain_private_title','push_onchain_channel_description','push_onchain_private_body'):
+                    self.assertEqual(translated[key],web['notice.onchain.private'])
 
 
 if __name__ == "__main__":

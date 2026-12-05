@@ -11,8 +11,8 @@
 
 ## UX-Roadmap (nur Planung)
 
-- [ ] Wallet-Oberfläche mit LA Wallet als UX-Vorbild vereinfachen: Lightning
-  Activity nach oben holen und fortgeschrittene Offer-Felder reduzieren oder
+- [ ] Wallet-Oberfläche mit LA Wallet als UX-Vorbild vereinfachen: Lightning-Verlauf
+  nach oben holen und fortgeschrittene Offer-Felder reduzieren oder
   schrittweise einblenden, ohne die Funktionen zu entfernen.
 - [ ] Optionale Ein-Klick-Nostr-/Zap-Aktivierung pro Lightning-Adresse. Normale
   Lightning-Adresse und zappbaren Zustand getrennt halten; Identity und

@@ -94,12 +94,12 @@ volume in an owner-only config file and is omitted from API config responses.
 Use small amounts you choose and consciously submit each payment.
 
 - On `/app`, use the existing **BOLT11 invoice** section to create e.g. a 21-sat
-  invoice. Pay it from LND or another wallet. On `/pay`, Lightning Activity should
+  invoice. Pay it from LND or another wallet. On `/pay`, Lightning History should
   show an incoming **Phoenixd** entry changing from pending to settled. Use the
-  Activity refresh button if the background interval has not elapsed.
+  Lightning History refresh button if the background interval has not elapsed.
 - Create a BOLT11 invoice in LND. Paste it into the existing Pay form. Confirm
   that the backend label says **Phoenixd**, then send. Check LND's settled
-  incoming invoice and the outgoing Phoenixd row in Activity.
+  incoming invoice and the outgoing Phoenixd row in Lightning History.
 - Reload and restart the test container: settings, backend ID, and history must
   survive. History imports existing Phoenixd BOLT11 entries as well.
 - With both backends configured in a separate development installation, switch
@@ -145,7 +145,7 @@ and history. This volume never contains the Phoenixd wallet seed.
   paginated, includes pending/failed rows, and skips non-BOLT11/on-chain entries.
 - The Phoenixd 0.9.3 source uses `fees` in msat; the existing integer `fee_sat`
   display truncates to sats like the LND path, retaining exact raw data. `sent`
-  includes fees, so Activity separates recipient amount and fee. `isPaid` and
+  includes fees, so Lightning History separates recipient amount and fee. `isPaid` and
   `completedAt` distinguish pending/failed/settled; `isExpired` marks expiry.
 - Existing public aliases, Offers, Lightning addresses and NWC remain pinned to
   LND. NWC history lookup/listing is explicitly LND-scoped. Phoenixd mode rejects
@@ -232,7 +232,7 @@ Test sequence:
 2. Create a new BOLT11 invoice from `/app` with LND selected. Copy it but leave
    it unpaid.
 3. Switch to **Phoenixd**, save, reload `/pay`, and pay that LND invoice.
-   Activity should show **LND incoming** and **Phoenixd outgoing** with the same
+   Lightning History should show **LND incoming** and **Phoenixd outgoing** with the same
    payment hash, each as a separate row.
 4. Create a new Phoenixd invoice, switch to LND, reload `/pay`, and pay it.
    Expect **Phoenixd incoming** and **LND outgoing**.
@@ -259,7 +259,7 @@ their contents. If the earlier launch stopped with this path error, simply rerun
 preparation step.
 
 
-### Backend selection and Activity UI follow-up
+### Backend selection and Lightning History UI follow-up
 
 The user's dual-backend screenshot confirms Phoenixd and LND rows coexist.
 Setup now displays the saved active backend separately from the editable choice;
@@ -267,7 +267,7 @@ unsaved changes are marked, and Phoenixd fields/test button are hidden and disab
 when LND is selected. Saved Phoenixd settings are retained. Labels use provisional
 flame/lightning symbols and say LND (not a claim that LNDK is running).
 BOLT11 strings remain in transaction details instead of occupying the summary.
-Activity pagination/refresh now deduplicates by backend, direction and hash, fixing
+Lightning History pagination/refresh now deduplicates by backend, direction and hash, fixing
 possible dropped rows when the same payment appears in both wallets. All 214 app
 tests passed, including three Node-executed UI regressions; translation/text checks
 passed in all five languages. Rebuild with `./scripts/start-dual-backend-test.sh`
@@ -313,7 +313,7 @@ manual cleanup. There are no automatic payment retries.
 Manual test: rebuild with `./scripts/start-dual-backend-test.sh`, select Phoenixd,
 create an offer and pay it from an external BOLT12 wallet. Pay an external offer
 from this app, then test an existing BIP353 address and LNURL/Lightning Address
-using the method chooser. Verify both directions in Activity, backend labels,
+using the method chooser. Verify both directions in Lightning History, backend labels,
 fees and payer notes. Only test Withdraw/Auth with a service you intend to use.
 Repeat BOLT11 with LND selected and switch back to confirm history remains mixed.
 Real payments for these new paths have not been performed by this Work session.

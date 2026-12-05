@@ -187,6 +187,8 @@ class NwcKeyBootstrapTests(unittest.IsolatedAsyncioTestCase):
         self.track_reply = (404, {'code': 5, 'message': "payment isn't initiated"})
         self.invoice_reply = (404, {})
         self.lnd_calls = []
+        self.pending_channels = {}
+        self.onchain_transactions = []
         original_client = httpx.AsyncClient
 
         def response(request):
@@ -207,6 +209,10 @@ class NwcKeyBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json={'payments': self.payments})
             if request.url.path == '/v1/channels':
                 return httpx.Response(200, json={'channels': self.channels})
+            if request.url.path == '/v1/channels/pending':
+                return httpx.Response(200, json=self.pending_channels)
+            if request.url.path == '/v1/transactions':
+                return httpx.Response(200, json={'transactions': self.onchain_transactions})
             if request.url.path.startswith('/v2/router/track/'):
                 self.assertEqual(request.url.params['no_inflight_updates'], 'false')
                 self.assertEqual(len(base64.urlsafe_b64decode(request.url.path.rsplit('/', 1)[-1])), 32)
@@ -777,3 +783,106 @@ asyncio.run(check())
             await backend.manage_lnd_connection(payload, self.request)
         self.assertTrue(backend._lnd_is_enabled())
         self.assertFalse(self.secret_path.exists())
+
+    async def test_node_managed_channels_and_accepted_onchain_operations_allow_pause(self):
+        self.configure_lifecycle()
+        await self.attach_phoenix()
+        self.channels = [{'active': False, 'pending_htlcs': []}]
+        # These are LND status snapshots, not BOLT12 Pay submissions awaiting
+        # an acceptance result. Setup must not wait for block confirmations.
+        self.pending_channels = {
+            'pending_open_channels': [{'channel': {'local_balance': '100000'}}],
+            'pending_closing_channels': [{'closing_txid': '11' * 32}],
+            'pending_force_closing_channels': [{'blocks_til_maturity': 144}],
+            'waiting_close_channels': [{'limbo_balance': '20000'}],
+        }
+        self.onchain_transactions = [{'tx_hash': '22' * 32, 'num_confirmations': 0}]
+        with backend._db_conn() as db:
+            db.execute("""INSERT INTO wallet_intents VALUES (
+                'accepted','accepted-request','lnd-default','fingerprint','broadcast',0,0,'{}',?,NULL)""",
+                ('22' * 32,))
+            db.execute("""INSERT INTO wallet_accelerations VALUES (
+                'sweep','sweep-request','lnd-default','fingerprint',?,'submitted',0,0,'{}',NULL,NULL)""",
+                ('33' * 32,))
+        cfg_before = config.load_config()
+        with patch.object(backend, '_cloudflare_upsert_txt_record', side_effect=AssertionError('DNS write')):
+            response = await backend.manage_lnd_connection(self.lifecycle_payload(), self.request)
+        self.assertFalse(json.loads(response.body)['lnd_enabled'])
+        self.assertNotIn('/v1/channels/pending', self.lnd_calls)
+        self.assertNotIn('/v1/transactions', self.lnd_calls)
+        self.assertEqual(config.load_config()['aliases'], cfg_before['aliases'])
+        with backend._db_conn() as db:
+            self.assertEqual(db.execute('SELECT status FROM wallet_intents').fetchone()[0], 'broadcast')
+            self.assertEqual(db.execute('SELECT status FROM wallet_accelerations').fetchone()[0], 'submitted')
+
+    async def test_liquidity_lnd_only_dual_paused_removed_and_resumed(self):
+        self.configure_lifecycle()
+        self.channels = [{'active': True, 'chan_id': '42', 'local_balance': '123',
+                          'remote_balance': '456', 'capacity': '1000'}]
+        response = await backend.api_liquidity(self.request)
+        self.assertEqual(json.loads(response.body)['channels'][0]['outgoing_sat'], 123)
+        phoenix_id = (await self.attach_phoenix())['phoenixd']['id']
+        self.assertEqual(config.load_config()['lightning_backend']['active'], phoenix_id)
+        response = await backend.api_liquidity(self.request)
+        self.assertEqual(json.loads(response.body)['channels'][0]['channel_id'], '42')
+
+        # A temporary outage is unavailable; persisted enablement is untouched.
+        self.lnd_online = False
+        with self.assertRaises(HTTPException) as error:
+            await backend.api_liquidity(self.request)
+        self.assertEqual((error.exception.status_code, error.exception.detail['code']), (503, 'lnd_unavailable'))
+        self.assertTrue(backend._lnd_is_enabled())
+        self.lnd_online = True
+        await backend.manage_lnd_connection(self.lifecycle_payload(), self.request)
+        self.lnd_calls.clear()
+        with self.assertRaises(HTTPException) as error:
+            await backend.api_liquidity(self.request)
+        self.assertEqual((error.exception.status_code, error.exception.detail['code']), (409, 'lnd_disabled'))
+        self.assertEqual(self.lnd_calls, [])
+        await backend.manage_lnd_connection(self.lifecycle_payload('remove'), self.request)
+        with self.assertRaises(HTTPException):
+            await backend.api_liquidity(self.request)
+        self.assertEqual(self.lnd_calls, [])
+        await backend.manage_lnd_connection(self.lifecycle_payload('add'), self.request)
+        response = await backend.api_liquidity(self.request)
+        self.assertEqual(len(json.loads(response.body)['channels']), 1)
+        self.assertEqual(config.load_config()['lightning_backend']['active'], phoenix_id)
+
+    async def test_config_only_backend_status_never_probes_either_node(self):
+        self.configure_lifecycle()
+        await self.attach_phoenix()
+        with (patch.object(backend, '_lnd_getinfo', side_effect=AssertionError('LND probe')),
+              patch.object(backend.lightning_backends, 'checked_client', side_effect=AssertionError('Phoenix probe'))):
+            for enabled in (True, False):
+                cfg = config.load_config()
+                cfg['lightning_backend']['lnd']['enabled'] = enabled
+                config.save_config(cfg)
+                response = await backend.get_lightning_backend(self.request, probe=False)
+                data = json.loads(response.body)
+                self.assertEqual(data['lnd_enabled'], enabled)
+                self.assertNotIn('lnd_reachable', data)
+                self.assertNotIn('phoenixd_reachable', data)
+                self.assertNotIn('password', data['phoenixd'])
+                self.assertIn('no-store', response.headers['cache-control'])
+
+    async def test_recovery_probe_contacts_only_its_enabled_target(self):
+        self.configure_lifecycle()
+        phoenix_id = (await self.attach_phoenix())['phoenixd']['id']
+        with patch.object(backend.lightning_backends, 'checked_client', side_effect=AssertionError('Phoenix probe')):
+            response = await backend.get_lightning_backend(self.request, probe_backend='lnd-default')
+            data = json.loads(response.body)
+            self.assertTrue(data['lnd_reachable'])
+            self.assertNotIn('phoenixd_reachable', data)
+        with patch.object(backend, '_lnd_getinfo', side_effect=AssertionError('LND probe')):
+            response = await backend.get_lightning_backend(self.request, probe_backend=phoenix_id)
+            data = json.loads(response.body)
+            self.assertTrue(data['phoenixd_reachable'])
+            self.assertNotIn('lnd_reachable', data)
+            cfg = config.load_config()
+            cfg['lightning_backend']['lnd']['enabled'] = False
+            config.save_config(cfg)
+            response = await backend.get_lightning_backend(self.request, probe_backend='lnd-default')
+            self.assertFalse(json.loads(response.body)['lnd_reachable'])
+            with self.assertRaises(HTTPException) as error:
+                await backend.get_lightning_backend(self.request, probe_backend='unknown-wallet')
+            self.assertEqual(error.exception.status_code, 400)

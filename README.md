@@ -18,8 +18,8 @@ See the [changelog](CHANGELOG.md#042) for release notes.
 - 📇 BIP353 receiving addresses, LNURL-pay fallback, LNURL-auth and LNURL-withdraw
 - 👛 Lightning and on-chain wallet views with sats, BTC and fiat display
 - 📥 Receive dialog for BOLT11, BOLT12/BIP353, LNURL and on-chain payments
-- 📊 Lightning and on-chain activity, wallet filters and CSV exports
-- 💬 Incoming BOLT12 payer notes and LNURL comments in Lightning Activity
+- 📊 Lightning History and On-chain History, wallet filters and CSV exports
+- 💬 Incoming BOLT12 payer notes and LNURL comments in Lightning History
 - 🪪 Nostr identity, NIP-05 verification, Zaps and encrypted Zap notifications
 - 🔌 Nostr Wallet Connect (NWC) with per-connection permissions and spending budgets
 - 📱 Installable web app with camera scanning, clipboard input and QR import from images
@@ -60,7 +60,7 @@ routing node.
 bindings and migrates any LND-encrypted app secrets to the local wrapping key.
 **Resume** verifies the original node. **Remove** can perform the same checks
 directly or finish offline after successful deactivation. It removes only the
-BOLT12 Pay integration. The LND wallet, channels, Activity, NWC connections
+BOLT12 Pay integration. The LND wallet, channels, history, NWC connections
 and public address bindings are preserved. **Add LND** reattaches saved LND
 bindings only to the verified original node and network. Previously shared
 offers and DNS records can continue to identify the wallet they were published
@@ -90,13 +90,15 @@ and visibility preferences are remembered per browser.
 - **LNURL:** use an existing receiving alias or create one for the selected wallet.
 - **On-chain:** show a receiving address with QR and copy actions.
 
-### Pay and activity
+<a id="pay-and-activity"></a>
+
+### Pay and history
 
 Paste a payment target, scan it with the camera or import a QR image. Bitcoin
 addresses and BIP21 links open the on-chain flow. Combined Bitcoin/Lightning
 requests ask which payment method to use. Every payment requires confirmation.
 
-Lightning and on-chain activity offer wallet filters, transaction details,
+Lightning History and On-chain History offer wallet filters, transaction details,
 current and historical fiat values, and CSV export. Incoming BOLT12 payer notes
 are stored separately from offer descriptions and remain available after restarts.
 
@@ -128,7 +130,7 @@ Without a domain you can still:
 Public Alias pages use the Lightning Address/LNURL path without creating a BOLT11 invoice in the background. A visitor can explicitly click **Generate BOLT11 fallback invoice** if an older wallet still needs one. For an alias with a variable amount, the visitor enters the amount first; an alias with a fixed amount uses its configured value. Reloading the page never creates another invoice.
 
 Incoming BOLT12 payer notes appear separately from the offer description in
-**Lightning Activity** and remain available after restarts. Unicode, emojis and
+**Lightning History** and remain available after restarts. Unicode, emojis and
 line breaks are preserved without an additional app-level length limit; the
 sending wallet and protocol determine what can be transmitted. Notes are rendered
 as text, not HTML. With LND, run only one LNDK instance per node to avoid
@@ -169,7 +171,7 @@ genuine BOLT12 payer note or Lightning Address/LNURL comment. Android displays
 comments only when the persistent **Show payment comments** switch is enabled;
 it is off by default. Lightning payment hashes and technical memos are not sent.
 On-chain notifications include the TXID, network, wallet type, amount and stage,
-and open read-only activity details after login. No Google/Firebase service is
+and open read-only history details after login. No Google/Firebase service is
 built into the Companion.
 See [Android payment notifications](docs/android-payment-notifications.md) for
 setup, privacy and reliability details.
@@ -625,7 +627,7 @@ Public:
 # 🧱 Architecture
 
 - **LND + bundled LNDK** or **Phoenixd** → Lightning payments and wallet access
-- **FastAPI + SQLite** → wallet bindings, activity, configuration and payment state
+- **FastAPI + SQLite** → wallet bindings, transaction history, configuration and payment state
 - **BIP353 / LNURL / BOLT11** → receiving addresses and wallet compatibility
 - **Nostr** → identity, Zaps, encrypted notifications and NWC
 - **Web app / Android Companion** → payments, wallet management and notifications
@@ -636,7 +638,7 @@ Public:
 
 Removing an integration remains reversible by default. In Setup, **Retained backend data** lists removed LND and Phoenixd integrations. Select the correct wallet and use **Permanently delete local data**, then confirm with the current app password. The action is scheduled, not performed while wallet workers are running. Restart the app normally to finish; the pending action can be cancelled before restart. A completed action cannot be undone without an independent backup.
 
-This deletes backend-owned SQLite activity, offers, address mappings, wallet metadata, queued notifications, aliases, pending zap data, NWC connections and detached node identity in the live app stores. Shared contacts, Nostr identity, Companion device pairings, shared transport settings and replay protection remain. A minimal keyed alias digest prevents a deleted alias from being silently routed to another wallet by shared LNURL fallback. Removed public receiving addresses must be explicitly configured again. In Cloudflare mode, startup first removes only exactly proven backend-owned BIP353 TXT records, including a locally attributable standard address. Unproven, changed or foreign records and manual DNS require operator review. Remote node state, funds, channels, other DNS and Nostr publications, browser-side data, platform logs and independent backups are not erased. Reconnecting a node can import its own transaction history again. No secure physical SSD erasure is promised.
+This deletes backend-owned SQLite history, offers, address mappings, wallet metadata, queued notifications, aliases, pending zap data, NWC connections and detached node identity in the live app stores. Shared contacts, Nostr identity, Companion device pairings, shared transport settings and replay protection remain. A minimal keyed alias digest prevents a deleted alias from being silently routed to another wallet by shared LNURL fallback. Removed public receiving addresses must be explicitly configured again. In Cloudflare mode, startup first removes only exactly proven backend-owned BIP353 TXT records, including a locally attributable standard address. Unproven, changed or foreign records and manual DNS require operator review. Remote node state, funds, channels, other DNS and Nostr publications, browser-side data, platform logs and independent backups are not erased. Reconnecting a node can import its own transaction history again. No secure physical SSD erasure is promised.
 
 The cleanup requires the standard single-instance app deployment and an idle removed backend. It refuses unresolved outgoing payments, ambiguous ownership, unexpected database schemas, and app-local migration snapshots under `data/backups/`; move such snapshots to secure external storage first if you want to retain them. It will not remove external LND credentials or mounts. An interrupted cleanup is retried before background workers start. If that retry fails, app startup remains blocked rather than using partly cleaned state. Cancel a scheduled cleanup before rolling back to a version that does not understand the cleanup journal.
 

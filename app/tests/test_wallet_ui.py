@@ -8,6 +8,11 @@ APP = Path(__file__).resolve().parents[1]
 
 
 class WalletUiTests(unittest.TestCase):
+    def test_native_backend_status_invalidates_only_stale_balance_reads(self):
+        self.run_rc13_scenario('status-recovery')
+
+    def test_balance_recovery_manual_refresh_and_slow_price_never_restore_stale_amounts(self):
+        self.run_rc13_scenario('balance-recovery')
 
     def test_rc13b_copy_targets_are_accessible_and_use_matching_toasts(self):
         self.run_rc13_scenario('receive-copy')

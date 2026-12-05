@@ -1,7 +1,7 @@
 # Android payment notifications
 
 BOLT12 Pay can notify its Android Companion about newly settled incoming
-Lightning payments and on-chain activity. The feature is off until an authenticated administrator pairs a device.
+Lightning payments and On-chain History. The feature is off until an authenticated administrator pairs a device.
 It uses UnifiedPush and does not embed Firebase Cloud Messaging or another
 mandatory third-party push SDK.
 
@@ -86,7 +86,7 @@ delivery does not follow HTTP redirects.
 - Android keeps the most recent event IDs and suppresses duplicate notices.
 - A notification opens the existing Pay UI; it never initiates a payment.
 
-Delivery is best-effort. The Lightning Activity in BOLT12 Pay remains the source
+Delivery is best-effort. The Lightning History in BOLT12 Pay remains the source
 of truth if the phone, distributor or public server is unavailable.
 
 ## On-chain events (development version)
@@ -124,7 +124,7 @@ uses the existing encrypted UnifiedPush/WebPush channel; an ntfy distributor
 receives ciphertext rather than a second plaintext notification. No new public
 ntfy topic is required.
 
-The Companion uses a separate **On-chain activity** Android channel. A new stage
+The Companion uses a separate **On-chain History** Android channel. A new stage
 updates the existing notification for that wallet type/network/TXID. The public
 lockscreen version is generic. Opening a notice navigates to authenticated,
 read-only transaction details via `/pay?view=onchain&event=…`; it never changes

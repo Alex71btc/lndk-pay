@@ -91,15 +91,23 @@ def lnd_access_requested(cfg):
 
 
 def public_state(cfg):
-    result = state(cfg)
+    saved = state(cfg)
+    result = {key: saved[key] for key in ("active", "lifecycle_version", "initial_backend_setup_completed") if key in saved}
+    result["lnd"] = {key: value for key, value in saved["lnd"].items() if key in {
+        "enabled", "removed", "access_requested", "revision", "node_id", "network",
+        "local_key_required", "alias_pages_hidden", "resumed_at", "removed_at",
+    }}
     if result["lnd"]["removed"]:
         result["lnd"].pop("node_id", None)
         result["lnd"].pop("network", None)
-    result.pop("detached_phoenixd", None)
-    hidden_aliases = result.pop("hidden_phoenixd_aliases", [])
-    phoenix = result.get("phoenixd")
+    hidden_aliases = saved.get("hidden_phoenixd_aliases", [])
+    instance = saved.get("phoenixd")
+    result["phoenixd"] = ({key: value for key, value in instance.items() if key in {
+        "id", "url", "node_id", "revision", "paused",
+    }} if instance else None)
+    phoenix = result["phoenixd"]
     if phoenix:
-        phoenix["password_set"] = bool(phoenix.pop("password", ""))
+        phoenix["password_set"] = bool(instance.get("password"))
         phoenix["alias_pages_hidden"] = phoenix.get("id") in hidden_aliases
     return result
 
@@ -270,7 +278,7 @@ def payment_failure_detail(result, payment_type):
     reason = ' '.join(reason.split()) if isinstance(reason, str) else ''
     reason = ''.join(char for char in reason if char.isprintable())[:240]
     suffix = ': ' + reason if reason else ''
-    return f'Phoenixd {payment_type} payment failed{suffix}. See Lightning Activity.'
+    return f'Phoenixd {payment_type} payment failed{suffix}. See Lightning History.'
 
 
 class PhoenixBackend:
@@ -357,7 +365,7 @@ class PhoenixBackend:
                     raise PaymentRejected(error.status_code, error.detail) from None
             previous = self.existing(payment_hash, "outgoing")
             if previous and previous["status"] in {"pending", "settled"}:
-                raise HTTPException(409, "Payment already submitted. Check Lightning Activity before retrying.")
+                raise HTTPException(409, "Payment already submitted. Check Lightning History before retrying.")
             try:
                 client, _ = await checked_client(self.instance)
             except HTTPException as error:
@@ -374,7 +382,7 @@ class PhoenixBackend:
             try:
                 result = await client.pay_invoice(invoice, amount_sat)
             except (httpx.HTTPError, ValueError):
-                raise HTTPException(502, "Phoenixd payment outcome unknown. Check Lightning Activity; do not resend.") from None
+                raise HTTPException(502, "Phoenixd payment outcome unknown. Check Lightning History; do not resend.") from None
             if result.get("reason") and result.get("paymentHash") == payment_hash:
                 item.update(status="failed", raw_json={**result, "payment_request": invoice})
                 self.store(item)
@@ -400,9 +408,9 @@ class PhoenixBackend:
                     raise ValueError("Phoenixd returned a different payment hash")
                 self.store(item)
             except (httpx.HTTPError, ValueError, TypeError):
-                raise HTTPException(502, "Phoenixd payment outcome unknown. Check Lightning Activity; do not resend.") from None
+                raise HTTPException(502, "Phoenixd payment outcome unknown. Check Lightning History; do not resend.") from None
             if item["status"] != "settled":
-                raise HTTPException(409, "Phoenixd payment " + item["status"] + ". Check Lightning Activity.")
+                raise HTTPException(409, "Phoenixd payment " + item["status"] + ". Check Lightning History.")
             return {**raw, "payment_hash": payment_hash, "payment_preimage": raw.get('preimage', ''),
                     "fee_sat": item['fee_sat'], "status": "SUCCEEDED"}
 
@@ -425,7 +433,7 @@ class PhoenixBackend:
                 except (ValueError, TypeError, AttributeError):
                     previous_offer = None
                 if previous['payment_hash'] == legacy_attempt or previous_offer == offer:
-                    raise HTTPException(409, 'Previous payment outcome unknown. Check Activity before retrying.')
+                    raise HTTPException(409, 'Previous payment outcome unknown. Check Lightning History before retrying.')
             # Each intentional submission has its own identity. Reusing the
             # offer hash inherited the old failure's timestamp and payer note.
             attempt = 'phoenix-attempt-' + uuid.uuid4().hex
@@ -447,9 +455,9 @@ class PhoenixBackend:
                 if isinstance(exc, httpx.HTTPStatusError):
                     item['raw_json']['http_status'] = exc.response.status_code
                 self.store(item)
-                raise HTTPException(502, 'Phoenixd payment outcome unknown. Check Activity; do not resend.') from None
+                raise HTTPException(502, 'Phoenixd payment outcome unknown. Check Lightning History; do not resend.') from None
             if not isinstance(result, dict):
-                raise HTTPException(502, 'Phoenixd payment outcome unknown. Check Activity; do not resend.')
+                raise HTTPException(502, 'Phoenixd payment outcome unknown. Check Lightning History; do not resend.')
             if result.get('reason'):
                 item.update(status='failed', raw_json={**result, 'offer': offer})
                 self.store(item)
@@ -460,7 +468,7 @@ class PhoenixBackend:
             except (ValueError, TypeError):
                 confirmed = False
             if not confirmed:
-                raise HTTPException(502, 'Phoenixd payment outcome unknown. Check Activity; do not resend.')
+                raise HTTPException(502, 'Phoenixd payment outcome unknown. Check Lightning History; do not resend.')
             item.update(payment_hash=payment_hash, status='settled',
                         settled_at=str(int(time.time())), fee_sat=int(result.get('routingFeeSat') or 0),
                         raw_json={**result, 'offer': offer})

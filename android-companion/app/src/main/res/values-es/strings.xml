@@ -68,9 +68,9 @@
     <string name="push_onchain_available_title">Depósito disponible ahora en Lightning</string>
     <string name="push_onchain_sent_title">Retiro on-chain aceptado: %1$s sats</string>
     <string name="push_onchain_sent_confirmed_title">Retiro on-chain confirmado: %1$s sats</string>
-    <string name="push_onchain_private_title">Actividad on-chain actualizada</string>
+    <string name="push_onchain_private_title">Historial on-chain actualizado</string>
     <string name="push_method_onchain">On-chain</string>
     <string name="push_onchain_channel_name">On-chain</string>
-    <string name="push_onchain_channel_description">Actividad on-chain actualizada</string>
-    <string name="push_onchain_private_body">Actividad on-chain actualizada</string>
+    <string name="push_onchain_channel_description">Historial on-chain actualizado</string>
+    <string name="push_onchain_private_body">Historial on-chain actualizado</string>
 </resources>

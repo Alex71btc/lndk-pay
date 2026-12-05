@@ -68,9 +68,9 @@
     <string name="push_onchain_available_title">Einzahlung jetzt über Lightning verfügbar</string>
     <string name="push_onchain_sent_title">On-Chain-Auszahlung angenommen: %1$s sats</string>
     <string name="push_onchain_sent_confirmed_title">On-Chain-Auszahlung bestätigt: %1$s sats</string>
-    <string name="push_onchain_private_title">On-Chain-Aktivität aktualisiert</string>
+    <string name="push_onchain_private_title">On-Chain-Verlauf aktualisiert</string>
     <string name="push_method_onchain">On-Chain</string>
     <string name="push_onchain_channel_name">On-Chain</string>
-    <string name="push_onchain_channel_description">On-Chain-Aktivität aktualisiert</string>
-    <string name="push_onchain_private_body">On-Chain-Aktivität aktualisiert</string>
+    <string name="push_onchain_channel_description">On-Chain-Verlauf aktualisiert</string>
+    <string name="push_onchain_private_body">On-Chain-Verlauf aktualisiert</string>
 </resources>

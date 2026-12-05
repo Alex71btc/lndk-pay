@@ -79,8 +79,13 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         self.spent = set()
         self.fee = 250
         self.calls = []
+        self.channel_balance = {'local_balance':{'sat':'1234','msat':'1234567'},
+            'remote_balance':{'sat':'9999'}, 'unsettled_local_balance':{'sat':'21'},
+            'pending_open_local_balance':{'sat':'42'}}
+        self.balance_offline = False
         self.transactions = []
         self.closed = []
+        self.liquidity_channels = []
         self.raw_final = None
         self.publish_timeout = False
         self.record_publish = True
@@ -96,9 +101,10 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         path = req.url.path
         payload = self.calls[-1][2]
         if path == '/v1/getinfo': return httpx.Response(200,json=self.info)
-        if path == '/v1/balance/channels': return httpx.Response(200,json={
-            'local_balance':{'sat':'1234','msat':'1234567'}, 'remote_balance':{'sat':'9999'},
-            'unsettled_local_balance':{'sat':'21'}, 'pending_open_local_balance':{'sat':'42'}})
+        if path == '/v1/balance/channels':
+            if self.balance_offline: raise httpx.ReadTimeout('synthetic interruption')
+            return httpx.Response(200,json=self.channel_balance)
+        if path == '/v1/channels': return httpx.Response(200,json={'channels':self.liquidity_channels})
         if path == '/v1/balance/blockchain': return httpx.Response(200,json={
             'total_balance':'50000','confirmed_balance':'40000','unconfirmed_balance':'10000',
             'locked_balance':'20000','reserved_balance_anchor_chan':'10000'})
@@ -169,6 +175,53 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         result=await self.service.overview('lnd-default')
         self.assertIsNone(result['node_alias'])
         self.assertIsNone(result['node_color'])
+
+    async def test_balance_is_fresh_after_interruption_and_never_uses_active_liquidity_as_total(self):
+        self.channel_balance['local_balance'] = {'sat':'24255236','msat':'24255236000'}
+        first = await self.service.overview('lnd-default')
+        self.assertEqual(first['lightning_sat'], 24255236)
+        self.balance_offline = True
+        with self.assertRaises(httpx.ReadTimeout):
+            await self.service.overview('lnd-default')
+        self.balance_offline = False
+        self.channel_balance['local_balance'] = {'sat':'24256236','msat':'24256236000'}
+        recovered = await self.service.overview('lnd-default')
+        self.assertEqual(recovered['lightning_sat'], 24256236)
+        self.assertEqual((recovered['unsettled_sat'], recovered['pending_open_sat']), (21, 42))
+        self.assertEqual(sum(path == '/v1/balance/channels' for _,path,_ in self.calls), 3)
+        self.assertNotIn('/v1/channels', [path for _,path,_ in self.calls])
+        self.assertFalse(self.sent())
+
+    async def test_phoenix_balance_is_fresh_after_interruption_and_retains_fee_credit_definition(self):
+        client = await self.phoenix()
+        client.get_balance.return_value = {'balanceSat':1000,'feeCreditSat':50}
+        self.assertEqual((await self.service.overview(INSTANCE['id']))['lightning_sat'], 1000)
+        client.get_balance.side_effect = httpx.ReadTimeout('synthetic interruption')
+        with self.assertRaises(httpx.ReadTimeout):
+            await self.service.overview(INSTANCE['id'])
+        client.get_balance.side_effect = None
+        client.get_balance.return_value = {'balanceSat':2000,'feeCreditSat':50}
+        result = await self.service.overview(INSTANCE['id'])
+        self.assertEqual((result['lightning_sat'],result['fee_credit_sat']), (2000,50))
+
+    async def test_total_and_active_channel_balances_keep_inactive_funds_and_aggregate_rounding(self):
+        self.liquidity_channels = [
+            {'active':True,'chan_id':str(i),'local_balance':'1000','remote_balance':'2000'}
+            for i in range(9)
+        ] + [{'active':False,'chan_id':'offline','local_balance':'700','remote_balance':'300',
+              'peer_alias':'Offline peer'}]
+        # Ten channels each hold another 500 msat: the aggregate reports 5 sats
+        # that ten individually floored ListChannels balances cannot express.
+        self.channel_balance['local_balance'] = {'sat':'9705','msat':'9705000'}
+        result = await self.service.overview('lnd-default')
+        with patch.object(app_module, 'require_pay_auth'):
+            liquidity = json.loads((await app_module.api_liquidity(object())).body)
+        active = sum(row['outgoing_sat'] for row in liquidity['channels'])
+        inactive = sum(row['outgoing_sat'] for row in liquidity['inactive_channels'])
+        self.assertEqual((len(liquidity['channels']),len(liquidity['inactive_channels'])), (9,1))
+        self.assertEqual((result['lightning_sat'],active,inactive), (9705,9000,700))
+        self.assertEqual(result['lightning_sat']-active-inactive, 5)
+        self.assertFalse(self.sent())
 
     async def test_receive_and_coin_control_are_private_snapshots(self):
         received=await self.service.receive('lnd-default')

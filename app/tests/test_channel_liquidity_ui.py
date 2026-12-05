@@ -7,6 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 class ChannelLiquidityUiTests(unittest.TestCase):
+    def test_backend_lifecycle_polling_and_stale_responses(self):
+        result = subprocess.run(['node', str(ROOT / 'app/tests/channel_liquidity_lifecycle.cjs')],
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_renderer_ratios_labels_zero_balance_and_text_safety(self):
         source = (ROOT / 'app/assets/channel-liquidity.js').read_text()
         script = r'''
@@ -47,6 +52,20 @@ window.Bolt12ChannelLiquidity.render(target,[{channel_id:'zero',outgoing_sat:0,i
 assert.equal(target.children[0].children[2].children[0].children[2].style.width,'0%');
 window.Bolt12ChannelLiquidity.render(target,[]);
 assert.equal(target.children[0].children.length,2,'empty channels do not fabricate zero bars');
+window.Bolt12ChannelLiquidity.render(target,[{channel_id:'active',outgoing_sat:100,incoming_sat:200}],null,[
+ {channel_id:'inactive',peer_alias:'Offline <peer>',outgoing_sat:500,incoming_sat:600},
+]);
+assert.equal(target.children.length,2,'inactive channels have their own labeled section');
+assert.ok(target.children[0].children[0].textContent.startsWith('liquidity.active_channels'));
+assert.ok(target.children[0].children[0].children[0].textContent.includes('liquidity.inactive_channels'));
+const inactive=target.children[1];
+assert.ok(inactive.children[0].textContent.startsWith('liquidity.inactive_channels'));
+assert.equal(inactive.children[1].children[0].children[0].textContent,'liquidity.local_balance{}');
+const card=inactive.children[2].children[0];
+assert.equal(card.children[0].textContent,'Offline <peer>');
+assert.equal(card.children[0].children[0].textContent,'liquidity.inactive{}');
+assert.ok(!card.children.some(node=>node.className==='channelLiquidityBar'),'inactive funds are not shown as usable liquidity');
+assert.equal(target.children[0].children[1].children[0].children[1].textContent,'100 sats');
 '''
         result = subprocess.run(['node','-'],input=script,text=True,capture_output=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
@@ -85,5 +104,16 @@ assert.equal(target.children[0].children.length,2,'empty channels do not fabrica
     def test_all_five_languages_name_both_sides(self):
         for language in ('en','de','es','fr','pl'):
             catalog=json.loads((ROOT/f'app/i18n/pay/{language}.json').read_text())
-            for key in ('title','outgoing','incoming','active_channels','distribution','capacity'):
+            for key in ('title','outgoing','incoming','active_channels','inactive_channels','inactive','local_balance','remote_balance','distribution','capacity'):
                 self.assertTrue(catalog['liquidity.'+key])
+            self.assertIn('LND', catalog['liquidity.note'])
+
+    def test_liquidity_uses_original_lnd_wordmark_only_inside_open_card(self):
+        html = (ROOT / 'app/frontend/admin/index.html').read_text()
+        section = html.split('id="liquiditySection"', 1)[1].split('</details>', 1)[0]
+        summary = section.split('</summary>', 1)[0]
+        body = section.split('</summary>', 1)[1]
+        self.assertNotIn('backend-icons/lnd', summary)
+        self.assertRegex(body, r'<img[^>]+src="/assets/backend-icons/lnd.svg\?v=5"[^>]+alt="LND"')
+        self.assertNotRegex(body, r'<img[^>]+backend-icons/lnd[^>]+aria-hidden="true"')
+        self.assertIn('data-i18n="liquidity.note"', section)

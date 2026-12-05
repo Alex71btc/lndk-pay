@@ -68,9 +68,9 @@
     <string name="push_onchain_available_title">Deposit now available over Lightning</string>
     <string name="push_onchain_sent_title">On-chain withdrawal accepted: %1$s sats</string>
     <string name="push_onchain_sent_confirmed_title">On-chain withdrawal confirmed: %1$s sats</string>
-    <string name="push_onchain_private_title">On-chain activity updated</string>
+    <string name="push_onchain_private_title">On-chain History updated</string>
     <string name="push_method_onchain">On-chain</string>
     <string name="push_onchain_channel_name">On-chain</string>
-    <string name="push_onchain_channel_description">On-chain activity updated</string>
-    <string name="push_onchain_private_body">On-chain activity updated</string>
+    <string name="push_onchain_channel_description">On-chain History updated</string>
+    <string name="push_onchain_private_body">On-chain History updated</string>
 </resources>

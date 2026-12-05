@@ -26,6 +26,7 @@ def functions():
                'LND_TLS_CERT_PATH': '/test/cert', 'LND_MACAROON_PATH': '/test/mac',
                '_read_macaroon_hex': Mock(return_value='test-macaroon'),
                '_no_store_headers': lambda: {'Cache-Control': 'no-store'},
+               '_lnd_is_enabled': Mock(return_value=True),
                'require_pay_auth': Mock(), '_lnd_getinfo': AsyncMock(return_value={'alias': 'local'}),
                'JSONResponse': lambda body, headers: (body, headers)}
     exec(compile(ast.Module(nodes, type_ignores=[]), str(SOURCE), 'exec'), context)
@@ -93,6 +94,20 @@ class PaymentLiquidityTests(unittest.IsolatedAsyncioTestCase):
         channels, _ = await self.ns['api_liquidity'](object())
         self.assertEqual([c['capacity_sat'] for c in channels['channels']], [1000, None])
 
+    async def test_inactive_channels_are_visible_but_never_count_as_active_liquidity(self):
+        client = self.channel_client([
+            {'active': True, 'chan_id': '42', 'local_balance': '100', 'remote_balance': '20'},
+            {'active': False, 'chan_id': '43', 'local_balance': '200', 'remote_balance': '30', 'peer_alias':'Offline peer'},
+        ])
+        body, _ = await self.ns['api_liquidity'](object())
+        self.assertEqual(sum(row['outgoing_sat'] for row in body['channels']), 100)
+        self.assertEqual(body['inactive_channels'][0]['peer_alias'], 'Offline peer')
+        self.assertEqual(body['inactive_channels'][0]['outgoing_sat'], 200)
+        self.assertEqual(client.get.await_args.kwargs['params']['active_only'], 'false')
+        result = await self.ns['_explain_payment_failure']('no route', 150)
+        self.assertEqual(result['code'], 'no_route_local_liquidity')
+        self.assertEqual(client.get.await_args.kwargs['params']['active_only'], 'true')
+
     async def test_malformed_balance_is_unavailable_not_zero(self):
         self.channel_client([{'active': True, 'chan_id': '42', 'remote_balance': '4'}])
         with self.assertRaises(KeyError):
@@ -109,10 +124,35 @@ class PaymentLiquidityTests(unittest.IsolatedAsyncioTestCase):
     async def test_endpoint_no_store_and_unavailable_status(self):
         self.ns['_active_channel_liquidity'] = AsyncMock(return_value=[])
         body, headers = await self.ns['api_liquidity'](object())
-        self.assertEqual(body, {'channels': [], 'local_alias': 'local'})
+        self.assertEqual(body, {'channels': [], 'inactive_channels': [], 'local_alias': 'local'})
         self.assertEqual(headers['Cache-Control'], 'no-store')
         self.ns['_active_channel_liquidity'].side_effect = OSError('offline')
         with self.assertRaises(HttpError) as caught:
             await self.ns['api_liquidity'](object())
         self.assertEqual(caught.exception.status_code, 503)
         self.assertEqual(caught.exception.detail['code'], 'lnd_unavailable')
+
+    async def test_disabled_or_unconfigured_lnd_never_queries_channels_or_alias(self):
+        self.ns['_lnd_is_enabled'].return_value = False
+        channels = self.ns['_active_channel_liquidity'] = AsyncMock()
+        with self.assertRaises(HttpError) as caught:
+            await self.ns['api_liquidity'](object())
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(caught.exception.detail, {'code': 'lnd_disabled'})
+        channels.assert_not_awaited()
+        self.ns['_lnd_getinfo'].assert_not_awaited()
+
+    async def test_pause_between_display_read_and_operation_gate_is_disabled(self):
+        self.ns['_lnd_is_enabled'].side_effect = [True, False]
+        self.ns['_active_channel_liquidity'] = AsyncMock(side_effect=HttpError(409, 'paused'))
+        with self.assertRaises(HttpError) as caught:
+            await self.ns['api_liquidity'](object())
+        self.assertEqual(caught.exception.detail, {'code': 'lnd_disabled'})
+        self.ns['_lnd_getinfo'].assert_not_awaited()
+
+    async def test_app_operation_conflict_does_not_claim_node_unreachable(self):
+        self.ns['_active_channel_liquidity'] = AsyncMock(side_effect=HttpError(409, 'maintenance'))
+        with self.assertRaises(HttpError) as caught:
+            await self.ns['api_liquidity'](object())
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(caught.exception.detail, {'code': 'lnd_busy'})

@@ -15,6 +15,101 @@ def run(script):
 
 
 class BackendUiTests(unittest.TestCase):
+    def test_native_reads_recover_reachability_and_retire_old_status_responses(self):
+        result = subprocess.run(['node', str(APP / 'tests/backend_recovery.cjs')],
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_wallet_keeps_both_more_tools_shortcuts(self):
+        html = (APP / 'frontend/admin/index.html').read_text()
+        shortcuts = list(re.finditer(r'<a class="[^"]*walletToolsShortcut[^"]*" href="#walletToolsTitle">[\s\S]*?</a>', html))
+        self.assertEqual(len(shortcuts), 2)
+        for shortcut in shortcuts:
+            self.assertIn('<span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span>', shortcut.group())
+            self.assertNotIn('<svg', shortcut.group())
+            self.assertIn('<span data-i18n="nav.more_tools"></span>', shortcut.group())
+        self.assertLess(html.index('data-i18n="title.app_wallet"', html.index('<body>')), shortcuts[0].start())
+        self.assertLess(shortcuts[0].start(), html.index('id="walletOverview"'))
+        self.assertGreater(shortcuts[1].start(), html.index('id="payForm"'))
+
+    def test_setup_token_hydration_ignores_even_legacy_secret_responses(self):
+        html = (APP / 'frontend/public/index.html').read_text()
+        hydrate = html[html.index('      cfZoneName.value = configData.cloudflare'):html.index('      updateDnsModeUi();', html.index('      cfZoneName.value = configData.cloudflare'))]
+        run('''
+const assert=require('node:assert/strict');
+const cfZoneName={},cfZoneId={},cfApiToken={value:'old-synthetic-draft',dataset:{}};
+const window={__t:key=>key};
+function hydrate(configData) {
+''' + hydrate + '''
+}
+hydrate({cloudflare:{zone_name:'example.test',zone_id:'ab'.repeat(16),api_token:'synthetic-legacy-secret',api_token_set:true}});
+assert.equal(cfApiToken.value,'');
+assert.equal(cfZoneId.value,'ab'.repeat(16));
+assert.equal(cfApiToken.placeholder,'setup.ph.cf_api_token_saved');
+hydrate({cloudflare:{api_token_set:false}});
+assert.equal(cfApiToken.value,'');
+assert.equal(cfApiToken.placeholder,'setup.ph.cf_api_token');
+''')
+
+    def test_lifecycle_watcher_coalesces_config_reads_and_keeps_offline_distinct(self):
+        run(r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(''' + json.dumps(str(APP / 'assets/lightning-backend.js')) + r''', 'utf8');
+function events() { return {listeners:{},
+ addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+ emit(type) { for(const fn of this.listeners[type] || []) fn(); },
+}; }
+const document = Object.assign(events(), {hidden:false,querySelectorAll:()=>[],getElementById:()=>null});
+const changes=[], requests=[], timers=new Map();let timerId=0;
+const window = Object.assign(events(), {dispatchEvent:event=>changes.push(event)});
+class CustomEvent { constructor(type, options) {this.type=type;this.detail=options.detail;} }
+vm.runInNewContext(source,{window,document,CustomEvent,
+ fetch(url) {assert.equal(url,'/api/lightning-backend?probe=false');
+   return new Promise(resolve=>requests.push({resolve}));},
+ setTimeout(fn) {const id=++timerId;timers.set(id,fn);return id;},
+ clearTimeout(id) {timers.delete(id);},
+});
+const state={active:'lnd-default',lnd_configured:true,lnd:{enabled:true,removed:false,revision:'one'},
+ phoenixd:{id:'phoenixd-test',revision:'phoenix-one'}};
+function reply(index,body=state,status=200) {requests[index].resolve({ok:status===200,json:async()=>body});}
+const flush=()=>new Promise(setImmediate);
+function tick() {assert.equal(timers.size,1);const [id,fn]=timers.entries().next().value;timers.delete(id);fn();}
+(async()=>{
+ assert.equal(window.LightningBackend.lndEnabled,false);
+ const first=window.LightningBackend.refreshState();
+ window.emit('focus');window.emit('focus');
+ assert.equal(requests.length,1,'focus events coalesce with an existing config read');
+ reply(0);await first;
+ assert.equal(window.LightningBackend.lndEnabled,true);
+ assert.equal(window.LightningBackend.id,'lnd-default');
+ assert.equal(timers.size,1);
+ tick();reply(1);await flush();
+ assert.equal(changes.length,1,'unchanged status does not restart wallet/notification views');
+ tick();reply(2,{detail:'offline'},503);await flush();
+ assert.equal(window.LightningBackend.lndEnabled,true,'app outage is not backend deactivation');
+ assert.equal(changes.length,1);
+ document.hidden=true;document.emit('visibilitychange');window.emit('focus');
+ assert.equal(timers.size,0);
+ assert.equal(requests.length,3,'hidden tabs do no repeated state reads');
+ document.hidden=false;document.emit('visibilitychange');window.emit('focus');
+ assert.equal(requests.length,4);
+ reply(3,{...state,active:'phoenixd-test'});await flush();
+ assert.equal(window.LightningBackend.id,'phoenixd-test');
+ assert.equal(window.LightningBackend.lndEnabled,true,'active selector is independent of LND enablement');
+ tick();reply(4,{...state,active:'phoenixd-test',lnd:{enabled:false,removed:false,revision:'two'}});await flush();
+ assert.equal(window.LightningBackend.lndEnabled,false);
+ assert.equal(window.LightningBackend.lndRevision,'two');
+ tick();reply(5,{...state,active:'phoenixd-test',lnd:{enabled:true,removed:true,revision:'three'}});await flush();
+ assert.equal(window.LightningBackend.lndEnabled,false,'removed wallets cannot be enabled by a stale flag');
+ tick();reply(6,{...state,active:'phoenixd-test',lnd:{enabled:true,removed:false,revision:'four'}});await flush();
+ assert.equal(window.LightningBackend.lndEnabled,true);
+ assert.equal(window.LightningBackend.id,'phoenixd-test');
+ assert.equal(timers.size,1,'repeated lifecycle changes never duplicate timers');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+''')
+
     def test_create_and_decode_use_shared_handlers_and_backend(self):
         source = (APP / 'assets/shared-offer-tools.js').read_text()
         run(r'''
@@ -224,7 +319,7 @@ let refresh = async () => {};
         source=(APP/'assets/lightning-backend.js').read_text()
         shared=source[source.index('  let current = null;'):source.index('  function render()')]
         header=source[source.index("    const walletSwitch=document.getElementById('walletBackendSwitch');"):source.index("    document.querySelectorAll('[data-phoenix-tools]')")]
-        refresh=source[source.index('  async function refresh()'):source.index('  async function init()')]
+        refresh=source[source.index('  async function refresh('):source.index('  async function init()')]
         self.assertIn('switchButton.onclick = () => switchBackend(switchButton',source)
         run('''
 const assert=require('node:assert/strict');
@@ -249,6 +344,9 @@ function render(){const phoenix=current?.active!=='lnd-default';
  assert.equal(calls.filter(call=>call.payload).length,1,'double clicks switch once');
  assert.equal(window.LightningBackend.id,'phoenixd-ui');assert.equal(headerButton.title,'switch_lnd');
  await headerButton.onclick();assert.equal(window.LightningBackend.id,'lnd-default');
+ for(const call of calls.filter(call=>call.payload)) {
+   assert.deepEqual(Object.keys(call.payload).sort(),['active','expected_backend_id','expected_lnd_revision','expected_phoenixd_revision']);
+ }
  assert.equal(events.filter(event=>event.type==='lightning:backend-changed').length,3);
  fail=true;await headerButton.onclick();assert.equal(message.textContent,'offline');
  assert.equal(window.LightningBackend.id,'lnd-default');assert.equal(headerButton.disabled,false);

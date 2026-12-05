@@ -68,9 +68,9 @@
     <string name="push_onchain_available_title">Wpłata jest już dostępna przez Lightning</string>
     <string name="push_onchain_sent_title">Wypłata on-chain przyjęta: %1$s sats</string>
     <string name="push_onchain_sent_confirmed_title">Wypłata on-chain potwierdzona: %1$s sats</string>
-    <string name="push_onchain_private_title">Zaktualizowano aktywność on-chain</string>
+    <string name="push_onchain_private_title">Zaktualizowano historię on-chain</string>
     <string name="push_method_onchain">On-chain</string>
     <string name="push_onchain_channel_name">On-chain</string>
-    <string name="push_onchain_channel_description">Zaktualizowano aktywność on-chain</string>
-    <string name="push_onchain_private_body">Zaktualizowano aktywność on-chain</string>
+    <string name="push_onchain_channel_description">Zaktualizowano historię on-chain</string>
+    <string name="push_onchain_private_body">Zaktualizowano historię on-chain</string>
 </resources>

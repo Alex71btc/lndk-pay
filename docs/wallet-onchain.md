@@ -21,7 +21,7 @@ Veröffentlichte Images und Store-Pakete werden durch diese Änderung nicht aktu
 | Senden | PSBT-Vorschau, explizite Bestätigung, Finalisieren und Veröffentlichen | `sendtoaddress` als Splice-out aus Lightning |
 | Coin Control | Automatisch oder exakte manuelle Outpoints; Betrag und Bestätigungen in der Auswahl | Phoenixd übernimmt die Transaktion und Kanäle |
 | Gebühren vor Bestätigung | Angeforderte sat/vB und vollständige Gebühr des finanzierten PSBT | Angeforderte sat/vB; ausdrücklich unbekannte Gesamtgebühr, da die geprüfte API keine Splice-out-Schätzung liefert |
-| On-Chain-Aktivität | Ein-/Ausgänge, Nettoänderung, Gebühr, TXID und Bestätigungen | Phoenixd-Ausgänge; optional Explorer-Einzahlungen auf gespeicherte Empfangsadressen mit TXID und Bestätigungen |
+| On-Chain-Verlauf | Ein-/Ausgänge, Nettoänderung, Gebühr, TXID und Bestätigungen | Phoenixd-Ausgänge; optional Explorer-Einzahlungen auf gespeicherte Empfangsadressen mit TXID und Bestätigungen |
 | Kanalschließungen | Nur bei explizit passender `closing_tx_hash` oder `resolutions[].sweep_txid` gekennzeichnet | Vorhandene On-Chain-Einträge aus der Phoenixd-Historie; keine manuelle Kanalverwaltung |
 
 Phoenixd 0.9.0/0.9.1 liefert über `getbalance` unbestätigte, schwach und tief
@@ -108,7 +108,7 @@ zusätzliche CA direkt unter dem URL-Feld ein hervorgehobener Hinweis
 „StartOS: Zertifikat einmalig hinzufügen“, mit Download-Anleitung und direktem
 Button zum Import. Öffentliche HTTPS-Ziele erhalten diesen Hinweis nicht allein
 wegen HTTPS. Bei einem tatsächlichen Zertifikatsfehler erscheint zusätzlich
-in der On-Chain-Aktivität ein sichtbarer Hinweis außerhalb der eingeklappten
+im On-Chain-Verlauf ein sichtbarer Hinweis außerhalb der eingeklappten
 Einzahlungsdetails. Der Button öffnet die Wallet- und Zertifikatseinstellungen
 und fokussiert die Dateiauswahl. Ein neuer Fehler öffnet den Importbereich
 einmalig; spätere Aktualisierungen respektieren ein bewusstes Zuklappen. Nach
@@ -130,7 +130,7 @@ ihre Zuordnung nicht: maßgeblich sind Backend-ID, Node-ID und Bitcoin-Netzwerk.
 Im Empfangsdialog lassen sich gespeicherte Adressen einschließlich QR und
 Kopieren erneut öffnen. Vor dieser Erweiterung angezeigte Adressen werden
 nicht rückwirkend aus einem Saldo rekonstruiert. Sie können einmalig unter
-On-Chain-Aktivität → Phoenixd-Einzahlungen → Gespeicherte Empfangsadressen
+On-Chain-Verlauf → Phoenixd-Einzahlungen → Gespeicherte Empfangsadressen
 importiert werden. Solche Importe sind als manuell gekennzeichnet; die App
 validiert Adresse und Netzwerk, behauptet aber keine vom Daemon bestätigte
 Wallet-Zugehörigkeit. Entfernen ist ebenfalls möglich; anschließend werden
@@ -250,7 +250,7 @@ Adresshistorie läuft weiter. Eine TXID aus beiden Listen wird nur einmal erfass
 und der Übergang von null zu einer Bestätigung behält dieselbe Historienzeile.
 
 Meldet Phoenixd unbestätigte Einzahlungen, deren individuelle Transaktionen der
-gewählte Explorer noch nicht liefert, zeigt die On-Chain-Aktivität einen
+gewählte Explorer noch nicht liefert, zeigt der On-Chain-Verlauf einen
 ausdrücklich als Gesamtstand von Phoenixd bezeichneten Zwischenhinweis. Er
 enthält keine erfundene TXID, wird nicht als zusätzliche Transaktion gespeichert
 und löst keinen Zahlungseingangs-Toast aus. Sobald die tatsächlich bekannten
@@ -326,7 +326,7 @@ Kopiervorgang meldet Erfolg; gespeicherte Adressen haben eigene Kopierknöpfe un
 bleiben auch direkt über ihren Explorer-Link erreichbar.
 
 Neue bestätigte Zuordnungen erscheinen über die normale Wallet-Übersicht als
-einmalige Browsermeldung auch bei eingeklappter On-Chain-Aktivität. Sichtbare
+einmalige Browsermeldung auch bei eingeklapptem On-Chain-Verlauf. Sichtbare
 Ansichten teilen ihre nur aus Event-IDs bestehende Merkliste im Browserspeicher;
 Web Locks verhindern parallele Toasts in mehreren Tabs, soweit verfügbar.
 Versteckte Tabs konsumieren keine Meldung; verspätete Antworten eines zuvor
@@ -354,12 +354,11 @@ die App benutzt daher die oben beschriebene konkrete Funding-Zuordnung.
   Orange der Oberfläche (`--accent`, derzeit `#F7931A`) ohne Glow; On-Chain-Guthaben
   einschließlich der Einheit, das Ketten-SVG und der kleine Bitcoin-Marker
   verwenden ein gedecktes Mittelblau (`#6B9BD1`). Die Wallet-Fläche bleibt neutral dunkel.
-  Lightning Activity steht vor On-Chain
-  Activity. Die On-Chain-Liste hat ein eigenes Ketten-SVG, Transaktionskarten
+  Der Lightning-Verlauf steht vor dem On-Chain-Verlauf. Die On-Chain-Liste hat ein eigenes Ketten-SVG, Transaktionskarten
   mit Richtungsanzeige, Status und Datum sowie aufklappbare Gebühren-/TXID-Details.
   Eine vollständige TXID kann mit der vorhandenen Kopierfunktion kopiert werden.
   Geöffnete Transaktionen bleiben bei Aktualisierung und Einheitenwechsel offen.
-- On-Chain-Aktivität verwendet stabile Zeitpunkte und zeigt die neuesten
+- On-Chain-Verlauf verwendet stabile Zeitpunkte und zeigt die neuesten
   Vorgänge zuerst. LND meldet bei unbestätigten Transaktionen die Erfassungszeit,
   nach Bestätigung dagegen die Blockzeit. Dieser Wechsel darf ältere Zahlungen
   nicht vor jüngere verschieben. Für neue App-Auszahlungen wird die Sendezeit
@@ -430,7 +429,7 @@ die App benutzt daher die oben beschriebene konkrete Funding-Zuordnung.
 - Sats bleiben die Vorgabe. Fiatbeträge verwenden die üblichen Nachkommastellen
   der Währung, bei EUR/USD zwei. Positive Beträge unter einem halben Cent stehen
   als „< 0,01 €“ statt als null Euro da; exakte Sats bleiben unverändert verfügbar.
-- Neben jedem Satsbetrag in Lightning Activity steht der **aktuelle** Fiatwert.
+- Neben jedem Satsbetrag im Lightning-Verlauf steht der **aktuelle** Fiatwert.
   Der **historische** Wert, dessen UTC-Stichtag, Quelle und Kursbasis erscheinen
   getrennt in den aufklappbaren Zahlungsdetails. Ein fehlender historischer Kurs
   entfernt oder verändert den aktuellen Gegenwert nicht.
@@ -638,8 +637,8 @@ Wallet nicht.
 Zusätzliche manuelle Nutzerabnahme am 22.11.2026: LND **0.21.8-beta**, Mainnet
 (Version/Netzwerk im Screenshot sichtbar). Die Empfangsadresse wurde über Zeus
 dem Wallet zugeordnet. Ein echter Eingang von **10.000 Sats** erschien als
-unbestätigtes Guthaben und als eingehende unbestätigte Transaktion in der
-On-Chain-Aktivität. Anschließende Nutzer-Screenshots zeigen dieselbe Zahlung
+unbestätigtes Guthaben und als eingehende unbestätigte Transaktion im
+On-Chain-Verlauf. Anschließende Nutzer-Screenshots zeigen dieselbe Zahlung
 als bestätigt mit zunächst einer, später vier Bestätigungen; das unbestätigte Guthaben ist auf null
 gefallen und der Betrag im bestätigten Guthaben enthalten. Damit ist der
 manuelle LND-Empfang einschließlich Statuswechsel geprüft. Der Nutzer hat
@@ -683,7 +682,7 @@ Die im Explorer sichtbaren **330 Sats** sind die Gebühr der Einzahlung, kein
 Voranschlag für die separate Splice-Transaktion. Bestätigungswechsel, Splice-in
 und tatsächliche Lightning-Gutschrift waren zu diesem Zeitpunkt noch offen.
 
-Die leere On-Chain-Aktivitätsliste beim Phoenixd-Eingang wurde damit ebenfalls
+Die leere On-Chain-Verlaufsliste beim Phoenixd-Eingang wurde damit ebenfalls
 live beobachtet. Sie ist eine Grenze der geprüften API: `payments/incoming`
 filtert On-Chain-Eingänge aus; `getbalance.swapIn` stellt nur Summen bereit.
 Auch nach Bestätigung ist daher über diese API kein einzelner Einzahlungs-Eintrag
@@ -701,8 +700,8 @@ anschließende manuelle Abnahme ist unten dokumentiert.
 Nutzerabnahme nach Neubau um 10:40 Uhr: Die eigene Umbrel-Mempool-Instanz über
 HTTP ist als Überwachungsquelle aktiv, die zuvor verwendete Adresse wurde
 manuell importiert. Die vorhandene **10.000-Sats**-Einzahlung erscheint mit TXID,
-Empfangsadresse, Sendergebühr **330 Sats** und **vier Bestätigungen** in der
-On-Chain-Aktivität. Der Nutzer bestätigt das Auf-/Zuklappen der Überwachung und
+Empfangsadresse, Sendergebühr **330 Sats** und **vier Bestätigungen** im
+On-Chain-Verlauf. Der Nutzer bestätigt das Auf-/Zuklappen der Überwachung und
 der Ansicht. Damit ist die Explorer-Ergänzung mit dieser Einzahlung live abgenommen.
 QR/Kopieren einer alten Adresse, Neustartpersistenz und Fortführung bei
 geschlossenem Browser bleiben separat zu bestätigen.
@@ -1054,7 +1053,7 @@ ein Mainnet-Empfangstest ersetzt sie nicht.
   unbestätigte Wallet-/Aktivitätsanzeige sowie eigener Mempool-Link funktionieren
   laut Nutzer-Rückmeldung/Screenshots am 22.11.2026.
 - [x] Bestätigungswechsel der ersten Auszahlung: zunächst unbestätigt, später
-  bestätigt mit einer Bestätigung in On-Chain-Aktivität (Nutzer-Screenshot).
+  bestätigt mit einer Bestätigung im On-Chain-Verlauf (Nutzer-Screenshot).
 - [x] Zweite Auszahlung laut Nutzer ausgeführt; als unbestätigter Ausgang mit
   5.131 Sats Nettoabgang sichtbar. Auswahl-/Gebührendetails dieser zweiten
   Zahlung sind im Screenshot nicht ausgeklappt und daher nicht zusätzlich belegt.
@@ -1074,7 +1073,7 @@ ein Mainnet-Empfangstest ersetzt sie nicht.
   confirmations“ und unbestätigtem Guthaben null angezeigt (Nutzer-Screenshots).
 - [x] Nach Neubau die Explorer-Überwachung mit eigener Instanz aktivieren,
   die zuvor verwendete Adresse einmal importieren und den bereits vorhandenen
-  Eingang mit TXID/Adresse/Bestätigungen in On-Chain-Aktivität abgleichen
+  Eingang mit TXID/Adresse/Bestätigungen im On-Chain-Verlauf abgleichen
   (Nutzer-Screenshots mit vier Bestätigungen und Auf-/Zuklappen am 23.11.2026).
 - [x] Nach der Einzahlung Lightning-Guthaben von 76.372 auf 86.202 Sats gestiegen;
   On-Chain-Einzahlungsstand null (Nutzer-Screenshot). Die Differenz entspricht
@@ -1505,7 +1504,7 @@ verwenden dieselben SVG-Symbole wie das Lightning-Zahlungsfeld, mit übersetzten
 zugänglichen Beschriftungen. Erfolgreiches Kopieren einer On-Chain-Adresse zeigt
 den grünen Toast, auch bei Klick auf Adresse/QR und bei gespeicherten Adressen.
 Der Bildimport im Scanner und im QR-Menü zeigt ein Galerie-Symbol mit kurzem
-Text und einem ausführlichen Tooltip. Nach dem Senden öffnet „In Aktivitäten
+Text und einem ausführlichen Tooltip. Nach dem Senden öffnet „Im On-Chain-Verlauf
 ansehen“ die aktuelle TXID in der frisch geladenen Historie, klappt den Eintrag
 auf und setzt den Fokus darauf. Diese Aktion bleibt lesend, behält die
 Zahlungsabsicht und folgt der bereits abgeglichenen Ersatz-TXID nach RBF.

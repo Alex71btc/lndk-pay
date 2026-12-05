@@ -9,8 +9,8 @@
   <script src="/assets/qr-dialog.js?rev=1"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.2"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=13"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=57"></script>
+  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=15"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=60"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
   <script src="/assets/shared-tools.js?rev=2"></script>
@@ -718,15 +718,16 @@
         outline-offset: 2px;
       }
     </style>
-    <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=13" />
-    <link rel="stylesheet" href="/assets/shared-tool-cards.css?rev=2" />
+    <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=14" />
+    <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp5a3-icons2" />
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
-  <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=20" defer></script>
+  <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=22" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
+  <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2">
 </head>
 <body>
 <main class="card" id="setupCard" hidden style="position:relative;">
@@ -1102,12 +1103,16 @@ protocol.custom-init=39</pre>
   </div>
 
   <header class="managerHero">
+    <div class="managerHeadingRow">
     <a class="managerBrand" href="/" data-i18n-aria-label="ui.home" data-i18n-title="ui.home">
       <img src="/assets/icon.png" width="105" height="105" alt="" />
     </a>
-    <h1 data-i18n="console.title"></h1>
-    <p class="sub managerIntro" data-i18n="console.subtitle"></p>
-    <a class="btn secondary managerToolsShortcut" href="#managerToolsTitle" data-i18n="manager.tools"></a>
+    <h1 class="managerPageTitle" data-i18n="console.title"></h1>
+    </div>
+    <div class="managerDescriptionRow">
+      <p class="sub managerIntro managerDescription" data-i18n="console.subtitle"></p>
+      <a class="btn secondary btn-compact managerToolsShortcut managerHeaderShortcut lightningToolsShortcut" href="#managerToolsTitle"><span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span><span data-i18n="manager.tools"></span></a>
+    </div>
   </header>
   <span hidden><button class="secondary" id="installBtn" type="button" hidden data-i18n="console.btn.install"></button></span>
 
@@ -1261,7 +1266,7 @@ protocol.custom-init=39</pre>
   </section>
 
   <section class="managerToolArea" aria-labelledby="managerToolsTitle">
-    <h2 class="sharedToolsHeading" id="managerToolsTitle" tabindex="-1" data-i18n="manager.tools"></h2>
+    <h2 class="sharedToolsHeading" id="managerToolsTitle" tabindex="-1"><span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span><span data-i18n="manager.tools"></span></h2>
     <div class="managerTools">
     <!-- manager-tool:all -->
     </div>
@@ -2048,7 +2053,10 @@ function getCookie(name) {
       loadedSetupDnsMode = setupDnsMode.value.trim().toLowerCase();
       cfZoneName.value = configData.cloudflare?.zone_name || '';
       cfZoneId.value = configData.cloudflare?.zone_id || '';
-      cfApiToken.value = configData.cloudflare?.api_token || '';
+      cfApiToken.value = '';
+      cfApiToken.dataset.i18nPlaceholder = configData.cloudflare?.api_token_set
+        ? 'setup.ph.cf_api_token_saved' : 'setup.ph.cf_api_token';
+      cfApiToken.placeholder = window.__t(cfApiToken.dataset.i18nPlaceholder);
 
       updateDnsModeUi();
 

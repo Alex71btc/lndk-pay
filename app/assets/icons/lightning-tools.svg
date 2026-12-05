@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="tools-bolt-gradient" x1="0.12" y1="0.08" x2="0.86" y2="0.94">
+      <stop offset="0" stop-color="#3c087f"/>
+      <stop offset="0.38" stop-color="#7a16cf"/>
+      <stop offset="0.66" stop-color="#b51ce2"/>
+      <stop offset="1" stop-color="#50108f"/>
+    </linearGradient>
+    <linearGradient id="tools-bolt-highlight" x1="0.16" y1="0.08" x2="0.78" y2="0.84">
+      <stop offset="0" stop-color="#6d13c4"/>
+      <stop offset="0.62" stop-color="#c328ea"/>
+      <stop offset="1" stop-color="#8d18cf"/>
+    </linearGradient>
+    <linearGradient id="tools-bolt-shadow" x1="0.1" y1="0.18" x2="0.88" y2="0.9">
+      <stop offset="0" stop-color="#7d18c7"/>
+      <stop offset="1" stop-color="#38056f"/>
+    </linearGradient>
+    <clipPath id="tools-bolt-clip">
+      <path d="M198 0 0 279 131 284 132 495 330 213 197 211Z"/>
+    </clipPath>
+  </defs>
+  <path d="M14.4 3.2a5.7 5.7 0 0 0-7.1 7.4l-4.9 4.9a2.7 2.7 0 0 0 3.8 3.8l4.9-4.9a5.7 5.7 0 0 0 7.4-7.1l-3.6 3.6-3.9-3.9 3.4-3.8Z" stroke="#dce2ed" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Original BOLT12 Pay bolt.svg, scaled for a small UI icon; no drop shadow. -->
+  <g transform="translate(13.6 10.1) scale(0.026)">
+    <path d="M198 0 0 279 131 284 132 495 330 213 197 211Z" fill="url(#tools-bolt-gradient)"/>
+    <path d="M198 0 0 279 131 284 132 319 C183 310 231 291 268 261 C292 242 311 224 330 213 L197 211Z" fill="url(#tools-bolt-highlight)" clip-path="url(#tools-bolt-clip)"/>
+    <path d="M132 319 C183 310 231 291 268 261 C292 242 311 224 330 213 L132 495Z" fill="url(#tools-bolt-shadow)" clip-path="url(#tools-bolt-clip)" opacity="0.92"/>
+    <path d="M198 0 197 211 330 213" fill="none" stroke="#d04bf2" stroke-width="2" stroke-linejoin="round" opacity="0.72"/>
+    <path d="M0 279 131 284 132 495" fill="none" stroke="#5b0a9b" stroke-width="2" stroke-linejoin="round" opacity="0.66"/>
+  </g>
+</svg>

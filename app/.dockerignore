@@ -11,6 +11,8 @@ __pycache__/
 *.pyo
 
 # backups
+backups/
+backup/
 *.bak*
 *.before*
 *~

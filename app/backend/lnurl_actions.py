@@ -50,10 +50,10 @@ def action_error(exc, backend, action):
     if isinstance(exc, httpx.ConnectError):
         return HTTPException(502, backend + ' could not connect to the LNURL service. Check its address, port and TLS certificate.')
     if isinstance(exc, httpx.TimeoutException):
-        return HTTPException(504, backend + ' LNURL request timed out. Check incoming Activity before retrying a withdrawal.')
+        return HTTPException(504, backend + ' LNURL request timed out. Check incoming payments in Lightning History before retrying a withdrawal.')
     if isinstance(exc, httpx.HTTPStatusError):
         return HTTPException(502, backend + ' LNURL request returned HTTP ' + str(exc.response.status_code) + '. Check service reachability and backend logs.')
-    return HTTPException(502, backend + (' LNURL withdrawal failed. Check service metadata/callback and incoming Activity.' if action == 'withdraw' else ' LNURL login failed. Check the service and LND signer permissions if using LND.'))
+    return HTTPException(502, backend + (' LNURL withdrawal failed. Check service metadata/callback and incoming payments in Lightning History.' if action == 'withdraw' else ' LNURL login failed. Check the service and LND signer permissions if using LND.'))
 
 
 def normalize_signature(signature):
@@ -79,7 +79,7 @@ def response_json(response, stage):
     except ValueError:
         hint = ('Use the voucher LNURL/QR code, not the LNbits web page, and check the public HTTPS/proxy configuration.'
                 if stage == 'withdrawal metadata' else
-                'Check the service public HTTPS/proxy configuration and incoming Activity before retrying a withdrawal.')
+                'Check the service public HTTPS/proxy configuration and incoming payments in Lightning History before retrying a withdrawal.')
         raise HTTPException(502, f'LNURL {stage} returned a web page or non-JSON response at {host}. '
                             + hint) from None
     if not isinstance(data, dict):

@@ -1,5 +1,17 @@
-#liquidityContent { min-width:0; margin-top:16px; }
+#liquidityContent { min-width:0; margin-top:8px; }
+.liquidityBackend {
+  display:flex;
+  align-items:center;
+  margin-top:16px;
+}
+.liquidityBackend img {
+  display:block;
+  width:28px;
+  height:16px;
+  object-fit:contain;
+}
 .channelLiquidityOverview { --outgoing:#61b8ff; --incoming:#f5c75d; }
+.channelLiquidityOverview + .channelLiquidityOverview { margin-top:16px; }
 .channelLiquidityCount { margin:0 0 12px; color:#cbd5e1; font-weight:600; }
 .channelLiquidityTotals, .channelLiquidityBalances { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; }
 .channelLiquidityTotals { padding:16px; margin-bottom:16px; border-radius:14px; background:#0c1525; border:1px solid #30415b; }

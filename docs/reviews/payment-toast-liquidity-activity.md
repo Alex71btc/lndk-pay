@@ -1,4 +1,4 @@
-# Testbranch: Zahlungstoast, Liquidität und Activity
+# Testbranch: Zahlungstoast, Liquidität und Lightning-Verlauf
 
 Ausgangspunkt: `main`, `ea3150ef53a34242a114f25447e7fc5c8af3120a` (0.3.24).
 GitHub-main wurde am 16.11.2026 über die GitHub-Anbindung abgeglichen.
@@ -17,9 +17,9 @@ Branch: `codex/payment-toast-liquidity-activity`. Kein Release, Versionsbump ode
   gespeichert. Ein Wechsel im selben Tab wiederholt keine bereits gesehenen
   Zahlungen. Die erste Nutzung setzt eine Baseline statt alter Zahlungstoasts.
   Bei 401/403 werden Toasts entfernt und weitere Abrufe gestoppt.
-- Klick öffnet `/pay?view=activity&payment=<hash>`. Die Suche läuft über die gesamte
-  lokale Activity und findet damit auch Einträge außerhalb der ersten Seite.
-- Ein sichtbarer Sprung mit Blitz-SVG oben auf Pay öffnet Activity ohne Reload;
+- Klick öffnet `/pay?view=activity&payment=<hash>`. Die Suche läuft über den gesamten
+  lokalen Lightning-Verlauf und findet damit auch Einträge außerhalb der ersten Seite.
+- Ein sichtbarer Sprung mit Blitz-SVG oben auf Pay öffnet Lightning-Verlauf ohne Reload;
   Formulareingaben bleiben dabei erhalten. Das bestehende sats-Kopieren bleibt
   ein natives Button-Element und kopiert reine Ziffern ohne die Zeile zu öffnen.
 - `GET /api/liquidity` liest über die bestehende LND-REST-Verbindung aktive
@@ -44,7 +44,7 @@ auf `OfferError::PaymentFailure`. Daraus wird keine Liquiditätsursache erfunden
 
 - **103 ausführbare App-Tests bestanden**, darunter 15 neue Tests: getrennte
   Liquiditätsfälle, aktive Channels, fehlerhafte Daten, Authentifizierung vor
-  LND-Zugriff, no-store, gemeinsamer Toast-Lebenszyklus, Activity-Direktlinks und
+  LND-Zugriff, no-store, gemeinsamer Toast-Lebenszyklus, Lightning-Verlauf-Direktlinks und
   Kopier-Click-Handler. Tests führen Produktionsfunktionen in isolierten Python-
   bzw. Node-Fixtures aus; sie ersetzen keinen echten Browser-/LND-Test.
 - **11 Root/PWA-Tests bestanden**.
@@ -88,9 +88,9 @@ Volumes und lokale Compose-Dateien bleiben unverändert. Browser/PWA neu laden.
 - [ ] Blur im Browser deaktivieren: Hintergrund und Schrift bleiben gut lesbar.
 - [ ] Nach einem Toast Pay → Setup → App → Pay wechseln: kein erneuter Toast.
       Während des Wechsels neu eingegangene Zahlung wird einmal angezeigt.
-- [ ] Toast anklicken; genau die zugehörige Activity-Zeile öffnet sich. Auch einen
+- [ ] Toast anklicken; genau die zugehörige Lightning-Verlauf-Zeile öffnet sich. Auch einen
       alten Hash außerhalb der ersten 50 Einträge direkt per URL aufrufen.
-- [ ] Direkten Activity-Link ohne Anmeldung öffnen: nach Login bleibt das Ziel
+- [ ] Direkten Lightning-Verlauf-Link ohne Anmeldung öffnen: nach Login bleibt das Ziel
       erhalten. Ungültiger/nicht vorhandener Hash erzeugt keine fremde Auswahl.
 - [ ] Öffentliche Landing-/Alias-Seiten ohne Toast und ohne private Feed-Abfrage.
 - [ ] Sitzung ablaufen lassen/abmelden: keine neuen Toasts; privater Feed und
@@ -102,7 +102,7 @@ Volumes und lokale Compose-Dateien bleiben unverändert. Browser/PWA neu laden.
 - [ ] LND nicht erreichbar: Übersicht „LND-Daten nicht verfügbar“, keine
       Nullsalden oder erfundene Unterdeckung. NO_ROUTE bleibt NO_ROUTE.
 - [ ] Touch, Maus, Tab + Enter/Leertaste: sats-Betrag kopiert reine Ziffern,
-      ohne die Activity-Zeile umzuschalten. Reale Browser-Aktivierung noch offen;
+      ohne die Zeile im Lightning-Verlauf umzuschalten. Reale Browser-Aktivierung noch offen;
       automatisiert geprüft sind Button-Markup und gemeinsamer Click-Handler.
 - [ ] EN/DE/ES/FR/PL: Toasts, Fehler, Links und Liquidität prüfen.
 - [ ] Vollständige App-Suite in der eingerichteten Entwicklungsumgebung ausführen.
@@ -115,7 +115,7 @@ Kein Phoenixd-Code in diesem Branch. Kandidaten im bestehenden Backend:
 | --- | --- | --- |
 | Senden | `_pay_bolt11_invoice`, `_pay_keysend`, `pay_offer`, `pay_address`, `_pay_address_via_lnurl` | Backend-Adapter für Rechnung/Offer und unterstützte Fähigkeiten; HTTP-Routen, Auth, CSRF und Formulare wiederverwenden. LNDK-CLI und LND-spezifische Fehler separat halten. |
 | Empfangen | `_create_bolt11_invoice`, `create_invoice`, `_lookup_invoice`, `_list_invoices`, `_invoice_to_tx_history` | Phoenixd-Rechnungserzeugung und Settlement-Quelle in das vorhandene normalisierte Zahlungsschema überführen. |
-| Activity | `_log_tx`, `list_tx_history`, `sync_tx_history`, `_upsert_invoice_history`, `/api/tx-history` | Gemeinsame Activity mit stabilen IDs, Richtung, Status, Betrag, Gebühren, Zeitstempeln und Kommentaren beibehalten. Phoenixd liefert Ereignisse über einen eigenen Adapter. |
+| Lightning-Verlauf | `_log_tx`, `list_tx_history`, `sync_tx_history`, `_upsert_invoice_history`, `/api/tx-history` | Gemeinsamen Lightning-Verlauf mit stabilen IDs, Richtung, Status, Betrag, Gebühren, Zeitstempeln und Kommentaren beibehalten. Phoenixd liefert Ereignisse über einen eigenen Adapter. |
 
 Der gemeinsame Toast benötigt nur `/api/tx-history` und bleibt damit vom
 Zahlungsbackend unabhängig. Die neue Channel-Übersicht ist ausdrücklich
@@ -131,7 +131,7 @@ Auftrag geprüft werden. iPhone-Unterstützung bleibt ebenfalls ein eigener Auft
   setzt nun ausdrücklich `display:flex; flex-direction:column` und volle Breite
   für Betrag, Zahlungsart und Kommentar. Die gleiche Regel gilt für alle drei
   Ansichten; CSS-URL auf `v=2` aktualisiert.
-- Oben nur noch der Activity-Sprung, jetzt mit vorhandenem Blitz-SVG.
+- Oben nur noch der Lightning-Verlauf-Sprung, jetzt mit vorhandenem Blitz-SVG.
 - „Channel Liquidity“ / „Channel-Liquidität“ ist der letzte aufklappbare Abschnitt
   auf Pay. Die kontextabhängige Fehleraktion bleibt erhalten und öffnet ihn direkt.
 - Eigenes SVG mit blau-gelber Verteilung und gegenläufigen Pfeilen. Grafische
@@ -160,16 +160,16 @@ git pull --ff-only origin codex/payment-toast-liquidity-activity
 
 Anschließend wie bisher lokal neu bauen/starten und Browser/PWA neu laden.
 
-## Activity-Pille nach Abschluss des manuellen Toast-Tests (16.11.2026)
+## Lightning-Verlauf-Pille nach Abschluss des manuellen Toast-Tests (16.11.2026)
 
 Alexander hat die korrigierten Toasts auf Desktop und Mobile getestet und die
-Channel-Liquiditätsübersicht als gut bestätigt. Der Activity-Sprung steht jetzt
+Channel-Liquiditätsübersicht als gut bestätigt. Der Lightning-Verlauf-Sprung steht jetzt
 als erste Pille in der vorhandenen Aktionsleiste vor der Installationshilfe:
 unter Logo, Seitentitel und Einleitung, vor dem Zahlungsformular. Blitz-SVG,
 dezenter violetter Rand, native Tastaturbedienung und Umbruch der Aktionsleiste
-auf schmalen Displays bleiben erhalten. Der Sprung öffnet Activity ohne Reload.
+auf schmalen Displays bleiben erhalten. Der Sprung öffnet Lightning-Verlauf ohne Reload.
 Die vorherige zentrierte Navigation oberhalb des Seitentitels ist entfernt.
 
 Geprüft: bestehender UI-Regressionstest an die neue Position angepasst,
-Activity-Direktlink-Tests und i18n-/UI-Text-Prüfung bestanden. Noch offen ist die
+Lightning-Verlauf-Direktlink-Tests und i18n-/UI-Text-Prüfung bestanden. Noch offen ist die
 manuelle Sichtprüfung der neuen Pillenposition auf Desktop und Android-PWA.
