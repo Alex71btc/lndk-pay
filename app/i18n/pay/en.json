@@ -1068,5 +1068,11 @@
   "title.app_wallet": "Wallet Manager",
   "nav.more_tools": "More tools",
   "history.new_offer": "New offer",
-  "history.standard_offer_qr": "Standard offer QR"
+  "history.standard_offer_qr": "Standard offer QR",
+  "payment_error.lnurl_invoice_invalid": "LNURL returned an invalid invoice or signature. Payment was not sent.",
+  "payment_error.lnurl_invoice_amount": "LNURL invoice amount does not match the confirmed amount. Payment was not sent.",
+  "payment_error.lnurl_invoice_metadata": "LNURL invoice does not match the expected metadata. Payment was not sent.",
+  "payment_error.lnurl_invoice_expired": "LNURL invoice has expired. Payment was not sent.",
+  "payment_error.lnurl_invoice_network": "LNURL invoice uses a different Bitcoin network. Payment was not sent.",
+  "payment_error.lnurl_invoice_network_unknown": "Could not verify the payment wallet network. Payment was not sent."
 }

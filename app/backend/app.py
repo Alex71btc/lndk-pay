@@ -42,7 +42,7 @@ from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, save_config
-from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget
+from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, lnurl_pay
 from backend import config as backend_config
 from backend.bitcoin_wallet import MAX_MONEY
 from backend.payment_outcomes import PaymentRejected
@@ -3513,17 +3513,19 @@ async def _resolve_lnurl_invoice(
     try:
         invoice_data = invoice_resp.json()
     except Exception:
-        raise HTTPException(status_code=502, detail="LNURL callback returned invalid JSON")
+        lnurl_pay.reject('invalid')
 
     if invoice_resp.status_code >= 400:
         raise HTTPException(status_code=502, detail=f"LNURL callback error: {invoice_data}")
 
+    if not isinstance(invoice_data, dict):
+        lnurl_pay.reject('invalid')
     if invoice_data.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=invoice_data.get("reason") or "LNURL returned error")
 
     payment_request = invoice_data.get("pr")
     if not payment_request:
-        raise HTTPException(status_code=502, detail=f"LNURL callback missing invoice: {invoice_data}")
+        lnurl_pay.reject('invalid')
 
     return {
         "lnurlp_url": lnurlp_url,
@@ -3680,17 +3682,19 @@ async def _resolve_lnurl_bech32_invoice(
     try:
         invoice_data = invoice_resp.json()
     except Exception:
-        raise HTTPException(status_code=502, detail="LNURL callback returned invalid JSON")
+        lnurl_pay.reject('invalid')
 
     if invoice_resp.status_code >= 400:
         raise HTTPException(status_code=502, detail=f"LNURL callback error: {invoice_data}")
 
+    if not isinstance(invoice_data, dict):
+        lnurl_pay.reject('invalid')
     if invoice_data.get("status") == "ERROR":
         raise HTTPException(status_code=400, detail=invoice_data.get("reason") or "LNURL returned error")
 
     payment_request = invoice_data.get("pr")
     if not payment_request:
-        raise HTTPException(status_code=502, detail=f"LNURL callback missing invoice: {invoice_data}")
+        lnurl_pay.reject('invalid')
 
     return {
         "lnurl_url": url,
@@ -6719,6 +6723,32 @@ async def resolve_pay_address(
     return await _resolve_pay_address_methods(payload.target)
 
 
+async def _pay_lnurl_invoice(resolved, *, amount_sat, instance=None, method, counterparty, memo=""):
+    """The mandatory integrity gate for every LNURL/Address payment handoff."""
+    try:
+        if instance:
+            client, _ = await lightning_backends.checked_client(instance)
+            info = await client.get_info()
+            network = info.get('chain')
+        else:
+            network = _lnd_network(await _lnd_getinfo())
+    except (HTTPException, httpx.HTTPError, ValueError, TypeError, AttributeError):
+        lnurl_pay.reject('network_unknown')
+    payment_request = resolved.get('payment_request')
+    metadata = resolved.get('metadata')
+    lnurl_pay.validate_invoice(
+        payment_request, amount_msat=amount_sat * 1000,
+        metadata=metadata.get('metadata') if isinstance(metadata, dict) else None,
+        network=network,
+    )
+    # No retry or alternate payment protocol after this boundary.
+    if instance:
+        return await _phoenix_backend(instance).pay(
+            payment_request, amount_sat, method=method, counterparty=counterparty)
+    return await _pay_bolt11_invoice(
+        payment_request=payment_request, method=method, counterparty=counterparty, memo=memo)
+
+
 async def _pay_address_via_lnurl(payload: PayAddressRequest) -> PayOfferResponse:
     target = payload.target.strip()
     lnurl_result = await _resolve_lnurl_invoice(
@@ -6727,8 +6757,8 @@ async def _pay_address_via_lnurl(payload: PayAddressRequest) -> PayOfferResponse
         payer_note=payload.payer_note,
     )
 
-    pay_result = await _pay_bolt11_invoice(
-        payment_request=lnurl_result["payment_request"],
+    pay_result = await _pay_lnurl_invoice(
+        lnurl_result, amount_sat=payload.amount_sat,
         method="lightning_address",
         counterparty=target,
         memo=payload.payer_note or "",
@@ -6771,7 +6801,8 @@ async def pay_address(payload: PayAddressRequest, request: StarletteRequest) -> 
                 result = await _phoenix_backend(instance).pay_offer(offer, payload.amount_sat, payload.payer_note, target)
                 return PayOfferResponse(resolved_offer=offer, raw_output=json.dumps({'mode': 'bip353', 'payment_result': result}))
         resolved = await _resolve_lnurl_invoice(target=target, amount_sat=payload.amount_sat, payer_note=payload.payer_note)
-        result = await _phoenix_backend(instance).pay(resolved['payment_request'], method='lnurl', counterparty=target)
+        result = await _pay_lnurl_invoice(resolved, amount_sat=payload.amount_sat, instance=instance,
+                                         method='lnurl', counterparty=target)
         return PayOfferResponse(resolved_offer=target, raw_output=json.dumps({'mode': 'lnurl', 'payment_result': result}))
 
     if payload.payment_method == "lnurl":
@@ -6985,16 +7016,9 @@ async def pay_lnurl(payload: PayLnurlRequest, request: StarletteRequest) -> PayO
         comment=payload.comment,
     )
 
-    if instance:
-        pay_result = await _phoenix_backend(instance).pay(result['payment_request'], method='lnurl', counterparty=payload.lnurl)
-    else:
-        pay_result = await _pay_bolt11_invoice(
-            payment_request=result["payment_request"],
-            method="lnurl",
-            counterparty=payload.lnurl,
-            memo=payload.comment or ""
-        )
-
+    pay_result = await _pay_lnurl_invoice(
+        result, amount_sat=payload.amount_sat, instance=instance,
+        method="lnurl", counterparty=payload.lnurl, memo=payload.comment or "")
 
     raw_output = json.dumps(
         {

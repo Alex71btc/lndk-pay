@@ -1068,5 +1068,11 @@
   "title.app_wallet": "Wallet Manager",
   "nav.more_tools": "Weitere Werkzeuge",
   "history.new_offer": "Neues Offer",
-  "history.standard_offer_qr": "Standard-Offer als QR"
+  "history.standard_offer_qr": "Standard-Offer als QR",
+  "payment_error.lnurl_invoice_invalid": "Der LNURL-Dienst hat eine ungültige Rechnung oder Signatur geliefert. Die Zahlung wurde nicht gesendet.",
+  "payment_error.lnurl_invoice_amount": "Der Betrag der LNURL-Rechnung stimmt nicht mit dem bestätigten Betrag überein. Die Zahlung wurde nicht gesendet.",
+  "payment_error.lnurl_invoice_metadata": "Die LNURL-Rechnung passt nicht zu den erwarteten Metadaten. Die Zahlung wurde nicht gesendet.",
+  "payment_error.lnurl_invoice_expired": "Die LNURL-Rechnung ist abgelaufen. Die Zahlung wurde nicht gesendet.",
+  "payment_error.lnurl_invoice_network": "Die LNURL-Rechnung verwendet ein anderes Bitcoin-Netzwerk. Die Zahlung wurde nicht gesendet.",
+  "payment_error.lnurl_invoice_network_unknown": "Das Netzwerk der Zahlungswallet konnte nicht geprüft werden. Die Zahlung wurde nicht gesendet."
 }

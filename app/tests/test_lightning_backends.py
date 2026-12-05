@@ -22,11 +22,13 @@ PREIMAGE = '11' * 32
 HASH = hashlib.sha256(bytes.fromhex(PREIMAGE)).hexdigest()
 NODE = '02' + '22' * 32
 INSTANCE = {'id': 'phoenixd-test', 'url': 'http://phoenixd:9740', 'password': 'secret-test', 'node_id': NODE}
+LNURL_METADATA = '[["text/plain","Test invoice"]]'
 
 
-def invoice(amount=21000):
+def invoice(amount=21000, *, lnurl=False):
+    description = {'h': hashlib.sha256(LNURL_METADATA.encode()).hexdigest()} if lnurl else {'d': 'Test invoice'}
     return encode(Bolt11(currency='bc', date=int(time.time()), amount_msat=amount,
-        tags=Tags.from_dict({'p': HASH, 's': '33' * 32, 'd': 'Test invoice', 'x': 3600})), private_key='01' * 32)
+        tags=Tags.from_dict({'p': HASH, 's': '33' * 32, **description, 'x': 3600})), private_key='01' * 32)
 
 
 def request():
@@ -322,7 +324,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         return calls
 
     async def test_self_payment_through_lightning_address_never_creates_pending(self):
-        self.invoice = invoice(21_000_000)
+        self.invoice = invoice(21_000_000, lnurl=True)
         async def unexpected(req):
             self.fail(f'Self-payment reached {req.url.path}')
         calls = self.use_lnd_transport(unexpected, node=decode(self.invoice).payee)
@@ -332,6 +334,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(app_module, 'require_pay_auth'),
               patch.object(app_module, '_resolve_lnurl_invoice', AsyncMock(return_value={
                   'payment_request': self.invoice, 'lnurlp_url': 'https://fixture.example',
+                  'metadata': {'metadata': LNURL_METADATA},
               })) as resolve):
             with self.assertRaisesRegex(HTTPException, 'Selbstzahlungen') as error:
                 await app_module.pay_address(app_module.PayAddressRequest(
@@ -339,7 +342,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 400)
             self.assertEqual(resolve.await_args.kwargs['amount_sat'], 21_000)
         self.assertEqual(decode(self.invoice).amount_msat, 21_000_000)
-        self.assertEqual(calls, [('GET', '/v1/getinfo')])
+        self.assertEqual(calls, [('GET', '/v1/getinfo')] * 2)
         self.assertEqual(app_module.list_tx_history(), [])
 
     async def test_nwc_self_invoice_is_rejected_and_does_not_spend_budget(self):
@@ -686,7 +689,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app_module, 'require_pay_auth'), patch.object(app_module.asyncio, 'to_thread', inline), patch.object(app_module, '_resolve_bip353_address', return_value='lno1resolved'), patch.object(backends.PhoenixBackend, 'pay_offer', AsyncMock(return_value={'status':'SUCCEEDED'})) as send:
             await app_module.pay_address(app_module.PayAddressRequest(target='alice@example.com', amount_sat=21, payment_method='bolt12', backend_id=INSTANCE['id']), request())
             send.assert_awaited_once_with('lno1resolved',21,None,'alice@example.com')
-        with patch.object(app_module, 'require_pay_auth'), patch.object(app_module, '_resolve_lnurl_invoice', AsyncMock(return_value={'payment_request':self.invoice})), patch.object(app_module, '_read_macaroon_hex', side_effect=AssertionError('LND accessed')):
+        self.invoice = invoice(lnurl=True)
+        with patch.object(app_module, 'require_pay_auth'), patch.object(app_module, '_resolve_lnurl_invoice', AsyncMock(return_value={'payment_request':self.invoice, 'metadata': {'metadata': LNURL_METADATA}})), patch.object(app_module, '_read_macaroon_hex', side_effect=AssertionError('LND accessed')):
             await app_module.pay_address(app_module.PayAddressRequest(target='alice@example.com', amount_sat=21, payment_method='lnurl', backend_id=INSTANCE['id']), request())
             self.assertEqual(self.service.existing(HASH,'outgoing')['method'],'lnurl')
         with patch.object(app_module, 'require_pay_auth'):

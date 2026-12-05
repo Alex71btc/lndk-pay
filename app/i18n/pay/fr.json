@@ -1068,5 +1068,11 @@
   "title.app_wallet": "Wallet Manager",
   "nav.more_tools": "Autres outils",
   "history.new_offer": "Nouvelle offre",
-  "history.standard_offer_qr": "QR de l’offre standard"
+  "history.standard_offer_qr": "QR de l’offre standard",
+  "payment_error.lnurl_invoice_invalid": "Le service LNURL a renvoyé une facture ou une signature invalide. Le paiement n’a pas été envoyé.",
+  "payment_error.lnurl_invoice_amount": "Le montant de la facture LNURL ne correspond pas au montant confirmé. Le paiement n’a pas été envoyé.",
+  "payment_error.lnurl_invoice_metadata": "La facture LNURL ne correspond pas aux métadonnées attendues. Le paiement n’a pas été envoyé.",
+  "payment_error.lnurl_invoice_expired": "La facture LNURL a expiré. Le paiement n’a pas été envoyé.",
+  "payment_error.lnurl_invoice_network": "La facture LNURL utilise un autre réseau Bitcoin. Le paiement n’a pas été envoyé.",
+  "payment_error.lnurl_invoice_network_unknown": "Impossible de vérifier le réseau du portefeuille de paiement. Le paiement n’a pas été envoyé."
 }

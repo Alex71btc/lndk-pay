@@ -7088,6 +7088,12 @@
               timeout: window.__t('payment_error.timeout'),
               incorrect_details: window.__t('payment_error.incorrect_details'),
               lnd_unavailable: window.__t('payment_error.lnd_unavailable'),
+              lnurl_invoice_invalid: window.__t('payment_error.lnurl_invoice_invalid'),
+              lnurl_invoice_amount: window.__t('payment_error.lnurl_invoice_amount'),
+              lnurl_invoice_metadata: window.__t('payment_error.lnurl_invoice_metadata'),
+              lnurl_invoice_expired: window.__t('payment_error.lnurl_invoice_expired'),
+              lnurl_invoice_network: window.__t('payment_error.lnurl_invoice_network'),
+              lnurl_invoice_network_unknown: window.__t('payment_error.lnurl_invoice_network_unknown'),
             })[data.detail.code] || message;
             error.liquidity = Boolean(data.detail.liquidity);
           }
