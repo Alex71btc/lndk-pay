@@ -111,7 +111,7 @@ async function fetch(url,options={}){
   }else if(url.includes('/rate?')){
     if(nextPrice){const pending=nextPrice;nextPrice=null;return pending;}
     const provider=new URL(url,'http://fixture').searchParams.get('provider');
-    value={quote:{rate:provider==='coinbase'?'60000':'50000',source:provider==='coinbase'?'Coinbase':'Kraken',fetched_at:1700000000}};
+    value={quote:{rate:provider==='coinbase'?'60000':'50000',source:provider==='coinbase'?'Coinbase':'Kraken',fetched_at:Math.floor(Date.now()/1000)}};
   }
   else if(url.endsWith('/currencies'))value={currencies:['eur','usd','pln']};
   else if(url.includes('/activity/fiat-history?')) {
@@ -281,6 +281,26 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
 (async()=>{
   el('walletOnchainActions').hidden=true;
   await documentEvents.get('DOMContentLoaded')();
+  if(process.argv[3]==='fiat-consistency') {
+    switchBackend('lnd-default');await tick();
+    el('walletUnit').value='fiat';el('walletUnit').onchange();
+    assert.equal(window.Bolt12Wallet.amount(100000),'€50.00');
+    for (const quote of [null,{rate:'50000',fetched_at:Date.now()/1000-301},{rate:'NaN',fetched_at:Date.now()/1000}]) {
+      nextPrice=Promise.resolve(response({quote}));await el('walletRefresh').onclick();await tick();
+      assert.equal(window.Bolt12Wallet.amount(100000),'100,000 sats');
+      assert.ok(!el('walletLightning').textContent.includes('€'));
+      assert.ok(!el('walletOnchain').textContent.includes('€'));
+    }
+    let complete;nextPrice=new Promise(resolve=>{complete=resolve;});
+    el('walletCurrency').value='usd';el('walletCurrency').onchange();await tick();
+    assert.equal(window.Bolt12Wallet.amount(100000),'100,000 sats');
+    complete(response({quote:{rate:'50000',currency:'eur',fetched_at:Date.now()/1000}}));await tick();
+    assert.equal(window.Bolt12Wallet.amount(100000),'100,000 sats','wrong-currency quote cannot be relabelled');
+    await el('walletRefresh').onclick();await tick();assert.equal(window.Bolt12Wallet.amount(100000),'$50.00');
+    switchBackend('phoenixd-ui');await tick();assert.equal(window.Bolt12Wallet.amount(100000),'$50.00');
+    el('walletUnit').value='btc';el('walletUnit').onchange();assert.equal(window.Bolt12Wallet.amount(-1),'-0.00000001 BTC');
+    completed=true;return;
+  }
   if(process.argv[3]==='status-recovery') {
     const health=window.LightningBackend;
     for(const id of ['lnd-default','phoenixd-ui']) {
@@ -328,13 +348,13 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
       intervals[0]();await tick();
       assert.equal(readCount(),failedReads+1,'normal polling can recover while an older price lookup is pending');
       assert.equal(el('walletLightning').textContent,'24,254,236 sats');
-      finishSlowPrice(response({quote:{rate:'1',source:'obsolete',fetched_at:1700000000}}));await tick();
+      finishSlowPrice(response({quote:{rate:'1',source:'obsolete',fetched_at:Math.floor(Date.now()/1000)}}));await tick();
       // A recovered backend response paints while its fiat provider is slow.
       let finishPrice;nextPrice=new Promise(resolve=>{finishPrice=resolve;});
       nextBalance=Promise.resolve(response(snapshot(id,24255236)));
       const recovered=el('walletRefresh').onclick();await tick();
       assert.equal(el('walletLightning').textContent,'24,255,236 sats');
-      finishPrice(response({quote:{rate:'50000',source:'Kraken',fetched_at:1700000000}}));
+      finishPrice(response({quote:{rate:'50000',source:'Kraken',fetched_at:Math.floor(Date.now()/1000)}}));
       await recovered;
       // A manual Refresh must issue a new read rather than adopt a pre-outage response.
       let finishOld;nextBalance=new Promise(resolve=>{finishOld=resolve;});
@@ -1570,6 +1590,8 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
   staleResolve();await tick();assert.ok(el('walletLightning').textContent.includes('2,222'),'old backend response cannot overwrite new wallet');
   el('walletUnit').value='btc';el('walletUnit').onchange();assert.equal(el('walletLightning').textContent,'0.00002222 BTC');
   assert.equal(locals.get('bolt12pay.wallet.unit'),'btc');
+  assert.equal(window.Bolt12Wallet.amount(-1),'-0.00000001 BTC');
+  assert.equal(window.Bolt12Wallet.amount(-100000001),'-1.00000001 BTC');
   el('walletUnit').value='fiat';el('walletUnit').onchange();assert.ok(el('walletLightning').textContent.includes('1.11'));
   assert.equal(window.Bolt12Wallet.amount(170718),'€85.36','wallet fiat rounds to cents');
   assert.equal(window.Bolt12Wallet.amount(1),'<€0.01','sub-cent values remain distinguishable from zero');

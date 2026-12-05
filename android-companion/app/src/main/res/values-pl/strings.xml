@@ -90,4 +90,8 @@
     <string name="scanner_retry">Spróbuj ponownie</string>
     <string name="scanner_zoom_value">Powiększenie: %1$s×</string>
     <string name="scanner_zoom_unavailable">Powiększenie aparatu jest niedostępne. Możesz nadal skanować.</string>
+    <string name="push_show_fiat">Pokazuj wartości fiat</string>
+    <string name="push_fiat_currency">Waluta fiat</string>
+    <string name="push_fiat_note">Tylko aktualne kursy serwera; bez świeżego kursu powiadomienia pokazują sats.</string>
+    <string name="push_fiat_current">Teraz ≈ %1$s</string>
 </resources>

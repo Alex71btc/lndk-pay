@@ -19,12 +19,16 @@ import java.nio.charset.StandardCharsets;
 
 final class PushApi {
     private PushApi() {}
+    private static final Object CLIENT_REPORT_LOCK=new Object();
 
     static JSONObject clientInfo(Context context) throws Exception {
         android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+        PushSettings settings=new PushSettings(context);
+        JSONArray capabilities=new JSONArray().put("onchain_v1");
+        if(settings.showFiat()) capabilities.put("fiat_"+settings.fiatCurrency());
         return new JSONObject().put("version_name", info.versionName)
                 .put("version_code", info.versionCode)
-                .put("capabilities", new JSONArray().put("onchain_v1"));
+                .put("capabilities", capabilities);
     }
 
     interface ClientReportCallback {
@@ -42,16 +46,19 @@ final class PushApi {
         new Thread(() -> {
             int message = R.string.push_report_failed;
             try {
-                if (connection == null) {
-                    message = R.string.push_report_server_required;
-                } else if (connection.deviceToken.isEmpty()) {
-                    message = R.string.push_report_not_paired;
-                } else {
-                    JSONObject result = request(connection.serverUrl + "/api/companion/client", "PUT", connection.deviceToken,
-                            new JSONObject().put("client", clientInfo(app)));
-                    if (result.optBoolean("ok", false)) {
-                        settings.setClientInfoSupported(connection, true);
-                        message = R.string.push_report_success;
+                synchronized(CLIENT_REPORT_LOCK) {
+                    if (connection != null && !settings.isCurrent(connection)) return;
+                    if (connection == null) {
+                        message = R.string.push_report_server_required;
+                    } else if (connection.deviceToken.isEmpty()) {
+                        message = R.string.push_report_not_paired;
+                    } else {
+                        JSONObject result = request(connection.serverUrl + "/api/companion/client", "PUT", connection.deviceToken,
+                                new JSONObject().put("client", clientInfo(app)));
+                        if (result.optBoolean("ok", false)) {
+                            settings.setClientInfoSupported(connection, true);
+                            message = R.string.push_report_success;
+                        }
                     }
                 }
             } catch (javax.net.ssl.SSLException error) {

@@ -90,4 +90,8 @@
     <string name="scanner_retry">Reintentar</string>
     <string name="scanner_zoom_value">Zoom: %1$s×</string>
     <string name="scanner_zoom_unavailable">Zoom de la cámara no disponible. Puedes seguir escaneando.</string>
+    <string name="push_show_fiat">Mostrar estimaciones fiat</string>
+    <string name="push_fiat_currency">Moneda fiat</string>
+    <string name="push_fiat_note">Solo cotizaciones actuales del servidor; sin cotización reciente se muestran sats.</string>
+    <string name="push_fiat_current">Ahora ≈ %1$s</string>
 </resources>

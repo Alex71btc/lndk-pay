@@ -242,3 +242,34 @@ local and must never enter a source archive, release artifact or Library upload.
 The first code-18 parallel APK used a temporary key lost at reboot. Code-19
 therefore requires one uninstall/re-pair of that test app. Subsequent parallel
 updates can reuse the retained key. Production release signing is unchanged.
+
+## Optional fiat notifications (local WP5c)
+
+**Show fiat estimates** is off by default. Its currency selector is local to this
+Companion installation, independent of the browser wallet's saved selection and
+the payment-comment setting. Sats remain in the notification title; the private
+body may add a localized **Now ≈** estimate in the selected fiat currency.
+Public lockscreen versions and channels configured as public omit the estimate.
+
+The server adds only existing spot-cache entries younger than five minutes to
+the encrypted payment notification. The Companion reports its selected currency through the existing authenticated
+client-capability report when fiat is enabled, on preference changes and on resume.
+The existing server push worker asynchronously maintains only currencies requested
+by enabled devices, using the existing RateCache and its freshness/cooldown rules.
+No rate lookup is awaited by payment dispatch and no new periodic timer is added.
+Each currency carries its own cache timestamp; delayed delivery or missing rates
+still results in sats only. This is a current estimate
+at delivery, not a historical valuation at settlement. Old servers, including
+v0.4.2, omit the optional data and continue to deliver ordinary notifications;
+older Companions ignore the added optional field.
+
+Build the separate test APK with `bash scripts/build-companion-wp5c-local.sh`.
+Output: `backups/companion-wp5c-local/bolt12-pay-companion-wp5c-local.apk`.
+The existing test key and `.test` identity remain in use. No production APK,
+version or signing configuration is changed.
+
+WP5c.1 local build: `bash scripts/build-companion-wp5c1-local.sh` produces
+`backups/companion-wp5c1-local/bolt12-pay-companion-wp5c1-local.apk` using the
+retained test key and `.test` identity. Existing pairings need no renewal: open
+the updated app, enable fiat and select the currency. A first missing quote is
+loaded asynchronously, so that notification may still show sats only.

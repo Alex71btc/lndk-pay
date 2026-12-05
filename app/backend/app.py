@@ -11421,29 +11421,42 @@ def _companion_delivery_allowed(payment_hash):
 
 
 async def _companion_push_loop():
-    while True:
-        COMPANION_PUSH_WAKE_EVENT.clear()
-        try:
-            private_key = _companion_vapid_private_key(create=False)
-            if private_key:
-                await companion_push.dispatch_due(
-                    DB_PATH,
-                    vapid_private_key=private_key,
-                    vapid_subject=_companion_vapid_subject(),
-                    allow_delivery=_companion_delivery_allowed,
+    rate_task = None
+    try:
+        while True:
+            COMPANION_PUSH_WAKE_EVENT.clear()
+            try:
+                private_key = _companion_vapid_private_key(create=False)
+                if private_key:
+                    if rate_task is None or rate_task.done():
+                        rate_task=asyncio.create_task(companion_push.refresh_requested_rates(
+                            DB_PATH, app.state.wallet_service.rates))
+                    await companion_push.dispatch_due(
+                        DB_PATH,
+                        vapid_private_key=private_key,
+                        vapid_subject=_companion_vapid_subject(),
+                        allow_delivery=_companion_delivery_allowed,
+                    )
+            except Exception as exc:
+                print(
+                    f"[Companion push] delivery loop failed: {type(exc).__name__}",
+                    flush=True,
                 )
-        except Exception as exc:
-            print(
-                f"[Companion push] delivery loop failed: {type(exc).__name__}",
-                flush=True,
-            )
-        try:
-            await asyncio.wait_for(
-                COMPANION_PUSH_WAKE_EVENT.wait(),
-                timeout=5,
-            )
-        except asyncio.TimeoutError:
-            pass
+            try:
+                await asyncio.wait_for(
+                    COMPANION_PUSH_WAKE_EVENT.wait(),
+                    timeout=5,
+                )
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        if rate_task is not None:
+            rate_task.cancel()
+            try:
+                await rate_task
+            except asyncio.CancelledError:
+                pass
+
 
 def _start_wallet_workers():
     for name, factory in (

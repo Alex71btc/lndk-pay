@@ -104,7 +104,7 @@ public final class PushServiceImpl extends PushService {
                 long amount = payload.optLong("amount_sat");
                 if (!OnchainEvent.valid(eventId, stage, backend, network, payload.optString("txid"), amount)) return;
                 if (!settings.rememberEvent(eventId)) return;
-                showOnchainNotification(eventId, stage, backend, network, payload.optString("txid"), amount);
+                showOnchainNotification(eventId, stage, backend, network, payload.optString("txid"), amount, notificationFiat(payload, settings, amount));
                 return;
             }
 
@@ -123,7 +123,7 @@ public final class PushServiceImpl extends PushService {
                     payload.optString("payment_type", "payment"),
                     payload.optString("backend", ""),
                     payload.optString("payment_hash", ""),
-                    comment);
+                    comment, notificationFiat(payload, settings, Math.max(0,payload.optLong("amount_sat"))));
         } catch (Exception error) {
             new PushSettings(this).setLastError(getString(R.string.push_message_invalid));
         }
@@ -141,6 +141,18 @@ public final class PushServiceImpl extends PushService {
                 getString(R.string.push_registration_failed_detail, reason.toString()));
     }
 
+    private String notificationFiat(JSONObject payload,PushSettings settings,long sats) {
+        if (!settings.showFiat()) return "";
+        JSONObject fiat=payload.optJSONObject("fiat");
+        JSONObject rates=fiat==null?null:fiat.optJSONObject("rates");
+        if (rates==null) return "";
+        JSONObject fetched=fiat.optJSONObject("fetched_at");
+        long asOf=fetched==null?fiat.optLong("as_of"):fetched.optLong(settings.fiatCurrency());
+        String value=PaymentFiat.format(sats,settings.fiatCurrency(),rates.optString(settings.fiatCurrency(),""),
+                asOf,System.currentTimeMillis()/1000,java.util.Locale.getDefault());
+        return value.isEmpty()?"":getString(R.string.push_fiat_current,value);
+    }
+
     private void showPaymentNotification(
             String eventId,
             long amountSat,
@@ -148,7 +160,7 @@ public final class PushServiceImpl extends PushService {
             String paymentType,
             String backend,
             String paymentHash,
-            String comment) {
+            String comment, String fiat) {
         NotificationManager manager = getSystemService(NotificationManager.class);
         NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
         if (channel == null) {
@@ -189,6 +201,7 @@ public final class PushServiceImpl extends PushService {
                                 R.string.push_payment_with_comment,
                                 paymentDescription,
                                 privateComment);
+        if (channel != null && channel.getLockscreenVisibility()!=Notification.VISIBILITY_PUBLIC && !fiat.isEmpty()) body += " · " + fiat;
         String serverUrl = new ServerSettings(this).load();
         Uri.Builder destination = Uri.parse(
                 (serverUrl == null ? "https://localhost" : serverUrl) + "/pay")
@@ -247,7 +260,7 @@ public final class PushServiceImpl extends PushService {
         return getString(R.string.push_method_lightning);
     }
 
-    private void showOnchainNotification(String eventId, String stage, String backend, String network, String txid, long amountSat) {
+    private void showOnchainNotification(String eventId, String stage, String backend, String network, String txid, long amountSat, String fiat) {
         final String channelId = "onchain_activity";
         NotificationManager manager = getSystemService(NotificationManager.class);
         NotificationChannel channel = manager.getNotificationChannel(channelId);
@@ -271,6 +284,7 @@ public final class PushServiceImpl extends PushService {
         String title = channel != null && channel.getLockscreenVisibility() == Notification.VISIBILITY_PUBLIC
                 ? getString(R.string.push_onchain_private_title) : getString(titleId, amount);
         String body = getString(R.string.push_method_onchain) + " · " + ("lnd".equals(backend) ? "LND" : "Phoenixd") + " · " + network;
+        if (channel != null && channel.getLockscreenVisibility()!=Notification.VISIBILITY_PUBLIC && !fiat.isEmpty()) body += " · " + fiat;
         String destination = ServerUrl.onchainNotification(new ServerSettings(this).load(), eventId);
         if (destination == null) return;
         Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(destination));

@@ -23,6 +23,7 @@ from py_vapid import Vapid
 from pywebpush import WebPushException, webpush_async
 
 from backend.public_addresses import is_public_address
+from backend import wallet_rates
 
 
 PAIRING_TTL_SECONDS = 10 * 60
@@ -1096,6 +1097,68 @@ def _retry_delay(attempts: int) -> int:
     return min(15 * (2 ** max(0, min(attempts - 1, 8))), 60 * 60)
 
 
+async def refresh_requested_rates(db_path, cache):
+    """Use the existing push worker/cache; never run inside payment dispatch."""
+    try:
+        with _connect(db_path) as connection:
+            rows=connection.execute('SELECT client_info FROM companion_devices WHERE enabled=1').fetchall()
+        needed=set()
+        for row in rows:
+            try:
+                client=validate_client_info(json.loads(row['client_info'])) if row['client_info'] else None
+            except (ValueError,TypeError):
+                continue
+            for capability in (client or {}).get('capabilities',[]):
+                if capability.startswith('fiat_') and capability[5:] in wallet_rates.FIAT:
+                    needed.add(capability[5:])
+        for code in sorted(needed):
+            try:
+                # RateCache owns freshness, provider cooldown and all network I/O.
+                await cache.get(code,provider='kraken',fallback=True)
+            except Exception:
+                pass  # Failure must not stop other currencies or notification delivery.
+    except sqlite3.Error:
+        pass
+
+
+def _with_cached_fiat(db_path, payload, now, currency=None):
+    """Optional current estimates, never a provider request or historical write."""
+    data = json.loads(payload)
+    if data.get('type') not in {'payment_received', 'onchain_event'}:
+        return payload
+    try:
+        with _connect(db_path) as connection:
+            rows = connection.execute("SELECT currency,rate,fetched_at FROM wallet_provider_rates "
+                                      "WHERE day='current' AND rate IS NOT NULL AND fetched_at>? AND fetched_at<=? "
+                                      "ORDER BY fetched_at DESC,provider", (now-300, now)).fetchall()
+        rates = {}
+        timestamps = {}
+        from decimal import Decimal, InvalidOperation
+        for row in rows:
+            code = row['currency']
+            if code not in wallet_rates.FIAT or code in rates or currency is not None and code != currency:
+                continue
+            try:
+                if len(str(row['rate']))>40:
+                    continue
+                value = Decimal(row['rate'])
+                if not value.is_finite() or not Decimal('0.00000001') <= value <= Decimal('1e15'):
+                    continue
+            except (InvalidOperation, ValueError, TypeError):
+                continue
+            rates[code] = format(value,'f')
+            timestamps[code] = row['fetched_at']
+        if rates:
+            data['fiat'] = {'rates': rates, 'as_of': min(timestamps.values()), 'fetched_at': timestamps}
+            enriched = json.dumps(data, separators=(',', ':'), ensure_ascii=False)
+            # Keep within the existing Web Push envelope, including encryption overhead.
+            if len(enriched.encode('utf-8')) <= 3500:
+                return enriched
+    except sqlite3.Error:
+        pass  # Older databases and missing caches must never block notifications.
+    return payload
+
+
 async def dispatch_due(
     db_path: Path | str,
     *,
@@ -1111,7 +1174,7 @@ async def dispatch_due(
         rows = connection.execute(
             """
             SELECT d.event_id, d.device_id, d.attempts, e.payload, e.payment_hash,
-                   c.endpoint, c.p256dh, c.auth
+                   c.endpoint, c.p256dh, c.auth, c.client_info
             FROM companion_push_deliveries d
             JOIN companion_push_events e ON e.id = d.event_id
             JOIN companion_devices c ON c.id = d.device_id
@@ -1140,6 +1203,16 @@ async def dispatch_due(
                 continue
         attempts = int(row["attempts"]) + 1
         try:
+            currency = None
+            try:
+                client = validate_client_info(json.loads(row['client_info'])) if row['client_info'] else None
+                choices = [cap[5:] for cap in (client or {}).get('capabilities', [])
+                           if cap.startswith('fiat_') and cap[5:] in wallet_rates.FIAT]
+                if len(choices) == 1:
+                    currency = choices[0]
+            except (ValueError, TypeError):
+                pass
+            data = _with_cached_fiat(db_path, row["payload"], timestamp, currency)
             await sender(
                 subscription_info={
                     "endpoint": row["endpoint"],
@@ -1148,7 +1221,7 @@ async def dispatch_due(
                         "auth": row["auth"],
                     },
                 },
-                data=row["payload"],
+                data=data,
                 vapid_private_key=vapid_private_key,
                 vapid_claims={"sub": vapid_subject},
                 ttl=PUSH_TTL_SECONDS,

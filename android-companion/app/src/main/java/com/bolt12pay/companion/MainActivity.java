@@ -465,6 +465,33 @@ public final class MainActivity extends Activity {
                 (button, checked) -> pushSettings.setShowPaymentComments(checked));
         content.addView(commentToggle);
 
+        Switch fiatToggle=new Switch(this);
+        fiatToggle.setText(R.string.push_show_fiat);fiatToggle.setTextColor(Color.WHITE);
+        fiatToggle.setTextSize(15);fiatToggle.setChecked(pushSettings.showFiat());
+        content.addView(fiatToggle);
+        android.widget.Spinner fiatCurrency=new android.widget.Spinner(this);
+        String[] currencies=PaymentFiat.CURRENCIES;
+        String[] labels=new String[currencies.length];int selected=0;
+        for(int i=0;i<currencies.length;i++) {
+            labels[i]=currencies[i].toUpperCase(java.util.Locale.ROOT);
+            if(currencies[i].equals(pushSettings.fiatCurrency())) selected=i;
+        }
+        fiatCurrency.setAdapter(new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));
+        fiatCurrency.setContentDescription(getString(R.string.push_fiat_currency));
+        fiatCurrency.setSelection(selected);fiatCurrency.setEnabled(pushSettings.showFiat());
+        fiatCurrency.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id) {
+                if(!pushSettings.fiatCurrency().equals(currencies[position])) {
+                    pushSettings.setFiatCurrency(currencies[position]);
+                    if(pushSettings.showFiat()) PushApi.reportClient(MainActivity.this);
+                }
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+        fiatToggle.setOnCheckedChangeListener((button,checked)->{pushSettings.setShowFiat(checked);fiatCurrency.setEnabled(checked);PushApi.reportClient(MainActivity.this);});
+        content.addView(fiatCurrency);
+        content.addView(text(getString(R.string.push_fiat_note),13,Color.rgb(170,180,198)));
+
         TextView commentPrivacy =
                 text(
                         getString(R.string.push_show_comments_note),

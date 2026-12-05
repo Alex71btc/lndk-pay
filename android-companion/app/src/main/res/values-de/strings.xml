@@ -90,4 +90,8 @@
     <string name="scanner_retry">Erneut versuchen</string>
     <string name="scanner_zoom_value">Zoom: %1$s×</string>
     <string name="scanner_zoom_unavailable">Kamera-Zoom nicht verfügbar. Du kannst weiterhin scannen.</string>
+    <string name="push_show_fiat">Fiat-Gegenwerte anzeigen</string>
+    <string name="push_fiat_currency">Fiat-Währung</string>
+    <string name="push_fiat_note">Nur aktuelle Serverkurse; ohne frischen Kurs zeigen Benachrichtigungen Sats.</string>
+    <string name="push_fiat_current">Aktuell ≈ %1$s</string>
 </resources>

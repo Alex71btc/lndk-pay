@@ -259,6 +259,16 @@ final class PushSettings {
         return !pairingToken().isEmpty();
     }
 
+    boolean showFiat() { return preferences.getBoolean("show_payment_fiat",false); }
+    void setShowFiat(boolean enabled) { preferences.edit().putBoolean("show_payment_fiat",enabled).apply(); }
+    String fiatCurrency() {
+        String code=preferences.getString("payment_fiat_currency","eur");
+        return PaymentFiat.supported(code)?code:"eur";
+    }
+    void setFiatCurrency(String code) {
+        if (PaymentFiat.supported(code)) preferences.edit().putString("payment_fiat_currency",code).apply();
+    }
+
     boolean showPaymentComments() {
         return preferences.getBoolean(KEY_SHOW_PAYMENT_COMMENTS, false);
     }

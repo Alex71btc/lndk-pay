@@ -74,15 +74,17 @@
     return number > 0 && number < cent / 2 ? '<' + formatter.format(cent) : formatter.format(number);
   }
   function fiat(sats, quote=state.quote) {
-    if (!quote?.rate) return null;
+    if (!quote || !Number.isFinite(Number(quote.rate)) || Number(quote.rate)<=0 ||
+        !Number.isFinite(Number(quote.fetched_at)) || Date.now()/1000-Number(quote.fetched_at)>300 ||
+        Number(quote.fetched_at)>Date.now()/1000+60 || quote.currency && quote.currency.toLowerCase()!==state.currency) return null;
     return fiatValue(Number(sats) / 100000000 * Number(quote.rate));
   }
   function amount(sats) {
     if (sats === null || sats === undefined) return '—';
     if (state.unit === 'fiat') return fiat(sats) || `${new Intl.NumberFormat(language()).format(sats)} sats`;
     if (state.unit === 'btc') {
-      const exact = BigInt(sats);
-      return `${exact / 100000000n}.${String(exact % 100000000n).padStart(8,'0')} BTC`;
+      const raw = BigInt(sats), exact = raw<0n?-raw:raw;
+      return `${raw<0n?'-':''}${exact / 100000000n}.${String(exact % 100000000n).padStart(8,'0')} BTC`;
     }
     return `${new Intl.NumberFormat(language()).format(sats)} sats`;
   }
@@ -404,7 +406,7 @@
         line(target, walletText('wallet.swap_ready'), amount(value.swapin.ready_sat));
       }
     }
-    $('walletRateInfo').textContent = state.quote
+    $('walletRateInfo').textContent = fiat(0)!==null
       ? walletText('wallet.rate_info', {source:state.quote.source || '', time:new Date(state.quote.fetched_at*1000).toLocaleTimeString(language())})
       : walletText('wallet.rate_missing');
     $('walletRateFallback').textContent = state.quote?.fallback
@@ -457,11 +459,11 @@
         });
         const price=onlyBalance?Promise.resolve():api('/rate?currency=' + currency + '&provider=' + provider).then(result=>{
           if(!current()) return;
-          state.quote=result.quote;renderOverview();renderHistoryFiat();
+          state.quote=result.quote;if(fiat(0)===null) state.quote=null;renderOverview();renderHistoryFiat();
           if(state.activity) renderActivity();
         }, ()=>{
           if(!current()) return;
-          state.quote=null;renderOverview();renderHistoryFiat();
+          state.quote=null;renderOverview();renderHistoryFiat();if(state.activity) renderActivity();
         });
         await Promise.allSettled([balance,price]);
       }finally {if(refreshRequest===request) refreshRequest=null;}
@@ -471,8 +473,8 @@
   function renderHistoryFiat() {
     document.querySelectorAll('[data-wallet-current]').forEach(el => {
       el.textContent = fiat(el.dataset.amountSat) || '';
-      el.title = state.quote ? walletText('wallet.current_value', {source:state.quote.source || ''}) : '';
-      if (state.quote) el.setAttribute('aria-label', walletText('wallet.current_value', {source:state.quote.source || ''}) + ': ' + el.textContent);
+      el.title = fiat(0)!==null ? walletText('wallet.current_value', {source:state.quote.source || ''}) : '';
+      if (fiat(0)!==null) el.setAttribute('aria-label', walletText('wallet.current_value', {source:state.quote.source || ''}) + ': ' + el.textContent);
       else el.removeAttribute('aria-label');
     });
     document.querySelectorAll('[data-wallet-historical]').forEach(el => {
@@ -2141,7 +2143,7 @@
     const heading=document.createElement('strong');heading.textContent=walletText('wallet.historical_comparison');target.appendChild(heading);
     const cached=onchainFiatCache.get(onchainFiatKey(item,result));
     const value=cached?.fiat;
-    const current=state.quote?Number(item.amount_sat)/100000000*Number(state.quote.rate):null;
+    const current=fiat(item.amount_sat)!==null?Number(item.amount_sat)/100000000*Number(state.quote.rate):null;
     if(current!==null) line(target,walletText('wallet.current_value',{source:state.quote.source || ''}),fiatValue(current));
     else line(target,walletText('wallet.value_now'),walletText('wallet.rate_missing'));
     if(value?.value!==null && value?.value!==undefined) {
@@ -2441,12 +2443,12 @@
     $('walletUnit').onchange=()=>{state.unit=$('walletUnit').value;stored('bolt12pay.wallet.unit',state.unit);renderOverview();renderActivity();};
     $('walletCurrency').onchange=()=>{
       state.currency=$('walletCurrency').value;stored('bolt12pay.wallet.currency',state.currency);state.quote=null;state.history.clear();
-      renderOverview();renderHistoryFiat();void refresh();
+      renderOverview();renderHistoryFiat();if(state.activity) renderActivity();void refresh();
       for(const params of state.historyParams) loadHistoryFiat(params,[{}],false);
     };
     $('walletProvider').onchange=()=>{
       state.provider=$('walletProvider').value;stored('bolt12pay.wallet.provider',state.provider);state.quote=null;state.history.clear();
-      renderOverview();renderHistoryFiat();void refresh();
+      renderOverview();renderHistoryFiat();if(state.activity) renderActivity();void refresh();
       for(const params of state.historyParams) loadHistoryFiat(params,[{}],false);
     };
     $('receivePaymentBtn')?.addEventListener('click',()=>void receivePayment());

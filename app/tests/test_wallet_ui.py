@@ -47,6 +47,9 @@ class WalletUiTests(unittest.TestCase):
     def test_rc13_onchain_fiat_follows_provider_and_marks_missing_history(self):
         self.run_rc13_scenario('onchain-fiat')
 
+    def test_fiat_currency_missing_stale_quotes_and_backend_changes(self):
+        self.run_rc13_scenario('fiat-consistency')
+
     def run_rc13_scenario(self, scenario):
         result = subprocess.run(['node', str(APP/'tests/wallet_ui.cjs'),
                                  str(APP/'assets/wallet.js'), scenario],

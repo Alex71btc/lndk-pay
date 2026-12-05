@@ -90,4 +90,8 @@
     <string name="scanner_retry">Réessayer</string>
     <string name="scanner_zoom_value">Zoom : %1$s×</string>
     <string name="scanner_zoom_unavailable">Zoom de la caméra indisponible. Vous pouvez continuer à scanner.</string>
+    <string name="push_show_fiat">Afficher les estimations fiat</string>
+    <string name="push_fiat_currency">Devise fiat</string>
+    <string name="push_fiat_note">Cours actuels du serveur uniquement ; sans cours récent, affichage en sats.</string>
+    <string name="push_fiat_current">Actuellement ≈ %1$s</string>
 </resources>

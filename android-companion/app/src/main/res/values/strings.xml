@@ -90,4 +90,8 @@
     <string name="scanner_retry">Try again</string>
     <string name="scanner_zoom_value">Zoom: %1$s×</string>
     <string name="scanner_zoom_unavailable">Camera zoom unavailable. You can continue scanning.</string>
+    <string name="push_show_fiat">Show fiat estimates</string>
+    <string name="push_fiat_currency">Fiat currency</string>
+    <string name="push_fiat_note">Current server rates only; without a fresh rate, notifications show sats.</string>
+    <string name="push_fiat_current">Now ≈ %1$s</string>
 </resources>
