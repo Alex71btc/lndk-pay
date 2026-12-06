@@ -686,7 +686,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
     async def test_phoenix_address_and_lnurl_routes(self):
         async def inline(func, *args):
             return func(*args)
-        with patch.object(app_module, 'require_pay_auth'), patch.object(app_module.asyncio, 'to_thread', inline), patch.object(app_module, '_resolve_bip353_address', return_value='lno1resolved'), patch.object(backends.PhoenixBackend, 'pay_offer', AsyncMock(return_value={'status':'SUCCEEDED'})) as send:
+        with patch.object(app_module, 'require_pay_auth'), patch.object(app_module.asyncio, 'to_thread', inline), patch.object(app_module, '_resolve_payment_bip353_address', return_value='lno1resolved'), patch.object(backends.PhoenixBackend, 'pay_offer', AsyncMock(return_value={'status':'SUCCEEDED'})) as send:
             await app_module.pay_address(app_module.PayAddressRequest(target='alice@example.com', amount_sat=21, payment_method='bolt12', backend_id=INSTANCE['id']), request())
             send.assert_awaited_once_with('lno1resolved',21,None,'alice@example.com')
         self.invoice = invoice(lnurl=True)

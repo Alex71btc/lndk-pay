@@ -32,7 +32,7 @@
     </script>
     <meta name="theme-color" content="#0f172a" />
     <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=60"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=63"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -64,6 +64,7 @@
     <script src="/assets/qr-dialog.js?rev=1"></script>
     <script src="/assets/shared-tools.js?rev=2"></script>
     <script src="/assets/shared-offer-tools.js?rev=3"></script>
+    <script defer src="/assets/dnssec-notice.js?rev=1"></script>
     <title data-i18n="title.app_wallet">Wallet Manager</title>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
@@ -1360,7 +1361,7 @@
 <script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
     <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=22" defer></script>
     <link rel="stylesheet" href="/assets/wallet.css?v=44">
-    <script src="/assets/wallet.js?v=58" defer></script>
+    <script src="/assets/wallet.js?v=61" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp5a3-icons2">
@@ -1711,7 +1712,9 @@
             inputmode="numeric"
             data-i18n-placeholder="ph.amount"
             placeholder="z. B. 1000"
+            aria-describedby="payFiatPreview"
           />
+          <div id="payFiatPreview" class="hint" style="margin-top: 4px" role="status" hidden></div>
 
           <label class="label" for="payerNoteInput" style="margin-top: 14px"
             ><span data-i18n="label.payer_note"
@@ -2127,6 +2130,14 @@
           aria-live="polite"
           hidden
         ></div>
+        <aside class="hint dnssecNotice" style="margin:10px 0;font-size:.85rem;line-height:1.45;">
+          <details>
+            <summary data-i18n="dnssec.notice.title" style="cursor:pointer;"></summary>
+            <div data-i18n="dnssec.notice.body"></div>
+            <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" style="color:#a476e0;" data-i18n="dnssec.notice.guide"></a>
+            <div style="font-size:.85em;margin-top:4px;" data-i18n="dnssec.notice.policy"></div>
+          </details>
+        </aside>
         <div id="historyList" class="historyList"></div>
       </details>
       <!-- /wallet-tool:offers -->
@@ -2667,6 +2678,15 @@
             </span>
           </span>
         </summary>
+
+        <aside class="hint dnssecNotice" style="margin:10px 0;font-size:.85rem;line-height:1.45;">
+          <details>
+            <summary data-i18n="dnssec.notice.title" style="cursor:pointer;"></summary>
+            <div data-i18n="dnssec.notice.body"></div>
+            <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" style="color:#a476e0;" data-i18n="dnssec.notice.guide"></a>
+            <div style="font-size:.85em;margin-top:4px;" data-i18n="dnssec.notice.policy"></div>
+          </details>
+        </aside>
 
         <label class="label" for="cfRecordNameInput" style="margin-top: 14px"
           ><span data-i18n="label.record_name">Record Name</span></label
@@ -5702,6 +5722,7 @@
       function setPlaceholder(field, key) {
         field.dataset.i18nPlaceholder = key;
         field.placeholder = window.__t(key);
+        if (field === payAmountInput) window.Bolt12Wallet?.renderPayFiatPreview?.();
       }
 
       function updatePayUiForInput() {
@@ -7094,6 +7115,14 @@
               lnurl_invoice_expired: window.__t('payment_error.lnurl_invoice_expired'),
               lnurl_invoice_network: window.__t('payment_error.lnurl_invoice_network'),
               lnurl_invoice_network_unknown: window.__t('payment_error.lnurl_invoice_network_unknown'),
+              bip353_confirmation_required: window.__t('payment_error.bip353_confirmation_required'),
+              bip353_bogus: window.__t('payment_error.bip353_bogus'),
+              bip353_insecure_unclassified: window.__t('payment_error.bip353_insecure_unclassified'),
+              bip353_unavailable: window.__t('payment_error.bip353_unavailable'),
+              bip353_missing: window.__t('payment_error.bip353_missing'),
+              bip353_invalid: window.__t('payment_error.bip353_invalid'),
+              bip353_ambiguous: window.__t('payment_error.bip353_ambiguous'),
+              bip353_invalid_record: window.__t('payment_error.bip353_invalid_record'),
             })[data.detail.code] || message;
             error.liquidity = Boolean(data.detail.liquidity);
           }
@@ -7243,6 +7272,7 @@
           : lnurlFixed;
         if (Number.isSafeInteger(suggested) && suggested > 0) {
           payAmountInput.value = String(suggested);
+          window.Bolt12Wallet?.renderPayFiatPreview?.();
         }
       }
 
@@ -8307,8 +8337,8 @@
         paymentMethodPreviousFocus = null;
       }
 
-      function choosePaymentMethod(target) {
-        if (!paymentMethodModal) return Promise.resolve("bolt12");
+      function choosePaymentMethod(target, lnurlOnly = false) {
+        if (!paymentMethodModal) return Promise.resolve(lnurlOnly ? "" : "bolt12");
 
         if (paymentMethodChoiceResolve) {
           closePaymentMethodModal("");
@@ -8316,45 +8346,74 @@
 
         paymentMethodPreviousFocus = document.activeElement;
         paymentMethodAddress.textContent = target;
+        chooseBolt12MethodBtn.disabled = lnurlOnly;
+        setUiText(document.getElementById("paymentMethodHint"),
+          lnurlOnly ? "pay.method.dnssec_lnurl" : "pay.method.hint");
         paymentMethodModal.classList.add("show");
         paymentMethodModal.setAttribute("aria-hidden", "false");
 
-        requestAnimationFrame(() => chooseBolt12MethodBtn?.focus());
+        requestAnimationFrame(() => (lnurlOnly ? chooseLnurlMethodBtn : chooseBolt12MethodBtn)?.focus());
 
         return new Promise((resolve) => {
           paymentMethodChoiceResolve = resolve;
         });
       }
 
-      async function resolveAddressPaymentMethod(target) {
+      async function resolveAddressPaymentMethod(target, context = null) {
         const response = await fetch("/api/resolve-pay-address", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target }),
+          body: JSON.stringify({ target, ...(context || {}) }),
         });
         const data = await readJsonOrThrow(response);
         const availableMethods = Array.isArray(data?.available_methods)
           ? data.available_methods
           : [];
 
-        if (
-          availableMethods.includes("bolt12") &&
-          availableMethods.includes("lnurl")
-        ) {
-          setStatus(window.__t("pay.method.choose"), "warn");
-          return choosePaymentMethod(target);
+        if (availableMethods.includes("bolt12")) {
+          let method = "bolt12";
+          if (availableMethods.includes("lnurl")) {
+            setStatus(window.__t("pay.method.choose"), "warn");
+            method = await choosePaymentMethod(target);
+          }
+          if (method !== "bolt12" || !data?.bolt12?.requires_unsigned_confirmation) return method;
+          const token = data.bolt12.unsigned_confirmation;
+          const offer = data.bolt12.resolved_offer;
+          if (!context || typeof token !== "string" || token.length !== 43 || typeof offer !== "string") {
+            throw new Error(window.__t("payment_error.bip353_confirmation_required"));
+          }
+          const warning = window.__t("pay.method.unsigned_confirm", {
+            address: target, amount: context.amount_sat, wallet: context.backend_id, offer,
+          });
+          if (!window.confirm(warning)) return "";
+          return {method: "bolt12", unsigned_confirmation: token};
         }
-        if (availableMethods.includes("bolt12")) return "bolt12";
-        if (availableMethods.includes("lnurl")) return "lnurl";
+        if (availableMethods.includes("lnurl")) {
+          if (data?.bolt12?.requires_explicit_lnurl) {
+            setStatus(window.__t("pay.method.dnssec_lnurl"), "warn");
+            return choosePaymentMethod(target, true);
+          }
+          return "lnurl";
+        }
 
-        const errors = [data?.bolt12?.error, data?.lnurl?.error].filter(Boolean);
+        const bolt12Error = ({
+              bip353_confirmation_required: window.__t('payment_error.bip353_confirmation_required'),
+              bip353_bogus: window.__t('payment_error.bip353_bogus'),
+              bip353_insecure_unclassified: window.__t('payment_error.bip353_insecure_unclassified'),
+              bip353_unavailable: window.__t('payment_error.bip353_unavailable'),
+              bip353_missing: window.__t('payment_error.bip353_missing'),
+              bip353_invalid: window.__t('payment_error.bip353_invalid'),
+              bip353_ambiguous: window.__t('payment_error.bip353_ambiguous'),
+              bip353_invalid_record: window.__t('payment_error.bip353_invalid_record'),
+        })[data?.bolt12?.error_code] || data?.bolt12?.error;
+        const errors = [bolt12Error, data?.lnurl?.error].filter(Boolean);
         throw new Error(
           errors.join(" | ") || window.__t("pay.method.unavailable"),
         );
       }
 
       chooseBolt12MethodBtn?.addEventListener("click", () => {
-        closePaymentMethodModal("bolt12");
+        if (!chooseBolt12MethodBtn.disabled) closePaymentMethodModal("bolt12");
       });
       chooseLnurlMethodBtn?.addEventListener("click", () => {
         closePaymentMethodModal("lnurl");
@@ -8405,7 +8464,10 @@
         );
 
         try {
-          const paymentMethod = await resolveAddressPaymentMethod(target);
+          const choice = await resolveAddressPaymentMethod(target, {
+            backend_id: backendId, amount_sat: Number(amountSat), payer_note: payerNote || null,
+          });
+          const paymentMethod = typeof choice === "string" ? choice : choice?.method;
           if (!paymentMethod) {
             setStatus(window.__t("pay.method.cancelled"), "warn");
             return;
@@ -8428,6 +8490,7 @@
               amount_sat: Number(amountSat),
               payer_note: payerNote || null,
               payment_method: paymentMethod,
+              ...(choice?.unsigned_confirmation ? {unsigned_confirmation: choice.unsigned_confirmation} : {}),
             }),
           });
           const data = await readJsonOrThrow(response);

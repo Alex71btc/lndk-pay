@@ -57,7 +57,7 @@ class OfferAmountPreviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_address_preview_keeps_lnurl_fixed_amount_separate_from_offer_minimum(self):
         # DNS is mocked and instantaneous; avoid a real executor thread here.
         with (patch.object(app.asyncio, 'to_thread', AsyncMock(side_effect=lambda fn, *args: fn(*args))),
-              patch.object(app, '_resolve_bip353_address', return_value=offer(23000)),
+              patch.object(app, '_resolve_payment_bip353_address', return_value=offer(23000)),
               patch.object(app, '_fetch_lnurl_metadata_from_url', AsyncMock(return_value={
                   'callback': 'https://wallet.test/callback', 'minSendable': 21000,
                   'maxSendable': 21000, 'metadata': '[]'}))):

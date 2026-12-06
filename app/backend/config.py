@@ -19,6 +19,7 @@ DEFAULT_CONFIG = {
     "lnurl_base_domain": "",
     "lnurl_base_url": "",
     "payment_mode": "compatibility",  # compatibility | privacy
+    "allow_unsigned_bip353": False,  # Explicit outgoing-only exception; never disable validation.
     "dns_mode": "none",   # none | manual | cloudflare
     "ui_password_hash": "",
     "cloudflare": {

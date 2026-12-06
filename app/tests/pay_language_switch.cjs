@@ -98,9 +98,12 @@ for (const code of ["en", "de", "es", "fr", "pl"]) {
 
 // Suggestions come from the selected protocol's metadata, not from user input.
 const amountInput = byId('payAmountInput');
+const fiatUpdates=[];
+tab.Bolt12Wallet={renderPayFiatPreview(){fiatUpdates.push([amountInput.value, !!amountInput.disabled]);}};
 amountInput.value = '';
 tab.suggestPayAmount({kind:'bolt12', minimum_amount_msat:23000, suggested_amount_sat:23});
 assert.equal(amountInput.value, '23');
+assert.deepEqual(fiatUpdates.at(-1), ['23', false]);
 tab.suggestPayAmount({kind:'bolt12', suggested_amount_sat:21});
 assert.equal(amountInput.value, '23', 'A preview never overwrites an existing amount');
 amountInput.value = '';
@@ -117,6 +120,14 @@ assert.equal(amountInput.value, '21');
 assert.ok(byId('payPreviewMeta').textContent.includes(tab.__t('preview.bolt12_minimum', {amount:tab.formatSats(21)})));
 assert.ok(byId('payPreviewMeta').textContent.includes(tab.__t('preview.lnurl_fixed', {amount:tab.formatSats(21)})));
 amountInput.value = '123';
+byId('payOfferInput').value = 'lnbc1fixture';
+tab.updatePayUiForInput();
+assert.deepEqual(fiatUpdates.at(-1), ['', true]);
+byId('payOfferInput').value = target;
+tab.updatePayUiForInput();
+assert.deepEqual(fiatUpdates.at(-1), ['', false]);
+amountInput.value = '123';
+delete tab.Bolt12Wallet;
 
 (async () => {
   const decodeDetails = byId("offerDecodeDetails");

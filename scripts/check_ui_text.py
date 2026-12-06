@@ -235,6 +235,9 @@ def check_repository(root):
     path = Path("app/assets/payment-notifications.js")
     for scope in ("pay", "console"):
         checker.javascript(path, scope, (root / path).read_text())
+    path = Path("app/assets/dnssec-notice.js")
+    for scope in ("pay", "console"):
+        checker.javascript(path, scope, (root / path).read_text())
     path = Path("app/assets/channel-liquidity.js")
     checker.javascript(path, "pay", (root / path).read_text())
     path = Path("app/assets/wallet.js")

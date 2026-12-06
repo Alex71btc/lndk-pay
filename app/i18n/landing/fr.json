@@ -27,5 +27,7 @@
   "receive.qr": "QR de l’adresse de réception par défaut",
   "receive.title": "Adresses de réception par défaut",
   "receive.wallet": "Ouvrir avec le portefeuille",
-  "toast.address_copied": "Adresse copiée."
+  "toast.address_copied": "Adresse copiée.",
+  "receive.enlarge_qr": "Agrandir le QR",
+  "receive.reduce_qr": "Réduire le QR"
 }

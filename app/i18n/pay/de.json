@@ -1,4 +1,10 @@
 {
+  "dnssec.notice.title": "DNSSEC für BIP353-Adressen",
+  "dnssec.notice.body": "Für sichere BIP353-Zahlungen muss DNSSEC bei deinem DNS-Anbieter aktiviert sein. Direkte BOLT12-Offers funktionieren auch ohne DNSSEC.",
+  "dnssec.notice.guide": "Anleitung zur DNSSEC-Einrichtung",
+  "payment_error.bip353_confirmation_required": "Prüfe und bestätige die konkrete unsignierte BIP353-Zahlung erneut.",
+  "pay.method.unsigned_confirm": "WARNUNG: Diese BIP353-Adresse ist nicht durch DNSSEC authentifiziert. DNS-Manipulation kann deine Zahlung umleiten. Überprüfe das vollständige Offer unabhängig mit dem Empfänger, bevor du fortfährst. Dies ist keine DNSSEC-authentifizierte BIP353-Zahlung.\n\nAdresse: {address}\nBetrag: {amount} Sats\nWallet: {wallet}\nOffer: {offer}\n\nDieses konkrete Offer trotzdem bezahlen?",
+  "dnssec.notice.policy": "Die strikte DNSSEC-Prüfung ist für ausgehende BIP353-Zahlungen standardmäßig aktiviert. Sie kann im Setup für nachweislich unsignierte Delegationen gelockert werden. Dies wird aus Sicherheitsgründen nicht empfohlen.",
   "receive.alias_https_required": "Aktiviere den Kompatibilitätsmodus und hinterlege in der Einrichtung eine öffentliche HTTPS-LNURL-Domain.",
   "receive.standard_dns_lookup_failed": "Cloudflare konnte den TXT-Eintrag dieser Adresse nicht lesen. Prüfe die Zone und die DNS-Leserechte des Tokens.",
   "receive.standard_dns_conflict": "Diese Adresse hat einen inkompatiblen TXT-Eintrag oder mehrere TXT-Einträge. Prüfe die Einträge in Cloudflare.",
@@ -49,6 +55,14 @@
   "pay.method.bolt12_hint": "BIP353-Offer direkt bezahlen",
   "pay.method.lnurl": "LNURL",
   "pay.method.lnurl_hint": "BOLT11-Invoice über LNURL anfordern",
+  "payment_error.bip353_bogus": "BIP353-DNSSEC-Prüfung fehlgeschlagen. Zahlung gesperrt.",
+  "payment_error.bip353_insecure_unclassified": "Die BIP353-Adresse ist nicht durch DNSSEC authentifiziert.",
+  "payment_error.bip353_unavailable": "DNSSEC-Prüfung nicht verfügbar. Versuche es später erneut.",
+  "payment_error.bip353_missing": "Kein BIP353-Zahlungseintrag gefunden.",
+  "payment_error.bip353_invalid": "Ungültiges BIP353-Adressformat.",
+  "payment_error.bip353_ambiguous": "Mehrere BIP353-Zahlungseinträge. Zahlung gesperrt.",
+  "payment_error.bip353_invalid_record": "Ungültiger oder nicht unterstützter BIP353-Zahlungseintrag.",
+  "pay.method.dnssec_lnurl": "BOLT12 konnte nicht verifiziert werden. Wähle ausdrücklich LNURL als separaten Zahlungsweg oder brich ab.",
   "pay.method.choose": "BOLT12 und LNURL sind verfügbar. Bitte Zahlungsweg auswählen.",
   "pay.method.unavailable": "Die Adresse konnte weder als BOLT12 noch als LNURL aufgelöst werden.",
   "pay.method.cancelled": "Zahlung abgebrochen.",
@@ -1074,5 +1088,7 @@
   "payment_error.lnurl_invoice_metadata": "Die LNURL-Rechnung passt nicht zu den erwarteten Metadaten. Die Zahlung wurde nicht gesendet.",
   "payment_error.lnurl_invoice_expired": "Die LNURL-Rechnung ist abgelaufen. Die Zahlung wurde nicht gesendet.",
   "payment_error.lnurl_invoice_network": "Die LNURL-Rechnung verwendet ein anderes Bitcoin-Netzwerk. Die Zahlung wurde nicht gesendet.",
-  "payment_error.lnurl_invoice_network_unknown": "Das Netzwerk der Zahlungswallet konnte nicht geprüft werden. Die Zahlung wurde nicht gesendet."
+  "payment_error.lnurl_invoice_network_unknown": "Das Netzwerk der Zahlungswallet konnte nicht geprüft werden. Die Zahlung wurde nicht gesendet.",
+  "dnssec.notice.verified": "DNSSEC für die Standard-BIP353-Adresse verifiziert.",
+  "dnssec.notice.unverified": "DNSSEC für die Standard-BIP353-Adresse konnte nicht bestätigt werden."
 }

@@ -27,5 +27,7 @@
   "receive.qr": "Standard receiving address QR",
   "receive.title": "Standard receiving addresses",
   "receive.wallet": "Open with wallet",
-  "toast.address_copied": "Address copied."
+  "toast.address_copied": "Address copied.",
+  "receive.enlarge_qr": "Enlarge QR",
+  "receive.reduce_qr": "Reduce QR"
 }

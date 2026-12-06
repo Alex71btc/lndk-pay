@@ -20,6 +20,7 @@ from typing import Any, Literal, Optional
 from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit, quote
 
 import dns.exception
+import dns.flags
 import dns.message
 import dns.rcode
 import dns.resolver
@@ -42,7 +43,7 @@ from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, save_config
-from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, lnurl_pay
+from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, lnurl_pay, bip353_records, bip353_dnssec
 from backend import config as backend_config
 from backend.bitcoin_wallet import MAX_MONEY
 from backend.payment_outcomes import PaymentRejected
@@ -439,8 +440,8 @@ PUBLIC_BIP353_REPAIR_JOB: dict[str, Any] = {
 }
 
 # BIP353 lookup outcomes that should fall through to the LNURL path in pay_address:
-# no record (404), lookup failed (502), lookup timed out (504).
-BIP353_LNURL_FALLBACK_STATUSES = frozenset({404, 502, 504})
+# authenticated absence only (404); no silent fallback on security/transport failure.
+BIP353_LNURL_FALLBACK_STATUSES = frozenset({404})
 
 LNURL_MIN_SENDABLE_MSAT = int(os.environ.get("LNURL_MIN_SENDABLE_MSAT", "1000"))
 LNURL_MAX_SENDABLE_MSAT = int(os.environ.get("LNURL_MAX_SENDABLE_MSAT", "1000000000"))
@@ -1706,9 +1707,13 @@ class PayAddressRequest(BaseModel):
     amount_sat: int = Field(ge=1, description="Amount to pay in sats")
     payer_note: Optional[str] = Field(default=None, max_length=300)
     payment_method: Literal["auto", "bolt12", "lnurl"] = "auto"
+    unsigned_confirmation: Optional[str] = Field(default=None, min_length=43, max_length=43)
 
 
 class ResolvePayAddressRequest(BaseModel):
+    backend_id: Optional[str] = None
+    amount_sat: Optional[int] = Field(default=None, ge=1)
+    payer_note: Optional[str] = Field(default=None, max_length=300)
     target: str = Field(
         min_length=3,
         description="Lightning Address or BIP353 human-readable address",
@@ -1815,6 +1820,11 @@ class AddressPrivacyUpdate(BaseModel):
     public_listing: StrictBool
     lnurl_wildcard: StrictBool
     show_standard_receiving_qr: StrictBool = False
+    show_standard_offer: StrictBool = True
+    show_standard_bip353: StrictBool = True
+    show_standard_lnurl: StrictBool = True
+
+
 class CreateInvoiceRequest(BaseModel):
     backend_id: Optional[str] = None
     amount_sat: int = Field(ge=1)
@@ -2376,6 +2386,9 @@ def _resolve_bip353_txt_via_doh(fqdn: str) -> list[Any]:
     if not query.is_response(message):
         raise RuntimeError("Cloudflare DoH returned a response for a different DNS query")
 
+    if message.flags & dns.flags.TC:
+        raise RuntimeError("Truncated DNS response")
+
     response_code = message.rcode()
     if response_code == dns.rcode.NXDOMAIN:
         raise dns.resolver.NXDOMAIN()
@@ -2384,16 +2397,13 @@ def _resolve_bip353_txt_via_doh(fqdn: str) -> list[Any]:
             f"Cloudflare DoH returned DNS status {dns.rcode.to_text(response_code)}"
         )
 
-    answers = [
-        record
-        for rrset in message.answer
-        if rrset.rdtype == dns.rdatatype.TXT
-        for record in rrset
-    ]
-    if not answers:
+    # Follow the response's CNAME chain from the actual question, rather than
+    # accepting arbitrary TXT records at unrelated owners in the answer.
+    # This is response parsing, not DNSSEC authentication (WP6.3b).
+    answer = message.resolve_chaining().answer
+    if answer is None:
         raise dns.resolver.NoAnswer()
-
-    return answers
+    return list(answer)
 
 
 def _resolve_bip353_txt(
@@ -2584,79 +2594,106 @@ def _encode_lnurl(url: str) -> str:
 def _lnurl_metadata_for_alias(alias: dict[str, Any]) -> str:
     return _lnurl_metadata_json(alias["identifier"], alias["description"])
 
-def _resolve_bip353_address(address: str, *, require_unique: bool = False) -> str:
-    if not HRN_RE.match(address):
+def _resolve_bip353_address(address: str, *, require_unique: bool = True) -> str:
+    # Retain the keyword for existing callers, but never allow a non-unique
+    # payment result. DNSSEC validation is a separate step (WP6.3b).
+    if not HRN_RE.fullmatch(address):
         raise HTTPException(status_code=400, detail="Invalid human-readable address format")
 
     user, domain = address.split("@", 1)
-
     candidate_fqdns = [
         f"{user}.user._bitcoin-payment.{domain}",
-        f"{user}._bitcoin-payment.{domain}",
+        f"{user}._bitcoin-payment.{domain}",  # Legacy name, until WP6.3b policy review.
     ]
-
     resolver = _new_resolver()
-    last_lookup_error: Optional[Exception] = None
-    seen_txt_candidates: list[str] = []
-
     for fqdn in candidate_fqdns:
         try:
             answers = _resolve_bip353_txt(resolver, fqdn)
-        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers) as exc:
-            last_lookup_error = exc
+        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
             continue
         except dns.exception.Timeout as exc:
-            raise HTTPException(status_code=504, detail=f"DNS lookup timed out for {address}") from exc
+            raise HTTPException(status_code=504, detail="BIP353 DNS lookup timed out") from exc
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"DNS lookup failed for {address}: {exc}") from exc
+            raise HTTPException(status_code=502, detail="BIP353 DNS lookup failed") from exc
+        try:
+            offer = bip353_records.select_offer(answers)
+        except bip353_records.PaymentRecordError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        if offer is not None:
+            return offer
+    raise HTTPException(status_code=404, detail="No BIP353 payment record found")
 
-        offers = []
-        payment_records = 0
-        for answer in answers:
-            if hasattr(answer, "strings"):
-                txt_value = "".join(
-                    part.decode("utf-8") if isinstance(part, (bytes, bytearray)) else str(part)
 
-                    for part in answer.strings
-                )
-            else:
-                txt_value = str(answer).replace('"', "")
+def _bip353_http_error(exc):
+    status = {"missing": 404, "invalid": 400, "ambiguous": 409,
+              "invalid_record": 422, "bogus": 422,
+              "insecure_unclassified": 422}.get(exc.status, 502)
+    return HTTPException(status_code=status, detail={"code": "bip353_" + exc.status, "message": str(exc)})
 
-            seen_txt_candidates.append(txt_value)
 
-            offer = _extract_offer_from_txt_record(txt_value)
-            if offer:
-                if not require_unique:
-                    return offer
-                offers.append(offer)
-            if require_unique and (offer or _normalize_dns_txt_record(txt_value).lower().startswith("bitcoin:")):
-                payment_records += 1
-        if require_unique and payment_records > 1:
-            raise HTTPException(409, detail="Multiple BIP353 payment records")
-        if offers:
-            return offers[0]
+def _resolve_payment_bip353_address(address: str) -> str:
+    """Strict outgoing resolution, never the publication/DNS repair resolver."""
+    try:
+        return bip353_dnssec.resolve(address)
+    except bip353_dnssec.ResolutionError as exc:
+        raise _bip353_http_error(exc) from exc
 
-    if last_lookup_error is not None and not seen_txt_candidates:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No BIP353 TXT record found for {address}. Tried: {', '.join(candidate_fqdns)}",
-        ) from last_lookup_error
 
-    raise HTTPException(
-        status_code=422,
-        detail=(
-            f"TXT records for {address} did not contain a usable lno offer. "
-            f"Tried: {', '.join(candidate_fqdns)} | Seen TXT: {seen_txt_candidates}"
-        ),
-    )
+def _resolve_compatible_bip353_candidate(address: str):
+    try:
+        return bip353_dnssec.resolve_candidate(address, allow_unsigned=True)
+    except bip353_dnssec.ResolutionError as exc:
+        raise _bip353_http_error(exc) from exc
+
+
+def _allow_unsigned_bip353(cfg):
+    return cfg.get("allow_unsigned_bip353") is True
+
+
+_unsigned_confirmations = bip353_dnssec.UnsignedConfirmations()
+
+
+def _unsigned_confirmation_error():
+    return HTTPException(409, detail={"code": "bip353_confirmation_required",
+                         "message": "Review and confirm the exact unsigned BIP353 payment again."})
+
+
+def _unsigned_binding(request, payload, cfg):
+    session = _get_pay_session_token(request)
+    if not session or not payload.backend_id or payload.amount_sat is None:
+        raise _unsigned_confirmation_error()
+    state = lightning_backends.state(cfg)
+    owner = state["lnd"] if payload.backend_id == lightning_backends.LND_ID else (state.get("phoenixd") or {})
+    return (session, payload.target.strip(), payload.amount_sat, payload.backend_id,
+            payload.payer_note or "", owner.get("node_id"), owner.get("revision"))
+
+
+async def _confirmed_unsigned_offer(request, payload, cfg):
+    if not _allow_unsigned_bip353(cfg) or payload.payment_method != "bolt12":
+        raise _unsigned_confirmation_error()
+    binding = _unsigned_binding(request, payload, cfg)
+    digest = _unsigned_confirmations.consume(payload.unsigned_confirmation, binding)
+    if digest is None:
+        raise _unsigned_confirmation_error()
+    # Consume before doing network I/O; no retry on failed/changed resolution.
+    candidate = await asyncio.to_thread(_resolve_compatible_bip353_candidate, payload.target.strip())
+    if (candidate.status != "unsigned_delegation" or not hmac.compare_digest(
+            digest, _unsigned_confirmations.fingerprint(candidate.offer))):
+        raise _unsigned_confirmation_error()
+    require_pay_auth(request)
+    fresh = load_config()
+    if not _allow_unsigned_bip353(fresh) or binding != _unsigned_binding(request, payload, fresh):
+        raise _unsigned_confirmation_error()
+    lightning_backends.selected(fresh, payload.backend_id)
+    return candidate.offer
 
 
 def _normalize_offer_or_hrn(value: str) -> str:
     candidate = value.strip()
-    if candidate.startswith("lno"):
+    if HRN_RE.fullmatch(candidate):
+        return _resolve_payment_bip353_address(candidate)
+    if candidate.startswith("lno") and "@" not in candidate:
         return candidate
-    if HRN_RE.match(candidate):
-        return _resolve_bip353_address(candidate)
     raise HTTPException(
         status_code=400,
         detail="Value must be either an lno... offer or a user@domain BIP353 address",
@@ -2769,6 +2806,10 @@ def _address_privacy(cfg: dict[str, Any]) -> dict[str, bool]:
         "public_listing": settings.get("public_listing", True) is True,
         "lnurl_wildcard": settings.get("lnurl_wildcard", LNURL_ALIAS_MODE in {"open", "shared"}) is True,
         "show_standard_receiving_qr": settings.get("show_standard_receiving_qr") is True,
+        # Missing keys retain the previously available homepage protocols.
+        "show_standard_offer": settings.get("show_standard_offer", True) is True,
+        "show_standard_bip353": settings.get("show_standard_bip353", True) is True,
+        "show_standard_lnurl": settings.get("show_standard_lnurl", True) is True,
     }
 
 
@@ -6031,6 +6072,9 @@ async def _delete_phoenixd_publications(cfg, backend_id):
             del current_aliases[name]
             retired.add(name)
     latest['aliases'] = current_aliases
+    direct = latest.get('public_standard_offer')
+    if isinstance(direct, dict) and direct.get('backend_id') == backend_id:
+        latest['public_standard_offer'] = None
     latest['retired_payment_aliases'] = sorted(retired)
     save_config(latest)
     with _db_conn() as conn:
@@ -6143,8 +6187,10 @@ def get_setup_config(request: StarletteRequest, response: Response = None):
     result["cloudflare"]["api_token_set"] = bool(cf["api_token"])
     result['bip353_base_domain'] = get_bip353_base_domain()
     result["receiving_addresses"] = _manager_receiving_addresses(cfg)
+    result["allow_unsigned_bip353"] = _allow_unsigned_bip353(cfg)
     if authenticated_setup:
         result["address_privacy"] = _address_privacy(cfg)
+        result["public_standard_offer"] = _public_standard_offer_status(cfg)
     result["lightning_backend"] = lightning_backends.public_state(cfg)
     return result
 
@@ -6169,6 +6215,56 @@ def _manager_standard_lnurl_binding(cfg: dict[str, Any], address: str):
             lnurl["wallet"] = _receiving_wallet_name(owner)
             lnurl["available"] = not privacy_mode_enabled() and lightning_backends.can_issue_public_invoice(cfg, owner)
     return lnurl, owner
+
+
+_own_dnssec_status_cache = None
+_own_dnssec_status_busy = False
+
+
+@app.get("/api/bip353/dnssec-status")
+async def own_bip353_dnssec_status(request: StarletteRequest):
+    """Informational check of the configured standard address, not every alias.
+
+    Never accept a query-supplied name or use this cache for payment validation.
+    No periodic worker; at most one status query in flight, shared native limits.
+    """
+    global _own_dnssec_status_cache, _own_dnssec_status_busy
+    require_pay_auth(request)
+
+    def reply(status):
+        return JSONResponse({"status": status}, headers=_no_store_headers())
+
+    address = get_public_bolt12_address().strip().lower()
+    if not address or address == backend_config.DEFAULT_CONFIG["public_bolt12_address"]:
+        return reply("not_configured")
+    try:
+        bip353_dnssec.payment_names(address)
+    except bip353_dnssec.ResolutionError:
+        return reply("unavailable")
+    if address.rsplit("@", 1)[-1].endswith((".local", ".onion", ".localhost")):
+        return reply("not_configured")
+    cached = _own_dnssec_status_cache
+    if cached and cached[0] == address and time.monotonic() < cached[2]:
+        return reply(cached[1])
+    if _own_dnssec_status_busy:
+        return reply("unavailable")
+    _own_dnssec_status_busy = True
+    try:
+        try:
+            # Always use the strict resolver here, even if payment compatibility
+            # policy is later configurable. A DNS failure is not proof of no DNSSEC.
+            await asyncio.to_thread(bip353_dnssec.resolve, address)
+            status = "secure"
+        except bip353_dnssec.ResolutionError as exc:
+            status = exc.status if exc.status in {"bogus", "insecure_unclassified", "missing"} else "unavailable"
+        except Exception:
+            status = "unavailable"
+        if get_public_bolt12_address().strip().lower() != address:
+            return reply("unavailable")
+        _own_dnssec_status_cache = (address, status, time.monotonic() + (60 if status == "secure" else 10))
+        return reply(status)
+    finally:
+        _own_dnssec_status_busy = False
 
 
 @app.get("/api/setup/public-bip353-status")
@@ -6267,6 +6363,10 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
         _require_current_ui_password(request, current_password)
 
     cfg = load_config()
+    if "allow_unsigned_bip353" in safe_payload:
+        if type(safe_payload["allow_unsigned_bip353"]) is not bool:
+            raise HTTPException(422, "Invalid BIP353 DNSSEC policy")
+        cfg["allow_unsigned_bip353"] = safe_payload["allow_unsigned_bip353"]
     assigning_public = cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED
     if assigning_public:
         if safe_payload.pop("reassign_public_receiving", False) is not True:
@@ -6459,6 +6559,67 @@ async def create_offer(payload: OfferRequest, request: StarletteRequest) -> Offe
     return result
 
 
+class PublicStandardOfferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["create", "remove"]
+    backend_id: str | None = None
+
+
+def _public_standard_offer(cfg):
+    """Only a deliberately selected, locally owned direct offer is public."""
+    item = cfg.get("public_standard_offer")
+    if not isinstance(item, dict):
+        return ""
+    offer, backend_id = item.get("offer"), item.get("backend_id")
+    if (not isinstance(offer, str) or not re.fullmatch(r"lno1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+", offer)
+            or not isinstance(backend_id, str)
+            or not lightning_backends.can_issue_public_invoice(cfg, backend_id)
+            or _known_offer_backend_id(offer, cfg) != backend_id):
+        return ""
+    return offer
+
+
+def _public_standard_offer_status(cfg):
+    item = cfg.get("public_standard_offer")
+    backend_id = item.get("backend_id") if isinstance(item, dict) else None
+    return {
+        "configured": isinstance(item, dict),
+        "available": bool(_public_standard_offer(cfg)),
+        "wallet": _receiving_wallet_name(backend_id) if isinstance(backend_id, str) else None,
+    }
+
+
+@app.post("/api/receive/standard/direct-offer")
+@_serialize_offer_publication
+async def update_public_standard_offer(payload: PublicStandardOfferRequest, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    async with lightning_backends.PAYMENT_LOCK:
+        _assert_no_pending_privacy_cleanup()
+        cfg = load_config()
+        if payload.action == "remove":
+            cfg["public_standard_offer"] = None
+        else:
+            if not payload.backend_id:
+                raise HTTPException(400, "Select a receiving wallet first.")
+            lightning_backends.selected(cfg, payload.backend_id)
+            if not lightning_backends.can_issue_public_invoice(cfg, payload.backend_id):
+                raise HTTPException(409, "Receiving wallet unavailable.")
+            # Never reuse the latest private offer or accept arbitrary client-supplied LNO strings.
+            offer = (await _create_bound_offer(OfferRequest(description="BOLT12 Pay"), payload.backend_id, cfg)).offer
+            cfg = load_config()
+            lightning_backends.selected(cfg, payload.backend_id)
+            cfg["public_standard_offer"] = {"offer": offer, "backend_id": payload.backend_id}
+            if _public_standard_offer(cfg) != offer:
+                raise HTTPException(502, "Public offer ownership could not be verified.")
+            try:
+                _public_receiving_qr_data(offer)
+            except (qrcode.exceptions.DataOverflowError, ValueError):
+                raise HTTPException(422, "Public offer is too large for a QR code.") from None
+        save_config(cfg)
+        return JSONResponse(_public_standard_offer_status(cfg), headers=_no_store_headers())
+
+
 @app.post("/api/receive/standard/republish")
 @_serialize_offer_publication
 async def republish_standard_receiving_address(
@@ -6543,7 +6704,7 @@ async def decode_offer(payload: DecodeRequest, request: StarletteRequest) -> Dec
     if instance:
         offer = payload.offer.strip()
         if '@' in offer:
-            offer = await asyncio.to_thread(_resolve_bip353_address, offer)
+            offer = await asyncio.to_thread(_resolve_payment_bip353_address, offer)
         client, _ = await lightning_backends.checked_client(instance)
         result = await client.decode_offer(offer)
         return DecodeResponse(raw_output=json.dumps(result, ensure_ascii=False))
@@ -6617,7 +6778,7 @@ async def pay_offer(payload: PayOfferRequest, request: StarletteRequest) -> PayO
     if instance:
         offer = payload.offer.strip()
         if '@' in offer:
-            offer = await asyncio.to_thread(_resolve_bip353_address, offer)
+            offer = await asyncio.to_thread(_resolve_payment_bip353_address, offer)
         result = await _phoenix_backend(instance).pay_offer(offer, payload.amount_sat, payload.payer_note, payload.offer)
         return PayOfferResponse(resolved_offer=offer, raw_output=json.dumps({'mode': 'bolt12', 'payment_result': result}))
     if not ALLOW_PAY_OFFER:
@@ -6637,20 +6798,29 @@ async def pay_offer(payload: PayOfferRequest, request: StarletteRequest) -> PayO
 
 def _payment_resolution_error(exc: Exception) -> str:
     if isinstance(exc, HTTPException):
+        if isinstance(exc.detail, dict):
+            return str(exc.detail.get("message") or "Payment resolution failed")
         return str(exc.detail)
     return str(exc) or type(exc).__name__
 
 
-async def _resolve_pay_address_methods(target: str) -> dict[str, Any]:
+async def _resolve_pay_address_methods(target: str, *, allow_unsigned=False) -> dict[str, Any]:
     """Probe BIP353 and LNURL without creating an invoice or paying either path."""
     clean_target = target.strip()
 
     async def probe_bolt12() -> dict[str, Any]:
         try:
-            offer = await asyncio.to_thread(_resolve_bip353_address, clean_target)
+            unsigned = False
+            if allow_unsigned is True:
+                candidate = await asyncio.to_thread(_resolve_compatible_bip353_candidate, clean_target)
+                offer = candidate.offer
+                unsigned = candidate.status == "unsigned_delegation"
+            else:
+                offer = await asyncio.to_thread(_resolve_payment_bip353_address, clean_target)
             return {
                 "available": True,
                 "resolved_offer": offer,
+                "requires_unsigned_confirmation": unsigned,
                 **offer_amount_hint(offer),
                 "error": "",
             }
@@ -6659,6 +6829,8 @@ async def _resolve_pay_address_methods(target: str) -> dict[str, Any]:
                 "available": False,
                 "resolved_offer": "",
                 "error": _payment_resolution_error(exc),
+                "requires_explicit_lnurl": not (isinstance(exc, HTTPException) and exc.status_code == 404),
+                "error_code": exc.detail.get("code", "") if isinstance(exc, HTTPException) and isinstance(exc.detail, dict) else "",
             }
 
     async def probe_lnurl() -> dict[str, Any]:
@@ -6720,7 +6892,26 @@ async def resolve_pay_address(
     request: StarletteRequest,
 ):
     require_pay_auth(request)
-    return await _resolve_pay_address_methods(payload.target)
+    cfg = load_config()
+    if payload.amount_sat is not None:
+        _require_csrf(request)
+        lightning_backends.selected(cfg, payload.backend_id)
+    result = await _resolve_pay_address_methods(payload.target, allow_unsigned=_allow_unsigned_bip353(cfg))
+    bolt12 = result["bolt12"]
+    if bolt12.get("requires_unsigned_confirmation") and payload.amount_sat is not None:
+        fresh = load_config()
+        if not _allow_unsigned_bip353(fresh):
+            raise _unsigned_confirmation_error()
+        lightning_backends.selected(fresh, payload.backend_id)
+        binding = _unsigned_binding(request, payload, cfg)
+        if binding != _unsigned_binding(request, payload, fresh):
+            raise _unsigned_confirmation_error()
+        try:
+            bolt12["unsigned_confirmation"] = _unsigned_confirmations.issue(
+                binding, bolt12["resolved_offer"])
+        except bip353_dnssec.ProbeError as exc:
+            raise HTTPException(503, detail={"code": "bip353_unavailable"}) from exc
+    return JSONResponse(result, headers=_no_store_headers())
 
 
 async def _pay_lnurl_invoice(resolved, *, amount_sat, instance=None, method, counterparty, memo=""):
@@ -6789,11 +6980,15 @@ async def pay_address(payload: PayAddressRequest, request: StarletteRequest) -> 
     target = payload.target.strip()
     if not target:
         raise HTTPException(status_code=400, detail="target required")
-    instance = lightning_backends.selected(load_config(), payload.backend_id)
+    cfg = load_config()
+    instance = lightning_backends.selected(cfg, payload.backend_id)
+    confirmed_offer = None
+    if payload.unsigned_confirmation is not None:
+        confirmed_offer = await _confirmed_unsigned_offer(request, payload, cfg)
     if instance:
         if payload.payment_method != 'lnurl':
             try:
-                offer = await asyncio.to_thread(_resolve_bip353_address, target)
+                offer = confirmed_offer or await asyncio.to_thread(_resolve_payment_bip353_address, target)
             except HTTPException as exc:
                 if payload.payment_method == 'bolt12' or exc.status_code not in BIP353_LNURL_FALLBACK_STATUSES:
                     raise
@@ -6809,15 +7004,15 @@ async def pay_address(payload: PayAddressRequest, request: StarletteRequest) -> 
         return await _pay_address_via_lnurl(payload)
 
     try:
-        normalized_offer = await asyncio.to_thread(_normalize_offer_or_hrn, target)
+        normalized_offer = confirmed_offer or await asyncio.to_thread(_normalize_offer_or_hrn, target)
     except HTTPException as exc:
         if payload.payment_method == "bolt12":
             raise
 
         # A Lightning Address is indistinguishable from a BIP353 address here, so
         # fall through to LNURL whenever the offer lookup found nothing to pay --
-        # whether the record was absent (404) or the lookup never completed
-        # (502/504). Anything else is the caller's error and still propagates.
+        # only when absence was authenticated (404). Security and transport
+        # failures require an explicitly selected LNURL payment.
         if exc.status_code not in BIP353_LNURL_FALLBACK_STATUSES:
             raise
         return await _pay_address_via_lnurl(payload)
@@ -7487,11 +7682,27 @@ def _public_receiving_qr_data(value: str) -> str:
     return f"data:image/svg+xml;base64,{encoded}"
 
 
+def _landing_receiving_display(value: str) -> str:
+    if value.lower().startswith("lno1") and len(value) > 40:
+        return value[:30] + "..."
+    return value
+
+
 async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
-    if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+    visibility = _address_privacy(cfg)
+    if not visibility["show_standard_receiving_qr"]:
         return ""
+    show_offer = visibility["show_standard_offer"]
+    show_bip353 = visibility["show_standard_bip353"]
+    show_lnurl = visibility["show_standard_lnurl"]
+    direct_offer = _public_standard_offer(cfg) if show_offer else ""
+    # Legacy managed DNS offers can remain the first target even when their
+    # address is hidden, but only with the existing explicit publication proof.
+    legacy_offer = show_offer and "public_standard_offer" not in cfg
 
     def configured_address(field: str, environment_address: str) -> str:
+        if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+            return ""
         address = str(cfg.get(field) or environment_address).strip().lower()
         if address == backend_config.DEFAULT_CONFIG[field]:
             return ""
@@ -7501,8 +7712,8 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
         # A conflicting registration is not a standard destination.
         return "" if username in (cfg.get("aliases") or {}) else address
 
-    bip353_address = configured_address("public_bolt12_address", PUBLIC_BIP353_ADDRESS)
-    lnurl_address = configured_address("public_lnurl_address", PUBLIC_LNURL_ADDRESS)
+    bip353_address = configured_address("public_bolt12_address", PUBLIC_BIP353_ADDRESS) if show_bip353 or legacy_offer else ""
+    lnurl_address = configured_address("public_lnurl_address", PUBLIC_LNURL_ADDRESS) if show_lnurl else ""
     lnurl_available = False
     if lnurl_address:
         binding, _ = _manager_standard_lnurl_binding(cfg, lnurl_address)
@@ -7519,24 +7730,34 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
                 owners = _offer_backend_candidates(resolved, cfg)
                 if len(owners) < 2 and all(lightning_backends.can_issue_public_invoice(cfg, owner) for owner in owners):
                     offer = resolved
+                    # Upgrade only from exact, previously managed publication evidence.
+                    # A manually cleared standalone offer must stay cleared.
+                    if (legacy_offer and len(owners) == 1
+                            and _cloudflare_publication_available(cfg, bip353_address)):
+                        cf = _saved_cloudflare_config(cfg)
+                        name = _public_bip353_dns_name(bip353_address, cf["zone_name"])
+                        published = _last_public_bip353_publication(cfg, name, cf)
+                        if published and published.get("offer") == resolved and published.get("backend_id") in owners:
+                            direct_offer = resolved
         except HTTPException:
             pass
 
-    # Only the existing public standard destinations may enter the page. A DNS
-    # offer is checked for availability/ownership above but never sent to it.
-    addresses = []
-    if offer:
-        addresses.append(("BIP353", bip353_address))
-    if lnurl_available:
-        if offer and bip353_address == lnurl_address:
-            addresses[0] = ("BIP353 · LNURL", bip353_address)
-        else:
-            addresses.append(("LNURL", lnurl_address))
-    if not addresses:
+    # A standalone public offer is independent of DNS and always comes first.
+    addresses = [("BOLT12 Offer", direct_offer)] if direct_offer else []
+    bip353_visible = bool(show_bip353 and offer)
+    if bip353_visible:
+        addresses.append(("BIP353 · LNURL" if lnurl_available and bip353_address == lnurl_address else "BIP353", bip353_address))
+    if lnurl_available and not (bip353_visible and bip353_address == lnurl_address):
+        addresses.append(("LNURL", lnurl_address))
+    choices = []
+    for protocol, address in addresses:
+        try:
+            choices.append((protocol, address, _public_receiving_qr_data(address)))
+        except (qrcode.exceptions.DataOverflowError, ValueError):
+            # Oversized legacy offers must not break other receiving targets.
+            continue
+    if not choices:
         return ""
-    # Plain user@domain is accepted by our payment scanners and both BIP353
-    # and LUD-16 wallets. Keep the exact same address in QR, text and clipboard.
-    choices = [(protocol, address, _public_receiving_qr_data(address)) for protocol, address in addresses]
     protocol, address, qr_src = choices[0]
     if len(choices) > 1:
         selector = '<div class="landingReceiveChoices" role="group" data-i18n-aria-label="receive.protocol" aria-label="Address protocol">'
@@ -7550,7 +7771,7 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
     else:
         selector = f'<div class="aliasMeta landingReceiveProtocol">{protocol}</div>'
     return f"""
-    <section class="aliasCard landingReceive" aria-labelledby="landingReceiveTitle">
+    <section class="aliasCard landingReceive" id="landingReceiveCard" data-offer="{str(protocol == "BOLT12 Offer").lower()}" data-expanded="false" aria-labelledby="landingReceiveTitle">
       <h2 id="landingReceiveTitle" data-i18n="receive.title">Standard receiving addresses</h2>
       <div class="landingReceiveContent">
         <div class="landingReceiveVisual">
@@ -7564,10 +7785,11 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
         <div>
           <div class="landingReceiveAddress">
             <button type="button" class="mono landingAddressValue" id="landingReceiveAddress"
-                    data-copy-address="{escape(address)}">{escape(address)}</button>
+                    data-copy-address="{escape(address)}" data-i18n-title="action.copy_address" data-i18n-aria-label="action.copy_address">{escape(_landing_receiving_display(address))}</button>
           </div>
           <a class="btn secondary" id="landingReceiveWallet" href="lightning:{escape(address)}"
              data-i18n="receive.wallet">Open with wallet</a>
+          <button type="button" class="secondary landingQrExpand" id="landingReceiveExpand" aria-pressed="false" aria-controls="landingReceiveQr" data-i18n="receive.enlarge_qr" {"" if protocol == "BOLT12 Offer" else "hidden"}>Enlarge QR</button>
         </div>
       </div>
     </section>
@@ -7721,7 +7943,7 @@ async def public_index_page(request: StarletteRequest):
 <html lang="en">
 <head>
 <script src="/assets/i18n/runtime.js?v={escape(APP_VERSION)}"></script>
-<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=6"></script>
+<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=7"></script>
 <script src="/assets/csrf-fetch.js"></script>
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
@@ -7906,6 +8128,11 @@ async def public_index_page(request: StarletteRequest):
       border-radius: 0;
       image-rendering: pixelated;
     }}
+    .landingReceive[data-offer="true"] .landingReceiveQr {{ width: 280px; }}
+    .landingReceive[data-expanded="true"] .landingReceiveContent {{ grid-template-columns: minmax(0, 1fr); }}
+    .landingReceive[data-expanded="true"] .landingReceiveQr {{ width: 520px; }}
+    .landingQrExpand {{ margin-top: 6px; }}
+    .landingQrExpand[hidden] {{ display: none; }}
     .landingReceiveVisual {{ min-width: 0; }}
     .landingReceiveQrAction {{
       display: block;
@@ -8064,12 +8291,30 @@ async def public_index_page(request: StarletteRequest):
 
   window.addEventListener("load", function () {{
     const choices = document.querySelectorAll("[data-receive-protocol]");
+    const card = document.getElementById("landingReceiveCard");
+    const expand = document.getElementById("landingReceiveExpand");
+    function setQrExpanded(expanded) {{
+      if (!card || !expand) return;
+      card.dataset.expanded = String(expanded);
+      expand.setAttribute("aria-pressed", String(expanded));
+      const key = expanded ? "receive.reduce_qr" : "receive.enlarge_qr";
+      expand.dataset.i18n = key;
+      expand.textContent = window.__t(key);
+    }}
+    expand?.addEventListener("click", () => setQrExpanded(card.dataset.expanded !== "true"));
     choices.forEach(choice => {{
       choice.addEventListener("click", () => {{
         // Synchronous update of all four representations; no remote QR service.
         const address = choice.dataset.receiveAddress;
         const text = document.getElementById("landingReceiveAddress");
-        text.textContent = address;
+        text.textContent = /^lno1/i.test(address) && address.length > 40
+          ? address.slice(0, 30) + "..." : address;
+        const isOffer = /^lno1/i.test(address);
+        if (card && expand) {{
+          card.dataset.offer = String(isOffer);
+          expand.hidden = !isOffer;
+          setQrExpanded(false);
+        }}
         text.dataset.copyAddress = address;
         document.getElementById("landingReceiveCopyQr").dataset.copyAddress = address;
         document.getElementById("landingReceiveQr").src = choice.dataset.receiveQr;

@@ -51,7 +51,7 @@ class Element {
   get options(){return this.children;}
 }
 const body=new Element('body');body.connect(true);
-for(const id of ['receivePaymentBtn','payOfferInput','payAmountInput','walletSign','walletOverview','walletToggle','walletContents','walletPreferences','walletPrivacyToggle','walletBackendName','walletBackendIcon','walletNodeIdentity','walletNodeColor','walletNodeAlias','walletLightning','walletOnchain','walletOnchainToggle','walletOnchainActions','walletOnchainLabel','walletBreakdown','walletRateInfo','walletRateFallback','walletProvider','walletDetails','walletPendingReceipts','walletExplorerForm','walletExplorerUrl','walletExplorerSave','walletExplorerEnabled','walletExplorerNetwork','walletExplorerHelp','walletExplorerMessage','walletExplorerCaNotice','walletExplorerCaNoticeTitle','walletExplorerCaNoticeText','walletExplorerCaNoticeAction','walletActivityCertificateNotice','walletActivityCertificateAction','walletExplorerTrust','walletExplorerCaScope','walletExplorerCaStatus','walletExplorerCaFile','walletExplorerCaImport','walletExplorerCaRemove','walletExplorerCaMessage','walletMessage','walletRefresh','walletReceive','walletSend','walletActivity','walletUnit','walletCurrency','onchainActivitySection','walletActivityHint','walletPendingDeposit','walletDepositWatch','walletWatchSource','walletWatchStatus','walletWatchAddresses','walletWatchImport','walletWatchAddress','walletWatchAdd','walletActivityList','walletActivityBackendPicker',
+for(const id of ['receivePaymentBtn','payOfferInput','payAmountInput','payFiatPreview','walletSign','walletOverview','walletToggle','walletContents','walletPreferences','walletPrivacyToggle','walletBackendName','walletBackendIcon','walletNodeIdentity','walletNodeColor','walletNodeAlias','walletLightning','walletOnchain','walletOnchainToggle','walletOnchainActions','walletOnchainLabel','walletBreakdown','walletRateInfo','walletRateFallback','walletProvider','walletDetails','walletPendingReceipts','walletExplorerForm','walletExplorerUrl','walletExplorerSave','walletExplorerEnabled','walletExplorerNetwork','walletExplorerHelp','walletExplorerMessage','walletExplorerCaNotice','walletExplorerCaNoticeTitle','walletExplorerCaNoticeText','walletExplorerCaNoticeAction','walletActivityCertificateNotice','walletActivityCertificateAction','walletExplorerTrust','walletExplorerCaScope','walletExplorerCaStatus','walletExplorerCaFile','walletExplorerCaImport','walletExplorerCaRemove','walletExplorerCaMessage','walletMessage','walletRefresh','walletReceive','walletSend','walletActivity','walletUnit','walletCurrency','onchainActivitySection','walletActivityHint','walletPendingDeposit','walletDepositWatch','walletWatchSource','walletWatchStatus','walletWatchAddresses','walletWatchImport','walletWatchAddress','walletWatchAdd','walletActivityList','walletActivityBackendPicker',
       'walletActivityLnd','walletActivityPhoenix',
       'walletActivityActiveTools','walletActivityOtherHint',
       'walletActivityExportForm','walletActivityExportFrom',
@@ -281,6 +281,41 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
 (async()=>{
   el('walletOnchainActions').hidden=true;
   await documentEvents.get('DOMContentLoaded')();
+  if(process.argv[3]==='pay-fiat-preview') {
+    const input=el('payAmountInput'), preview=el('payFiatPreview');
+    const enter=value=>{input.value=value;input.dispatchEvent({type:'input'});};
+    assert.equal(preview.hidden,true);
+    enter('1000');assert.equal(preview.hidden,true,'no quote yet');
+    switchBackend('lnd-default');await tick();
+    assert.equal(preview.textContent,'≈ €0.50');
+    const count=requests.length;
+    enter('2000');assert.equal(preview.textContent,'≈ €1.00');
+    for(const value of ['', '0','-1','1.5','1e3','9007199254740992']) {
+      enter(value);assert.equal(preview.hidden,true);assert.equal(preview.textContent,'');
+    }
+    enter('1');assert.equal(preview.textContent,'≈ <€0.01');
+    enter('1000');assert.equal(input.value,'1000');
+    input.disabled=true;window.Bolt12Wallet.renderPayFiatPreview();assert.equal(preview.hidden,true);
+    input.disabled=false;input.value='2000';window.Bolt12Wallet.renderPayFiatPreview();assert.equal(preview.textContent,'≈ €1.00');
+    lang='de';window.dispatchEvent({type:'i18n:language-changed'});
+    assert.equal(preview.textContent,'≈ '+new Intl.NumberFormat('de',{style:'currency',currency:'EUR'}).format(1));
+    lang='en';window.dispatchEvent({type:'i18n:language-changed'});
+    for(const unit of ['btc','fiat','sats']) {el('walletUnit').value=unit;el('walletUnit').onchange();assert.equal(preview.textContent,'≈ €1.00');}
+    assert.equal(requests.length,count,'typing, programmatic input, language and display unit never trigger network requests');
+    let complete;nextPrice=new Promise(resolve=>{complete=resolve;});
+    el('walletCurrency').value='usd';el('walletCurrency').onchange();await tick();
+    assert.equal(preview.hidden,true,'old currency hidden immediately');
+    complete(response({quote:{rate:'50000',currency:'usd',fetched_at:Date.now()/1000}}));await tick();
+    assert.equal(preview.textContent,'≈ $1.00');
+    el('walletProvider').value='coinbase';el('walletProvider').onchange();await tick();
+    assert.equal(preview.textContent,'≈ $1.20');
+    for(const quote of [null,{rate:'50000',fetched_at:Date.now()/1000-301},{rate:'50000',fetched_at:Date.now()/1000+61},{rate:'NaN',fetched_at:Date.now()/1000},{rate:'50000',currency:'eur',fetched_at:Date.now()/1000}]) {
+      nextPrice=Promise.resolve(response({quote}));await el('walletRefresh').onclick();await tick();assert.equal(preview.hidden,true);assert.equal(preview.textContent,'');
+    }
+    switchBackend('phoenixd-ui');await tick();assert.equal(preview.textContent,'≈ $1.20');
+    assert.equal(input.value,'2000','preview never changes payment amount');
+    completed=true;return;
+  }
   if(process.argv[3]==='fiat-consistency') {
     switchBackend('lnd-default');await tick();
     el('walletUnit').value='fiat';el('walletUnit').onchange();

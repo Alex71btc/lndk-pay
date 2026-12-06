@@ -79,6 +79,17 @@
         Number(quote.fetched_at)>Date.now()/1000+60 || quote.currency && quote.currency.toLowerCase()!==state.currency) return null;
     return fiatValue(Number(sats) / 100000000 * Number(quote.rate));
   }
+  // Display only: use the existing fresh quote, never request a price on input.
+  function renderPayFiatPreview() {
+    const input=$('payAmountInput'), preview=$('payFiatPreview');
+    if (!input || !preview) return;
+    const raw=input.value.trim(), sats=Number(raw);
+    const converted=!input.disabled && /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(sats)
+      ? fiat(sats) : null;
+    preview.hidden=converted===null;
+    preview.textContent=converted===null?'':`≈ ${converted}`;
+    preview.title=converted===null?'':walletText('wallet.current_value',{source:state.quote.source || ''});
+  }
   function amount(sats) {
     if (sats === null || sats === undefined) return '—';
     if (state.unit === 'fiat') return fiat(sats) || `${new Intl.NumberFormat(language()).format(sats)} sats`;
@@ -341,6 +352,7 @@
     }
   }
   function renderOverview() {
+    renderPayFiatPreview();
     const value = state.overview;
     const privateBalance=state.balanceHidden || state.collapsed;
     document.documentElement.dataset.walletHidden=state.balanceHidden?'1':'0';
@@ -414,6 +426,7 @@
     renderExplorerSettings();renderPendingReceipts();renderPendingDeposit();
   }
   function refresh(onlyBalance=false, force=false) {
+    renderPayFiatPreview();
     if (!state.backend) return Promise.resolve();
     const epoch = state.epoch, currency = state.currency, provider = state.provider;
     if(!force && refreshRequest?.balancePending && refreshRequest.epoch===epoch && refreshRequest.currency===currency && refreshRequest.provider===provider) return refreshRequest.promise;
@@ -660,6 +673,14 @@
             <button type="submit" id="receiveCreateBip353" data-i18n="receive.create_bip353"></button>
           </form>
         </details>
+        <aside class="small dnssecNotice" style="margin:10px 0;font-size:.85rem;line-height:1.45;">
+          <details>
+            <summary data-i18n="dnssec.notice.title" style="cursor:pointer;"></summary>
+            <div data-i18n="dnssec.notice.body"></div>
+            <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" style="color:#a476e0;" data-i18n="dnssec.notice.guide"></a>
+            <div style="font-size:.85em;margin-top:4px;" data-i18n="dnssec.notice.policy"></div>
+          </details>
+        </aside>
         <p class="receiveManagerShortcut"><a href="/app#aliasManagerTitle"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="receive.manage_aliases"></span></a></p>
       </section>
       <section id="receiveLnurlPanel" hidden>
@@ -724,6 +745,7 @@
     const select=id=>{
       for(const [button,panel] of options) {$(panel).hidden=button!==id;$(button).setAttribute('aria-pressed',String(button===id));}
       $('receiveBackend').hidden=id!=='receiveBolt11';$('walletDialogMessage').textContent='';
+      if(id==='receiveBolt12') void window.Bolt12DnssecNotice?.refresh(node);
     };
     for(const [button] of options) $(button).onclick=()=>select(button);
     select('receiveBolt11');
@@ -2391,6 +2413,7 @@
   }
   async function init() {
     if(!$('walletOverview')) return;
+    $('payAmountInput')?.addEventListener('input',renderPayFiatPreview);
     const requested=new URLSearchParams(window.location?.search || '');
     if(requested.get('view')==='onchain' && /^[a-f0-9]{64}$/.test(requested.get('event') || '')) void openNotification(requested.get('event'));
     const unit=stored('bolt12pay.wallet.unit'),currency=stored('bolt12pay.wallet.currency'),provider=stored('bolt12pay.wallet.provider');
@@ -2602,6 +2625,6 @@
       $('walletDialogMessage').textContent=error.message;
     }
   }
-  window.Bolt12Wallet={loadHistoryFiat, amount, identity,openNotification,renderLightningTransfer,openTarget};
+  window.Bolt12Wallet={loadHistoryFiat, amount, identity,openNotification,renderLightningTransfer,openTarget,renderPayFiatPreview};
   document.addEventListener('DOMContentLoaded',init);
 })();

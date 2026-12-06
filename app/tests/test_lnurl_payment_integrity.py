@@ -157,7 +157,7 @@ class PaymentPathTests(unittest.IsolatedAsyncioTestCase):
         self.phoenix_info = client.get_info
         self.checked = self.enterContext(patch.object(app.lightning_backends, 'checked_client', AsyncMock(return_value=(client, 'node'))))
         self.enterContext(patch.object(app.asyncio, 'to_thread', AsyncMock(side_effect=lambda fn, *args: fn(*args))))
-        self.bip353 = self.enterContext(patch.object(app, '_resolve_bip353_address', side_effect=HTTPException(404, 'no record')))
+        self.bip353 = self.enterContext(patch.object(app, '_resolve_payment_bip353_address', side_effect=HTTPException(404, 'no record')))
         self.normalized = self.enterContext(patch.object(app, '_normalize_offer_or_hrn', side_effect=HTTPException(404, 'no record')))
         self.offer = self.enterContext(patch.object(app, '_submit_lnd_offer', AsyncMock()))
         self.requests = []

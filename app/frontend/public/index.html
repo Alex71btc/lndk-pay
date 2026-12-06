@@ -9,12 +9,13 @@
   <script src="/assets/qr-dialog.js?rev=1"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.2"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=15"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=60"></script>
+  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=21"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=63"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
   <script src="/assets/shared-tools.js?rev=2"></script>
   <script src="/assets/shared-offer-tools.js?rev=3"></script>
+  <script defer src="/assets/dnssec-notice.js?rev=1"></script>
   <script
     src="/pwa-install.js?v=0.4.2"
     data-manifest="/pay.webmanifest"
@@ -718,7 +719,7 @@
         outline-offset: 2px;
       }
     </style>
-    <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=14" />
+    <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=15" />
     <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp5a3-icons2" />
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
@@ -844,6 +845,52 @@ protocol.custom-init=39</pre>
       <div id="setupBolt12AddressHint" class="hint" data-i18n="setup.bolt12_address_hint"></div>
       <div id="setupBip353Mismatch" class="hint" role="status" hidden style="color:#ff7b72;"></div>
       <div class="hint" data-i18n="setup.bip353_domain_change_hint"></div>
+      <aside class="hint dnssecNotice" data-dnssec-setup style="margin:10px 0;font-size:.85rem;line-height:1.45;">
+        <div data-dnssec-status role="status" hidden></div>
+        <details>
+          <summary data-i18n="dnssec.notice.title" style="cursor:pointer;"></summary>
+          <div data-i18n="dnssec.notice.body"></div>
+          <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" style="color:#a476e0;" data-i18n="dnssec.notice.guide"></a>
+          <div style="font-size:.85em;margin-top:4px;" data-i18n="dnssec.notice.policy"></div>
+        </details>
+      </aside>
+
+      <div style="margin:12px 0;">
+        <label class="label" style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="setupAllowUnsignedBip353" style="width:auto;margin:0;accent-color:var(--accent);" aria-describedby="setupUnsignedBip353Hint"> <span data-i18n="setup.dnssec.allow_unsigned"></span></label>
+        <div id="setupUnsignedBip353Hint" class="hint" data-i18n="setup.dnssec.allow_unsigned_hint"></div>
+      </div>
+
+      <form id="setupPrivacyForm" class="setupPrivacy setupAddressSettings" hidden>
+        <details>
+          <summary id="setupAddressSettingsTitle" data-i18n="privacy.section_title"></summary>
+        <fieldset aria-labelledby="setupAddressSettingsTitle">
+          <p class="hint" data-i18n="privacy.section_hint"></p>
+          <div id="setupWildcardSetting">
+            <label><input type="checkbox" name="lnurl_wildcard" aria-describedby="setupWildcardHint"><span data-i18n="privacy.wildcard"></span></label>
+            <p class="hint" id="setupWildcardHint" data-i18n="privacy.wildcard_hint"></p>
+          </div>
+          <label><input type="checkbox" name="public_listing"><span data-i18n="privacy.public_listing"></span></label>
+          <p class="hint" data-i18n="privacy.directory_hint"></p>
+          <label class="setupQrSwitch">
+            <input type="checkbox" role="switch" name="show_standard_receiving_qr" aria-describedby="setupStandardQrHint">
+            <span data-i18n="privacy.show_standard_qr"></span>
+          </label>
+          <p class="hint" id="setupStandardQrHint" data-i18n="privacy.show_standard_qr_hint"></p>
+          <div role="group" aria-label="Homepage payment targets" data-i18n-aria-label="privacy.homepage_targets" style="padding-left:12px;">
+            <div><label><input type="checkbox" name="show_standard_offer"><span data-i18n="privacy.show_standard_offer"></span></label></div>
+            <div><label><input type="checkbox" name="show_standard_bip353"><span data-i18n="privacy.show_standard_bip353"></span></label></div>
+            <div><label><input type="checkbox" name="show_standard_lnurl"><span data-i18n="privacy.show_standard_lnurl"></span></label></div>
+            <p class="hint" data-i18n="privacy.homepage_targets_hint"></p>
+          </div>
+          <div class="hint" data-i18n="privacy.direct_offer_hint"></div>
+          <p class="hint" id="setupDirectOfferStatus" data-i18n="privacy.direct_offer_none"></p>
+          <button type="button" class="secondary" id="setupCreateDirectOffer" data-i18n="privacy.direct_offer_create"></button>
+          <button type="button" class="secondary" id="setupRemoveDirectOffer" data-i18n="privacy.direct_offer_remove" hidden></button>
+          <p class="hint" data-i18n="privacy.separate_save_hint"></p>
+          <button type="submit" data-i18n="privacy.save"></button>
+        </fieldset>
+        </details>
+      </form>
 
 <div class="paymentModeLabel"
      data-i18n="setup.paymentModeTitle"></div>
@@ -902,23 +949,7 @@ protocol.custom-init=39</pre>
         <input id="setupLnurlBaseUrl" type="text" data-i18n-placeholder="setup.ph.lnurl_base_url" />
 
       </div>
-      
-      <form id="setupPrivacyForm" class="setupPrivacy" hidden>
-        <fieldset>
-          <div id="setupWildcardSetting">
-            <label><input type="checkbox" name="lnurl_wildcard" aria-describedby="setupWildcardHint"><span data-i18n="privacy.wildcard"></span></label>
-            <p class="hint" id="setupWildcardHint" data-i18n="privacy.wildcard_hint"></p>
-          </div>
-          <label><input type="checkbox" name="public_listing"><span data-i18n="privacy.public_listing"></span></label>
-          <p class="hint" data-i18n="privacy.directory_hint"></p>
-          <label class="setupQrSwitch">
-            <input type="checkbox" role="switch" name="show_standard_receiving_qr" aria-describedby="setupStandardQrHint">
-            <span data-i18n="privacy.show_standard_qr"></span>
-          </label>
-          <p class="hint" id="setupStandardQrHint" data-i18n="privacy.show_standard_qr_hint"></p>
-          <button type="submit" class="secondary" data-i18n="privacy.save"></button>
-        </fieldset>
-      </form>
+
       <label class="label" for="setupCurrentPassword" style="margin-top:14px;" data-i18n="setup.label.current_password"></label>
       <input id="setupCurrentPassword" type="password" autocomplete="current-password" data-i18n-placeholder="setup.ph.current_password" />
       <label class="label" for="setupPassword" style="margin-top:14px;" data-i18n="setup.label.password"></label>
@@ -1175,6 +1206,14 @@ protocol.custom-init=39</pre>
       <p class="hint managerAddressHint" data-i18n="manager.create_hint"></p>
     </div>
     <div id="aliasList" class="aliasList"></div>
+      <aside class="hint dnssecNotice" style="margin:10px 0;font-size:.85rem;line-height:1.45;">
+        <details>
+          <summary data-i18n="dnssec.notice.title" style="cursor:pointer;"></summary>
+          <div data-i18n="dnssec.notice.body"></div>
+          <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" style="color:#a476e0;" data-i18n="dnssec.notice.guide"></a>
+          <div style="font-size:.85em;margin-top:4px;" data-i18n="dnssec.notice.policy"></div>
+        </details>
+      </aside>
     <div class="managerAddressDetails">
       <details class="managerAddressDetail" id="managerStandardReceive">
         <summary id="managerStandardTitle" data-i18n="manager.standard_addresses"></summary>
@@ -1355,6 +1394,7 @@ function getCookie(name) {
     const payCard = document.getElementById('payCard');
     const setupBolt12Address = document.getElementById('setupBolt12Address');
     const setupBip353Domain = document.getElementById('setupBip353Domain');
+    const setupAllowUnsignedBip353 = document.getElementById('setupAllowUnsignedBip353');
     const setupBip353Examples = document.getElementById('setupBip353Examples');
     const setupBip353Mismatch = document.getElementById('setupBip353Mismatch');
     const setupLnurlAddress = document.getElementById('setupLnurlAddress');
@@ -2023,9 +2063,11 @@ function getCookie(name) {
         console.log('Setup config unavailable', e);
       }
       loadBip353SetupFields(configData);
+      setupAllowUnsignedBip353.checked = configData.allow_unsigned_bip353 === true;
       if (configData.address_privacy) {
         setPrivacyInputs(setupPrivacyForm, configData.address_privacy);
         setupPrivacyForm.hidden = false;
+        updateDirectOfferStatus(configData.public_standard_offer || {});
       }
       const receiving = configData.receiving_addresses || {};
       standardLnurlBinding = receiving.lnurl || {};
@@ -2110,6 +2152,7 @@ async function saveSetup() {
       reassign_public_receiving: publicReceivingUnassigned,
       public_bolt12_address: nextBolt12Address,
       bip353_base_domain: nextBip353Domain,
+      allow_unsigned_bip353: setupAllowUnsignedBip353.checked === true,
       payment_mode:
         document.querySelector(
           'input[name="paymentMode"]:checked'
@@ -2439,6 +2482,42 @@ function renderAliasList(items) {
     }
 
     const setupPrivacyForm = document.getElementById('setupPrivacyForm');
+    const setupCreateDirectOffer = document.getElementById('setupCreateDirectOffer');
+    const setupRemoveDirectOffer = document.getElementById('setupRemoveDirectOffer');
+    const setupDirectOfferStatus = document.getElementById('setupDirectOfferStatus');
+    function updateDirectOfferStatus(data) {
+      setLabel(setupDirectOfferStatus, data.configured
+        ? (data.available ? 'privacy.direct_offer_ready' : 'privacy.direct_offer_unavailable')
+        : 'privacy.direct_offer_none', {wallet: data.wallet || ''});
+      setupRemoveDirectOffer.hidden = !data.configured;
+    }
+    async function changeDirectOffer(action) {
+      const section = setupPrivacyForm.querySelector('fieldset');
+      if (section.disabled) return;
+      const backendId = window.LightningBackend?.id;
+      if (action === 'create' && !backendId) {
+        setStatus('backend.unavailable', 'error');
+        return;
+      }
+      if (!window.confirm(window.__t(action === 'create' ? 'privacy.direct_offer_confirm' : 'privacy.direct_offer_remove_confirm'))) return;
+      section.disabled = true;
+      try {
+        const response = await fetch('/api/receive/standard/direct-offer', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json', 'X-CSRF-Token':getCookie('csrf_token') || ''},
+          body: JSON.stringify({action, backend_id: backendId || null}),
+        });
+        if (!response.ok) throw translatedError('privacy.direct_offer_failed');
+        updateDirectOfferStatus(await readJsonOrThrow(response));
+        setStatus('privacy.saved');
+      } catch {
+        setStatus('privacy.direct_offer_failed', 'error');
+      } finally {
+        section.disabled = false;
+      }
+    }
+    setupCreateDirectOffer.addEventListener('click', () => changeDirectOffer('create'));
+    setupRemoveDirectOffer.addEventListener('click', () => changeDirectOffer('remove'));
     setupPrivacyForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const section = setupPrivacyForm.querySelector('fieldset');
@@ -3170,8 +3249,8 @@ logoutBtn?.addEventListener('click', async () => {
     });
     setupDnsMode.addEventListener('change', updateDnsModeUi);
     setupLnurlBaseDomain.addEventListener('input', updateDnsModeUi);
-    setupBolt12Address.addEventListener('input', () => updateBip353SetupUi());
-    setupBip353Domain.addEventListener('input', () => updateBip353SetupUi(true));
+    setupBolt12Address.addEventListener('input', () => { updateBip353SetupUi(); window.Bolt12DnssecNotice?.clearSetup(); });
+    setupBip353Domain.addEventListener('input', () => { updateBip353SetupUi(true); window.Bolt12DnssecNotice?.clearSetup(); });
     window.addEventListener('i18n:language-changed', () => updateBip353SetupUi());
     createInvoiceBtn.addEventListener('click', createInvoice);
     showInvoiceQrBtn.addEventListener('click', showInvoiceQr);

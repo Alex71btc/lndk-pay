@@ -76,7 +76,7 @@ class ExplicitAliasResolutionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(backend.asyncio, 'to_thread', inline),
-            patch.object(backend, '_new_resolver', return_value=resolver),
+            patch.object(backend.bip353_dnssec, 'resolve', side_effect=lambda address: backend.bip353_records.select_offer(resolver.resolve(address.split('@')[0] + '.user._bitcoin-payment.' + address.split('@')[1], 'TXT'))),
             patch.object(backend, '_fetch_lnurl_metadata_from_url', AsyncMock(return_value={
                 'callback': 'https://wallet.example.com/api/lnurl/callback/alice',
                 'minSendable': 21000, 'maxSendable': 21000,
@@ -89,3 +89,60 @@ class ExplicitAliasResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['lnurl']['min_sat'], 21)
         self.assertEqual(result['lnurl']['max_sat'], 21)
         resolver.resolve.assert_called_once_with('alice.user._bitcoin-payment.wallet.example.com', 'TXT')
+
+
+class DnsResponseParsingTests(unittest.TestCase):
+    def test_doh_ignores_unrelated_txt_owner(self):
+        import dns.message
+        import dns.rrset
+        import httpx
+        fqdn = 'alice.user._bitcoin-payment.example.com'
+
+        def reply(url, *, content, **kwargs):
+            query = dns.message.from_wire(content)
+            message = dns.message.make_response(query)
+            message.answer.append(dns.rrset.from_text('unrelated.example.com.', 30, 'IN', 'TXT',
+                                                       '"bitcoin:?lno=lno1qqqq"'))
+            return httpx.Response(200, content=message.to_wire(), request=httpx.Request('POST', url))
+
+        with patch.object(backend.httpx, 'post', side_effect=reply):
+            with self.assertRaises(backend.dns.resolver.NoAnswer):
+                backend._resolve_bip353_txt_via_doh(fqdn)
+
+    def test_doh_uses_only_txt_at_cname_target(self):
+        import dns.message
+        import dns.rrset
+        import httpx
+        fqdn = 'alice.user._bitcoin-payment.example.com'
+
+        def reply(url, *, content, **kwargs):
+            query = dns.message.from_wire(content)
+            message = dns.message.make_response(query)
+            message.answer.extend([
+                dns.rrset.from_text('unrelated.example.com.', 30, 'IN', 'TXT', '"bitcoin:?lno=lno1zzzz"'),
+                dns.rrset.from_text(query.question[0].name, 30, 'IN', 'CNAME', 'wallet.example.com.'),
+                dns.rrset.from_text('wallet.example.com.', 30, 'IN', 'TXT', '"bitcoin:?lno=lno1qqqq"'),
+            ])
+            return httpx.Response(200, content=message.to_wire(), request=httpx.Request('POST', url))
+
+        with patch.object(backend.httpx, 'post', side_effect=reply):
+            self.assertEqual(backend.bip353_records.select_offer(backend._resolve_bip353_txt_via_doh(fqdn)),
+                             'lno1qqqq')
+
+    def test_conflict_does_not_query_legacy_name(self):
+        from fastapi import HTTPException
+        records = [dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.TXT, value)
+                   for value in ('"bitcoin:?lno=lno1qqqq"', '"bitcoin:?lno=lno1zzzz"')]
+        with patch.object(backend, '_resolve_bip353_txt', return_value=records) as lookup:
+            with self.assertRaises(HTTPException) as raised:
+                backend._resolve_bip353_address('alice@example.com')
+            self.assertEqual(raised.exception.status_code, 409)
+            lookup.assert_called_once()
+
+    def test_resolver_failure_not_misclassified_as_missing_record(self):
+        from fastapi import HTTPException
+        with patch.object(backend, '_resolve_bip353_txt', side_effect=backend.dns.resolver.NoNameservers) as lookup:
+            with self.assertRaises(HTTPException) as raised:
+                backend._resolve_bip353_address('alice@example.com')
+            self.assertEqual(raised.exception.status_code, 502)
+            lookup.assert_called_once()

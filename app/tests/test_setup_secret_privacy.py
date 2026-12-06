@@ -72,6 +72,22 @@ class SetupSecretPrivacyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(after[key], before[key], key)
         self.assertEqual(after['lightning_backend']['phoenixd'], before['lightning_backend']['phoenixd'])
 
+    async def test_unsigned_bip353_policy_defaults_strict_and_persists_only_explicit_booleans(self):
+        headers = await self.login()
+        base = {'public_bolt12_address':'test@example.com', 'bip353_base_domain':'example.com',
+                'public_lnurl_address':'test@ln.example.com', 'dns_mode':'none'}
+        self.assertIs((await self.client.get('/api/setup/config')).json()['allow_unsigned_bip353'], False)
+        for supplied, expected in (({'allow_unsigned_bip353':True}, True), ({}, True),
+                                   ({'allow_unsigned_bip353':False}, False)):
+            response = await self.client.post('/api/setup/config', json={**base, **supplied}, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIs(config.load_config()['allow_unsigned_bip353'], expected)
+            self.assertIs((await self.client.get('/api/setup/config')).json()['allow_unsigned_bip353'], expected)
+        for malformed in ('true', 'false', 1, None):
+            response = await self.client.post('/api/setup/config', json={**base, 'allow_unsigned_bip353':malformed}, headers=headers)
+            self.assertEqual(response.status_code, 422)
+            self.assertIs(config.load_config()['allow_unsigned_bip353'], False)
+
     async def test_blank_or_missing_token_keeps_saved_token_and_explicit_replacement_works(self):
         headers = await self.login()
         payload = {'public_bolt12_address':'test@example.com', 'bip353_base_domain':'example.com',

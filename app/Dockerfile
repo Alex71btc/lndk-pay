@@ -9,6 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     build-essential \
     libsecp256k1-dev \
+    libunbound8 \
+    dns-root-data \
     autoconf \
     automake \
     libtool \
@@ -23,6 +25,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY VERSION /app/VERSION
 COPY backend ./backend
+# Offline build-time check: require the packaged root anchor and native validator.
+RUN python -c "from backend.bip353_dnssec import NativeResolver, ROOT_ANCHOR; NativeResolver(ROOT_ANCHOR).close()"
 COPY frontend ./frontend
 COPY assets /app/assets
 COPY defaults /app/defaults

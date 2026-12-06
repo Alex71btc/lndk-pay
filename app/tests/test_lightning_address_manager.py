@@ -8,6 +8,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import dns.rdata
+import dns.rdataclass
+import dns.rdatatype
 from fastapi import HTTPException
 
 from backend import app as owner, config, lightning_backends
@@ -16,6 +19,7 @@ from backend import app as owner, config, lightning_backends
 PHOENIX = "phoenixd-wp1"
 REQUIRE_PAY_AUTH = owner.require_pay_auth
 REQUIRE_CSRF = owner._require_csrf
+HOMEPAGE_DEFAULTS = {"show_standard_offer": True, "show_standard_bip353": True, "show_standard_lnurl": True}
 
 
 class AddressPrivacyUpgradeTests(unittest.TestCase):
@@ -26,7 +30,7 @@ class AddressPrivacyUpgradeTests(unittest.TestCase):
         self.enterContext(patch.object(config, "CONFIG_PATH", str(path)))
         self.enterContext(patch.object(owner, "LNURL_ALIAS_MODE", "open"))
         private_defaults = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": False}
-        self.assertEqual(owner._address_privacy(config.load_config()), private_defaults)
+        self.assertEqual(owner._address_privacy(config.load_config()), {**private_defaults, **HOMEPAGE_DEFAULTS})
         config.initialize_backend_lifecycle(str(defaults))
         self.assertEqual(json.loads(path.read_text())["address_privacy"], private_defaults)
 
@@ -37,7 +41,7 @@ class AddressPrivacyUpgradeTests(unittest.TestCase):
         config.initialize_backend_lifecycle(str(defaults))
         self.assertEqual(path.read_text(), content)
         self.assertEqual(owner._address_privacy(config.load_config()),
-                         {"public_listing": True, "lnurl_wildcard": True, "show_standard_receiving_qr": False})
+                         {"public_listing": True, "lnurl_wildcard": True, "show_standard_receiving_qr": False, **HOMEPAGE_DEFAULTS})
 
     def test_direct_start_relay_initialization_keeps_new_privacy_defaults(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -121,6 +125,75 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
             **changes,
         }
         return await self.client.post("/api/alias", json=payload)
+
+    async def test_own_dnssec_status_is_read_only_scoped_cached_and_fail_closed(self):
+        endpoint = "/api/bip353/dnssec-status"
+        with patch.object(owner, "_own_dnssec_status_cache", None), \
+             patch.object(owner, "_own_dnssec_status_busy", False), \
+             patch.object(owner.bip353_dnssec, "resolve", return_value="lno1qqqq") as resolver:
+            response = await self.client.get(endpoint + "?address=other@example.com")
+            self.assertEqual(response.json(), {"status": "secure"})
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertEqual((await self.client.get(endpoint)).json(), {"status": "secure"})
+            resolver.assert_called_once_with("standard@bip.example")
+            self.cfg["public_bolt12_address"] = "changed@bip.example"
+            for status in ("bogus", "insecure_unclassified", "missing", "unavailable"):
+                self.cfg["public_bolt12_address"] = status + "@bip.example"
+                resolver.side_effect = owner.bip353_dnssec.ResolutionError(status, "synthetic")
+                # underscores are allowed in the address user component.
+                self.assertEqual((await self.client.get(endpoint)).json(), {"status": status})
+            self.cfg["public_bolt12_address"] = "bolt12@pay.local"
+            calls = resolver.call_count
+            self.assertEqual((await self.client.get(endpoint)).json(), {"status": "not_configured"})
+            self.assertEqual(resolver.call_count, calls)
+        self.dns_publish.assert_not_awaited()
+        self.dns_upsert.assert_not_awaited()
+        self.offer.assert_not_awaited()
+
+    async def test_address_privacy_settings_are_independent_of_payment_mode(self):
+        for mode in ("compatibility", "privacy"):
+            self.cfg["payment_mode"] = mode
+            settings = {"lnurl_wildcard": False, "public_listing": False, "show_standard_receiving_qr": True}
+            response = await self.client.patch("/api/address-privacy", json=settings)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {**settings, **HOMEPAGE_DEFAULTS})
+            self.assertEqual(self.cfg["payment_mode"], mode)
+            self.assertEqual(self.cfg["address_privacy"], settings)
+
+    async def test_homepage_visibility_is_persisted_without_changing_payment_mode_or_dns(self):
+        direct = "lno1" + "q" * 80
+        self.cfg["public_standard_offer"] = {"offer": direct, "backend_id": lightning_backends.LND_ID}
+        with owner._db_conn() as conn:
+            conn.execute("INSERT INTO backend_objects VALUES (?, ?, ?)", ("offer", direct, lightning_backends.LND_ID))
+        settings = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": True,
+                    "show_standard_offer": True, "show_standard_bip353": False, "show_standard_lnurl": False}
+        for mode in ("compatibility", "privacy"):
+            self.cfg["payment_mode"] = mode
+            response = await self.client.patch("/api/address-privacy", json=settings)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), settings)
+            self.assertEqual(self.cfg["address_privacy"], settings)
+            self.assertEqual(self.cfg["payment_mode"], mode)
+            # Older clients omit the three new fields; retain the saved choices.
+            legacy = await self.client.patch("/api/address-privacy", json={"public_listing": False, "lnurl_wildcard": False})
+            self.assertEqual(legacy.json(), settings)
+            self.assertEqual((await self.client.get("/api/alias")).json()["address_privacy"], settings)
+            with patch.object(owner, "_resolve_bip353_address") as resolve:
+                for path in ("/", "/links"):
+                    page = (await self.client.get(path)).text
+                    self.assertIn(f'href="lightning:{direct}"', page)
+                    self.assertNotIn("standard@bip.example", page)
+                    self.assertNotIn("default@ln.example", page)
+                    self.assertNotIn("data-receive-protocol=", page)
+                resolve.assert_not_called()
+            for field in HOMEPAGE_DEFAULTS:
+                invalid = await self.client.patch("/api/address-privacy", json={**settings, field: "false"})
+                self.assertEqual(invalid.status_code, 422)
+                self.assertEqual(self.cfg["address_privacy"], settings)
+        self.dns_delete.assert_not_awaited()
+        self.dns_upsert.assert_not_awaited()
+        self.dns_publish.assert_not_awaited()
+        self.offer.assert_not_awaited()
 
     async def test_lnd_phoenix_and_dual_addresses_keep_their_original_wallet(self):
         self.cfg["dns_mode"] = "cloudflare"
@@ -286,11 +359,11 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get("/alias/private-tip")).status_code, 200 if public else 404)
 
         global_settings = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": False}
-        self.assertEqual((await self.client.patch("/api/address-privacy", json=global_settings)).json(), global_settings)
+        self.assertEqual((await self.client.patch("/api/address-privacy", json=global_settings)).json(), {**global_settings, **HOMEPAGE_DEFAULTS})
         self.assertNotIn("legacy@bip.example", (await self.client.get("/")).text)
         self.assertEqual((await self.client.get("/alias/legacy")).status_code, 200)
         self.assertIn("lno1legacy", (await self.client.get("/.well-known/bolt12-pay/legacy")).text)
-        self.assertEqual((await self.client.get("/api/alias")).json()["address_privacy"], global_settings)
+        self.assertEqual((await self.client.get("/api/alias")).json()["address_privacy"], {**global_settings, **HOMEPAGE_DEFAULTS})
         self.dns_delete.assert_not_awaited()
         self.dns_upsert.assert_not_awaited()
         self.dns_publish.assert_not_awaited()
@@ -340,7 +413,7 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
                         settings = {"public_listing": listing, "lnurl_wildcard": False,
                                     "show_standard_receiving_qr": standard}
                         saved = await self.client.patch("/api/address-privacy", json=settings)
-                        self.assertEqual(saved.json(), settings)
+                        self.assertEqual(saved.json(), {**settings, **HOMEPAGE_DEFAULTS})
                         for path in ("/", "/links"):
                             page = await self.client.get(path)
                             self.assertEqual(page.status_code, 200)
@@ -365,6 +438,91 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
         self.dns_lookup.assert_not_awaited()
         self.dns_upsert.assert_not_awaited()
         self.dns_publish.assert_not_awaited()
+
+    async def test_standalone_public_offer_does_not_require_domain_or_publish_private_history(self):
+        offer = "lno1" + "q" * 80
+        private_offer = "lno1" + "z" * 80
+        self.cfg.update(dns_mode="none", public_bolt12_address="bolt12@pay.local",
+                        public_lnurl_address="lnurl@pay.local", public_receiving_backend_id="unassigned",
+                        address_privacy={"public_listing": False, "lnurl_wildcard": False,
+                                         "show_standard_receiving_qr": False})
+        async def create_bound(payload, backend_id, cfg):
+            self.assertIsNone(payload.amount)
+            with owner._db_conn() as conn:
+                conn.execute("INSERT INTO backend_objects VALUES (?, ?, ?)", ("offer", offer, backend_id))
+            return owner.OfferResponse(offer=offer, raw_output="")
+        self.offer.side_effect = create_bound
+        with owner._db_conn() as conn:
+            conn.execute("INSERT INTO backend_objects VALUES (?, ?, ?)", ("offer", private_offer, lightning_backends.LND_ID))
+        with patch.object(owner, "_resolve_bip353_address", side_effect=AssertionError("Unexpected DNS")):
+            result = await self.client.post("/api/receive/standard/direct-offer", json={
+                "action": "create", "backend_id": lightning_backends.LND_ID,
+            })
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json(), {"configured": True, "available": True, "wallet": "LND"})
+            self.assertNotIn(offer, (await self.client.get("/")).text)
+            self.cfg["address_privacy"]["show_standard_receiving_qr"] = True
+            page = (await self.client.get("/")).text
+            self.assertIn(f'href="lightning:{offer}"', page)
+            self.assertNotIn(private_offer, page)
+            self.assertNotIn('data-receive-protocol=', page)
+            # Active wallet selection alone never rebinds the published offer.
+            self.cfg["lightning_backend"]["active"] = PHOENIX
+            self.assertIn(f'href="lightning:{offer}"', (await self.client.get("/")).text)
+            self.cfg["lightning_backend"]["lnd"]["enabled"] = False
+            self.assertNotIn(offer, (await self.client.get("/")).text)
+            self.cfg["lightning_backend"]["lnd"]["enabled"] = True
+            self.assertIn(offer, (await self.client.get("/")).text)
+            removed = await self.client.post("/api/receive/standard/direct-offer", json={"action": "remove"})
+            self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertNotIn(offer, (await self.client.get("/")).text)
+            self.assertIsNone(self.cfg["public_standard_offer"])
+        self.dns_lookup.assert_not_awaited()
+        self.dns_upsert.assert_not_awaited()
+        self.dns_publish.assert_not_awaited()
+
+    async def test_standalone_offer_is_first_and_requires_matching_local_owner(self):
+        direct, dns_offer = "lno1" + "q" * 80, "lno1" + "z" * 80
+        self.cfg["address_privacy"] = {"public_listing": False, "show_standard_receiving_qr": True}
+        self.cfg["public_standard_offer"] = {"offer": direct, "backend_id": PHOENIX}
+        with owner._db_conn() as conn:
+            conn.execute("INSERT INTO backend_objects VALUES (?, ?, ?)", ("offer", direct, PHOENIX))
+        with patch.object(owner, "_resolve_bip353_address", return_value=dns_offer):
+            page = (await self.client.get("/")).text
+            self.assertIn(f'href="lightning:{direct}"', page)
+            self.assertIn('data-receive-protocol="BOLT12 Offer"', page)
+            self.assertIn('data-receive-address="standard@bip.example"', page)
+            self.assertIn('data-receive-address="default@ln.example"', page)
+            self.assertNotIn(dns_offer, page)
+            self.cfg["public_standard_offer"]["backend_id"] = lightning_backends.LND_ID
+            page = (await self.client.get("/")).text
+            self.assertNotIn(direct, page)
+            self.assertIn('href="lightning:standard@bip.example"', page)
+
+    async def test_existing_managed_public_dns_offer_can_be_first_but_private_or_mismatched_offer_cannot(self):
+        offer = "lno1" + "q" * 80
+        private_offer = "lno1" + "z" * 80
+        self.cfg.update(dns_mode="cloudflare",
+                        cloudflare={"enabled": True, "zone_name": "bip.example", "zone_id": "zone", "api_token": "synthetic"},
+                        address_privacy={"public_listing": False, "show_standard_receiving_qr": True},
+                        bip353_publications=[{"dns_name": "standard.user._bitcoin-payment.bip.example",
+                                              "offer": offer, "backend_id": lightning_backends.LND_ID,
+                                              "zone_id": "zone"}])
+        with owner._db_conn() as conn:
+            for item in (offer, private_offer):
+                conn.execute("INSERT INTO backend_objects VALUES (?, ?, ?)", ("offer", item, lightning_backends.LND_ID))
+        with patch.object(owner, "_resolve_bip353_address", return_value=offer) as resolve:
+            page = (await self.client.get("/")).text
+            self.assertIn(f'href="lightning:{offer}"', page)
+            resolve.return_value = private_offer
+            page = (await self.client.get("/")).text
+            self.assertNotIn(private_offer, page)
+            self.assertNotIn(offer, page)
+            resolve.return_value = offer
+            self.cfg["public_standard_offer"] = None  # Explicit removal stays in effect.
+            page = (await self.client.get("/")).text
+            self.assertNotIn(offer, page)
+            self.assertIn('href="lightning:standard@bip.example"', page)
 
     async def test_homepage_lnurl_only_follows_its_available_bound_wallet(self):
         self.cfg["address_privacy"] = {
@@ -436,14 +594,18 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
         self.cfg["address_privacy"] = {
             "public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": True,
         }
-        records = ['"bitcoin:?lno=lno1qqqqqqq"', '"bitcoin:?lno=lno1zzzzzzz"']
+        records = [dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.TXT, value)
+                   for value in ('"bitcoin:?lno=lno1qqqqqqq"', '"bitcoin:?lno=lno1zzzzzzz"')]
         with patch.object(owner, "_resolve_bip353_txt", return_value=records):
             page = (await self.client.get("/")).text
             self.assertIn('href="lightning:default@ln.example"', page)
             self.assertNotIn('data-copy-address="standard@bip.example"', page)
             for offer in ("lno1qqqqqqq", "lno1zzzzzzz"):
                 self.assertNotIn(offer, page)
-            self.assertEqual(owner._resolve_bip353_address("standard@bip.example"), "lno1qqqqqqq")
+            for kwargs in ({}, {"require_unique": False}, {"require_unique": True}):
+                with self.assertRaises(HTTPException) as raised:
+                    owner._resolve_bip353_address("standard@bip.example", **kwargs)
+                self.assertEqual(raised.exception.status_code, 409)
 
     async def test_homepage_shows_one_address_when_both_protocols_use_it(self):
         self.cfg["address_privacy"] = {

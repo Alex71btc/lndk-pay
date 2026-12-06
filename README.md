@@ -371,6 +371,91 @@ Many setup issues are caused by confusion between:
 
 ---
 
+## DNSSEC setup for BIP353 addresses
+
+DNSSEC protects Bitcoin payment addresses against manipulation of DNS records. It
+is required by the [BIP353 standard](https://bips.dev/353/) for authenticated
+payment address resolution. Direct BOLT12 offers (`lno1…`) work without DNSSEC,
+a domain or Cloudflare. BOLT11 invoices and LNURL do not require BIP353 DNSSEC
+validation either.
+
+For a domain-independent receiving page, open Setup in the Lightning Address
+Manager, create a public BOLT12 offer with the selected wallet, and enable the
+standard receiving QR. The homepage prefers that offer; available BIP353 and
+LNURL addresses remain selectable by default. In **Address and homepage settings**,
+you can choose which of the three payment targets appear on the homepage. For an
+offer-only homepage, enable BOLT12 Offer, disable BIP353 and LNURL, and disable
+the public address directory. These display settings are independent of the
+payment mode; LNURL remains unavailable in Privacy mode. Hiding an address does
+not delete DNS records, change protocol discovery APIs or disable payments.
+If both protocols use the same address, displaying either one reveals that address.
+Private generated offers are not automatically published. Removing the public offer
+from the homepage does not revoke copies already shared with others.
+
+### Enable DNSSEC in three steps
+
+1. Enable DNSSEC at the provider that hosts your authoritative DNS zone.
+2. If your registrar and DNS provider are different companies, follow their
+   instructions to publish the DS (Delegation Signer) record supplied by your DNS
+   provider at your registrar. Do not add a DS record to your own zone in place
+   of the parent-zone delegation. Some registrars handle this step automatically.
+3. Check that the entire chain of trust is valid using [DNSViz](https://dnsviz.net/).
+   Allow time for DNS changes to propagate, then check your BIP353 payment record.
+
+Setup also checks DNSSEC for your saved standard BIP353 payment address. A
+verified status is informational: it does not prove that every alias or receiving
+wallet is reachable. Outgoing payment validation always runs independently.
+
+Strict DNSSEC validation is the default for new and existing installations.
+In Setup, **Allow unsigned BIP353 addresses (not recommended)** permits an
+outgoing payment only when the recipient domain itself has an exact,
+strongly authenticated unsigned delegation, and the original TXT owner
+contains a unique supported offer. The offer itself is **not authenticated**.
+Verify it independently with the recipient and explicitly confirm each
+payment. BOLT12 Pay re-resolves the address and refuses a changed offer.
+This exception is not BIP353-compliant authentication. Bogus, unavailable,
+ambiguous, unsigned alias and unproven (including covering NSEC3 Opt-Out)
+responses remain blocked; some genuinely unsigned domains will therefore
+still be unsupported. No automatic LNURL downgrade is performed. The option
+is independent of Compatibility/Privacy receiving mode and cannot change
+other wallets' DNSSEC requirements for receiving payments.
+
+### Cloudflare with an external domain registrar
+
+In the Cloudflare dashboard, select your domain and open **DNS → Settings →
+DNSSEC**. Enable DNSSEC and follow the instructions for establishing the chain
+of trust with your registrar.
+
+**Using IONOS with Cloudflare?** Contact IONOS customer support to register the
+DS record supplied by Cloudflare. See the [official instructions for external
+nameservers](https://www.ionos.co.uk/help/domains/using-your-own-name-servers/dnssec-with-external-name-servers/).
+
+### Provider-specific instructions
+
+| Provider | Official documentation |
+|---|---|
+| Cloudflare | [DNSSEC setup](https://developers.cloudflare.com/dns/dnssec/) |
+| Cloudflare Registrar | [Enable DNSSEC](https://developers.cloudflare.com/registrar/get-started/enable-dnssec/) |
+| IONOS | [DNSSEC setup](https://www.ionos.co.uk/help/domains/dns-pro/setting-up-and-managing-dnssec/) · [External nameservers](https://www.ionos.co.uk/help/domains/using-your-own-name-servers/dnssec-with-external-name-servers/) |
+| INWX | [DNSSEC setup](https://kb.inwx.com/en-us/3-nameserver/131-wie-richte-ich-dnssec-fur-meine-domain-ein) |
+| Namecheap | [DNSSEC with custom DNS](https://www.namecheap.com/support/knowledgebase/article.aspx/9722/2232/managing-dnssec-for-domains-pointed-to-custom-dns/) |
+| GoDaddy | [Register a DS record](https://www.godaddy.com/help/add-a-ds-record-23865) |
+| OVHcloud | [DNSSEC setup](https://docs.ovhcloud.com/en/guides/web-cloud/domains/dns-dnssec) |
+| Porkbun | [Hosted DNSSEC](https://kb.porkbun.com/article/216-how-to-enable-porkbuns-cloudflare-dnssec) · [External nameservers](https://kb.porkbun.com/article/93-how-to-install-dnssec) |
+| Amazon Route 53 | [Enable DNSSEC signing](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-configuring-dnssec-enable-signing.html) |
+
+Availability may depend on your domain extension and hosting plan. When changing
+DNS providers or nameservers, follow their DNSSEC migration instructions to avoid
+DNS resolution failures.
+
+BOLT12 Pay validates outgoing BIP353 payments locally. Enabling DNSSEC at your
+DNS provider protects your own published BIP353 addresses; your local payment
+validation settings cannot change another wallet's validation requirements.
+If your provider does not support DNSSEC, you can still share direct BOLT12
+offers or use LNURL independently.
+
+---
+
 ## Recommended Setup (Simple)
 
 BOLT12 Pay can serve both BIP353 and LNURL from the same domain.
@@ -378,7 +463,8 @@ BOLT12 Pay can serve both BIP353 and LNURL from the same domain.
 When an address entered in the Pay console resolves through both BIP353/BOLT12
 and LNURL, its preview marks BOLT12 as available and the console asks which
 payment method to use before starting the payment. Addresses with only one
-available method continue automatically.
+available method can continue automatically, except that a DNSSEC validation
+failure requires an explicit LNURL selection if LNURL is available.
 
 For most users this is the recommended configuration:
 

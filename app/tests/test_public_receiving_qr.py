@@ -99,6 +99,55 @@ class PublicReceivingCardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('receive.copy_hint',card)
                 self.assertNotIn('onclick=',card)
 
+    async def test_visibility_choices_remove_hidden_targets_before_rendering(self):
+        from itertools import product
+        direct = "lno1" + "q" * 80
+        privacy = self.cfg["address_privacy"]
+        self.cfg["public_standard_offer"] = {"offer": direct, "backend_id": "lnd"}
+        with patch.object(owner, "_public_standard_offer", return_value=direct):
+            for show_offer, show_bip353, show_lnurl in product((False, True), repeat=3):
+                with self.subTest(offer=show_offer, bip353=show_bip353, lnurl=show_lnurl):
+                    privacy.update(show_standard_offer=show_offer, show_standard_bip353=show_bip353,
+                                   show_standard_lnurl=show_lnurl)
+                    self.resolve.reset_mock(); self.binding.reset_mock(); self.render.reset_mock()
+                    card = await owner._public_standard_receiving_card(self.cfg)
+                    expected = [value for enabled, value in zip(
+                        (show_offer, show_bip353, show_lnurl),
+                        (direct, "standard@bip.example", "default@ln.example")) if enabled]
+                    self.assertEqual([call.args[0] for call in self.render.call_args_list], expected)
+                    self.assertEqual(self.resolve.call_count, int(show_bip353))
+                    self.assertEqual(self.binding.call_count, int(show_lnurl))
+                    for value in (direct, "standard@bip.example", "default@ln.example"):
+                        self.assertEqual(value in card, value in expected)
+                    if expected:
+                        parsed = CardParser(card)
+                        self.assertEqual(parsed.ids["landingReceiveWallet"]["href"], "lightning:" + expected[0])
+                        self.assertEqual(len(parsed.choices), len(expected) if len(expected) > 1 else 0)
+                    else:
+                        self.assertEqual(card, "")
+            privacy["show_standard_receiving_qr"] = False
+            self.resolve.reset_mock(); self.binding.reset_mock(); self.render.reset_mock()
+            self.assertEqual(await owner._public_standard_receiving_card(self.cfg), "")
+            self.resolve.assert_not_called(); self.binding.assert_not_called(); self.render.assert_not_called()
+
+    async def test_shared_address_respects_each_protocol_selection(self):
+        shared = self.cfg["public_bolt12_address"] = self.cfg["public_lnurl_address"] = "shared@pay.example"
+        privacy = self.cfg["address_privacy"]
+        privacy.update(show_standard_offer=False, show_standard_bip353=False, show_standard_lnurl=True)
+        card = await owner._public_standard_receiving_card(self.cfg)
+        self.assertIn(">LNURL<", card)
+        self.assertNotIn(">BIP353", card)
+        self.assertIn(shared, card)
+        privacy.update(show_standard_bip353=True, show_standard_lnurl=False)
+        card = await owner._public_standard_receiving_card(self.cfg)
+        self.assertIn(">BIP353<", card)
+        self.assertNotIn("BIP353 · LNURL", card)
+        privacy.update(show_standard_lnurl=True)
+        self.binding.return_value = ({"available": False}, None)
+        card = await owner._public_standard_receiving_card(self.cfg)
+        self.assertIn(">BIP353<", card)
+        self.assertNotIn("BIP353 · LNURL", card)
+
     async def test_selector_clipboard_and_transient_confirmation_run_the_real_landing_script(self):
         page=await owner.public_index_page(Request({'type':'http','headers':[]}))
         html=page.body.decode();parsed=CardParser(html)
@@ -108,11 +157,45 @@ class PublicReceivingCardTests(unittest.IsolatedAsyncioTestCase):
         result=subprocess.run(['node',str(harness)],input=json.dumps(fixture),capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
 
+    async def test_abbreviated_offer_keeps_full_qr_wallet_and_clipboard_payload(self):
+        offer = "lno1" + "q" * 70 + "z" * 10
+        with patch.object(owner, "_public_standard_offer", return_value=offer):
+            page = await owner.public_index_page(Request({'type':'http','headers':[]}))
+        html = page.body.decode(); parsed = CardParser(html)
+        self.assertIn(offer[:30] + "..." + "</button>", html)
+        self.assertEqual(parsed.ids['landingReceiveCard']['data-offer'], 'true')
+        self.assertNotIn('hidden', parsed.ids['landingReceiveExpand'])
+        self.assertEqual(parsed.ids['landingReceiveAddress']['data-copy-address'], offer)
+        self.assertEqual(parsed.ids['landingReceiveCopyQr']['data-copy-address'], offer)
+        self.assertEqual(parsed.ids['landingReceiveWallet']['href'], 'lightning:' + offer)
+        self.assertEqual(self.render.call_args_list[0].args[0], offer)
+        script = next(code for code in re.findall(r'<script>([\s\S]*?)</script>', html) if 'copyLandingText' in code)
+        fixture = {'script':script,'nodes':parsed.ids,'choices':parsed.choices}
+        result = subprocess.run(['node',str(Path(__file__).with_name('public_receiving_ui.cjs'))],
+                                input=json.dumps(fixture),capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    async def test_standalone_offer_without_domain_can_enlarge_qr(self):
+        offer = "lno1" + "q" * 800
+        self.cfg["public_bolt12_address"] = ""
+        self.cfg["public_lnurl_address"] = ""
+        with patch.object(owner, "PUBLIC_BIP353_ADDRESS", ""), patch.object(owner, "PUBLIC_LNURL_ADDRESS", ""), patch.object(owner, "_public_standard_offer", return_value=offer):
+            page = await owner.public_index_page(Request({'type':'http','headers':[]}))
+        html = page.body.decode(); parsed = CardParser(html)
+        self.assertEqual(parsed.choices, [])
+        self.assertEqual(parsed.ids['landingReceiveCard']['data-offer'], 'true')
+        self.assertNotIn('hidden', parsed.ids['landingReceiveExpand'])
+        script = next(code for code in re.findall(r'<script>([\s\S]*?)</script>', html) if 'copyLandingText' in code)
+        fixture = {'script':script,'nodes':parsed.ids,'choices':parsed.choices}
+        result = subprocess.run(['node',str(Path(__file__).with_name('public_receiving_ui.cjs'))],
+                                input=json.dumps(fixture),capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_all_five_languages_keep_existing_copy_feedback_and_accessible_protocol_label(self):
         root=Path(__file__).resolve().parents[1]
         for lang in ('en','de','fr','es','pl'):
             catalog=json.loads((root/'i18n/landing'/f'{lang}.json').read_text())
-            for key in ('action.copy_address','receive.protocol','receive.qr','receive.wallet','toast.address_copied','error.copy'):
+            for key in ('action.copy_address','receive.protocol','receive.qr','receive.wallet','receive.enlarge_qr','receive.reduce_qr','toast.address_copied','error.copy'):
                 self.assertTrue(catalog[key])
 
     def test_public_address_payloads_reenter_existing_web_scanner_and_wallet_link_parser(self):

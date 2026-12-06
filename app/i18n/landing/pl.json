@@ -27,5 +27,7 @@
   "receive.qr": "QR domyślnego adresu do odbioru",
   "receive.title": "Domyślne adresy do odbioru",
   "receive.wallet": "Otwórz w portfelu",
-  "toast.address_copied": "Skopiowano adres."
+  "toast.address_copied": "Skopiowano adres.",
+  "receive.enlarge_qr": "Powiększ QR",
+  "receive.reduce_qr": "Zmniejsz QR"
 }

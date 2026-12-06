@@ -144,6 +144,9 @@
 .managerPage :is(button, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .managerAddressFooter { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; }
 .managerAddressHint { flex: 1 1 280px; margin: 0; font-size: .86rem; line-height: 1.4; }
+.setupAddressSettings { margin: 14px 0; border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+.setupAddressSettings summary { cursor: pointer; font-weight: 650; }
+.setupAddressSettings fieldset { min-width: 0; }
 .setupPrivacy fieldset { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .setupPrivacy label, .aliasPrivacySwitch {
   display: inline-flex; align-items: center; gap: 8px; font-size: .88rem; cursor: pointer;

@@ -269,6 +269,8 @@ def _metadata_plan(cfg, nwc, backend_id, history_aliases, key=None):
     result['pending_zaps'] = {name: item for name, item in zaps.items() if _owner(item) != backend_id}
     result['bip353_publications'] = [item for item in result.get('bip353_publications', [])
                                     if _owner(item) != backend_id]
+    if result.get('public_standard_offer') is not None and _owner(result['public_standard_offer']) == backend_id:
+        result['public_standard_offer'] = None
     if result.get('public_receiving_backend_id') == backend_id:
         old_address = result.get('public_bolt12_address') or ''
         names.update(_alias_name(result.get(name)) for name in ('public_bolt12_address','public_lnurl_address'))

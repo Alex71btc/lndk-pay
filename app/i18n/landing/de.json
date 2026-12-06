@@ -27,5 +27,7 @@
   "receive.qr": "QR der Standard-Empfangsadresse",
   "receive.title": "Standard-Empfangsadressen",
   "receive.wallet": "Mit Wallet öffnen",
-  "toast.address_copied": "Adresse kopiert."
+  "toast.address_copied": "Adresse kopiert.",
+  "receive.enlarge_qr": "QR vergrößern",
+  "receive.reduce_qr": "QR verkleinern"
 }

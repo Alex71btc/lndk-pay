@@ -18,6 +18,7 @@ async function exercise(mode) {
   const nodes = Object.fromEntries(Object.entries(fixture.nodes).map(([id, attrs]) => [id, makeNode(attrs)]));
   const choices = fixture.choices.map(makeNode);
   const qr = nodes.landingReceiveCopyQr, text = nodes.landingReceiveAddress;
+  const card = nodes.landingReceiveCard, expand = nodes.landingReceiveExpand;
   const document = {
     get activeElement() { return active; },
     getElementById(id) { return nodes[id] || null; },
@@ -51,12 +52,42 @@ async function exercise(mode) {
     clearTimeout() {}, alert() { throw Error('unexpected alert'); },
   });
   handlers.load();
+  if (!choices.length) {
+    assert.equal(card.dataset.offer, 'true');
+    const original = qr.dataset.copyAddress;
+    const originalQr = nodes.landingReceiveQr.src;
+    expand.click();
+    assert.equal(card.dataset.expanded, 'true');
+    assert.equal(expand.attrs['aria-pressed'], 'true');
+    assert.equal(nodes.landingReceiveQr.src, originalQr);
+    assert.equal(text.dataset.copyAddress, original);
+    assert.equal(nodes.landingReceiveWallet.attrs.href, 'lightning:' + original);
+    expand.click();
+    assert.equal(card.dataset.expanded, 'false');
+    return;
+  }
   assert.equal(qr.dataset.copyAddress, choices[0].dataset.receiveAddress);
   assert.equal(nodes.landingReceiveWallet.attrs.href, 'lightning:' + choices[0].dataset.receiveAddress);
   for (const choice of [choices[1], choices[0], choices[1]]) {
     choice.focus();choice.click();
     const address = choice.dataset.receiveAddress;
-    assert.equal(text.textContent, address);
+    const displayed = /^lno1/i.test(address) && address.length > 40 ? address.slice(0,30) + "..." : address;
+    assert.equal(text.textContent, displayed);
+    const isOffer = /^lno1/i.test(address);
+    assert.equal(card.dataset.offer, String(isOffer));
+    assert.equal(expand.hidden, !isOffer);
+    assert.equal(card.dataset.expanded, 'false');
+    if (isOffer) {
+      expand.click();
+      assert.equal(card.dataset.expanded, 'true');
+      assert.equal(expand.attrs['aria-pressed'], 'true');
+      assert.equal(expand.textContent, 'receive.reduce_qr');
+      assert.equal(nodes.landingReceiveQr.src, choice.dataset.receiveQr);
+      expand.click();
+      assert.equal(card.dataset.expanded, 'false');
+      assert.equal(expand.textContent, 'receive.enlarge_qr');
+      expand.click(); // Next protocol change resets the enlargement.
+    }
     assert.equal(text.dataset.copyAddress, address);
     assert.equal(qr.dataset.copyAddress, address);
     assert.equal(nodes.landingReceiveQr.src, choice.dataset.receiveQr);

@@ -178,6 +178,9 @@ class OfflineCleanupTests(unittest.TestCase):
     def read(self,path): return json.loads(path.read_text())
 
     def test_schedule_is_nondestructive_and_startup_purges_lnd(self):
+        direct_cfg = self.read(self.cfg)
+        direct_cfg['public_standard_offer'] = {'offer': 'lno1qqqqq', 'backend_id': LND}
+        self.cfg.write_text(json.dumps(direct_cfg))
         before=(self.cfg.read_bytes(),self.nwc.read_bytes(),self.db.read_bytes())
         self.store.schedule(LND)
         self.assertEqual(before,(self.cfg.read_bytes(),self.nwc.read_bytes(),self.db.read_bytes()))
@@ -190,6 +193,7 @@ class OfflineCleanupTests(unittest.TestCase):
         self.assertEqual(cfg['lightning_backend']['phoenixd']['password'],'other-secret')
         self.assertEqual(cfg['public_receiving_backend_id'],cleanup.UNASSIGNED)
         self.assertEqual(cfg['public_bolt12_address'],'')
+        self.assertIsNone(cfg['public_standard_offer'])
         self.assertEqual(cfg['bip353_base_domain'],'pay.example')
         self.assertEqual(set(cfg['aliases']),{'other-alias'})
         self.assertEqual(set(cfg['pending_zaps']),{'other-zap'})
@@ -209,10 +213,12 @@ class OfflineCleanupTests(unittest.TestCase):
         cfg['lightning_backend']['lnd'].update(removed=False, enabled=True, access_requested=True)
         cfg['lightning_backend']['phoenixd']=None
         cfg['lightning_backend']['detached_phoenixd']={'othernode':PHOENIX}
+        cfg['public_standard_offer']={'offer':'lno1qqqqq','backend_id':LND}
         self.cfg.write_text(json.dumps(cfg))
         self.store.schedule(PHOENIX); self.store.apply_at_startup()
         after=self.read(self.cfg)
         self.assertEqual(after['public_bolt12_address'],'old@pay.example')
+        self.assertEqual(after['public_standard_offer'],cfg['public_standard_offer'])
         self.assertEqual(after['lightning_backend']['lnd'],cfg['lightning_backend']['lnd'])
         self.assertEqual(set(after['aliases']),{'old-alias'})
         self.assertEqual(after['lightning_backend']['detached_phoenixd'],{})

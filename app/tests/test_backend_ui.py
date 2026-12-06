@@ -389,6 +389,63 @@ assert.equal(aliasLabel.children.filter(node=>node.dataset?.lightningBackendSwit
 current.phoenixd.paused=true;render();assert.equal(aliasLabel.hidden,true);
 ''')
 
+    def test_dnssec_failure_requires_explicit_lnurl_choice(self):
+        source = (APP/'frontend/admin/index.html').read_text()
+        function = source[source.index('      async function resolveAddressPaymentMethod('):
+                          source.index('      chooseBolt12MethodBtn?.addEventListener(')]
+        run("""
+const assert = require('node:assert/strict');
+const window = {__t: key => key};
+let response = {available_methods:['lnurl'], bolt12:{requires_explicit_lnurl:true}};
+const fetch = async () => response;
+const readJsonOrThrow = async r => r;
+const setStatus = () => {};
+let choices = [];
+const choosePaymentMethod = async (target, only) => {choices.push([target, only]); return '';};
+""" + function + """
+(async () => {
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com'), '');
+  assert.deepEqual(choices, [['alice@example.com', true]]);
+  response.bolt12.requires_explicit_lnurl=false;
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com'), 'lnurl');
+  assert.equal(choices.length, 1);
+})().catch(error => {console.error(error); process.exitCode=1;});
+""")
+
+    def test_unsigned_bip353_requires_explicit_confirmation_for_exact_offer(self):
+        source = (APP/'frontend/admin/index.html').read_text()
+        function = source[source.index('      async function resolveAddressPaymentMethod('):
+                          source.index('      chooseBolt12MethodBtn?.addEventListener(')]
+        run("""
+const assert = require('node:assert/strict');
+const context = {backend_id:'lnd-default',amount_sat:21,payer_note:'test'};
+const token = 'a'.repeat(43), offer = 'lno1qqqq';
+let response = {available_methods:['bolt12'],bolt12:{resolved_offer:offer,requires_unsigned_confirmation:true,unsigned_confirmation:token}};
+let confirmed = false, warnings = [], requests = [], choice='bolt12';
+const window = {__t:(key, params)=>({key,params}),confirm: warning=>{warnings.push(warning);return confirmed;}};
+const fetch = async (path, params) => {requests.push(JSON.parse(params.body));return response;};
+const readJsonOrThrow = async r=>r;
+const setStatus = ()=>{};
+const choosePaymentMethod = async ()=>choice;
+""" + function + """
+(async()=>{
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context),'');
+  assert.deepEqual(warnings[0],{key:'pay.method.unsigned_confirm',params:{address:'alice@example.com',amount:21,wallet:'lnd-default',offer}});
+  assert.deepEqual(requests[0],{target:'alice@example.com',...context});
+  confirmed=true;
+  assert.deepEqual(await resolveAddressPaymentMethod('alice@example.com',context),{method:'bolt12',unsigned_confirmation:token});
+  delete response.bolt12.unsigned_confirmation;
+  await assert.rejects(resolveAddressPaymentMethod('alice@example.com',context));
+  response.bolt12.unsigned_confirmation=token;
+  response.available_methods=['bolt12','lnurl'];choice='lnurl';
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context),'lnurl');
+  assert.equal(warnings.length,2);
+  response.bolt12.requires_unsigned_confirmation=false;choice='bolt12';
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context),'bolt12');
+  assert.equal(warnings.length,2);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+""")
+
     def test_address_flow_does_not_post_with_missing_or_changed_backend(self):
         source = (APP/'frontend/admin/index.html').read_text()
         function = source[source.index('      async function payAddressFlow()'):
@@ -437,6 +494,11 @@ const formatSats = value => value;
   await payment;
   assert.equal(posts[0].backend_id, 'phoenixd-test');
   assert.equal(posts[0].amount_sat, 21);
+  const unsigned=payAddressFlow();
+  resolveMethod({method:'bolt12',unsigned_confirmation:'a'.repeat(43)});
+  await unsigned;
+  assert.equal(posts[1].unsigned_confirmation,'a'.repeat(43));
+  assert.equal(posts[1].payment_method,'bolt12');
 })().catch(error => {console.error(error); process.exitCode=1;});
 ''')
 
