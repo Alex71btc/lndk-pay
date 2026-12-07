@@ -235,6 +235,22 @@ until Umbrel recreates the container.
 
 When Cloudflare automation asks for the **Zone Domain**, enter the root domain, for example `yourdomain.com` — not `pay.yourdomain.com`.
 
+### Reverse proxy client identity
+
+Forwarded client IP headers are ignored by default. Requests through the same
+unconfigured proxy share rate limits. Advanced operators can configure exact,
+verified proxy IPs using `BOLT12_PAY_TRUSTED_PROXIES`; never trust a shared bridge
+or arbitrary private network. See the [trusted proxy deployment notes](docs/wp6.4a-trusted-proxy.md).
+
+The HTTPS hostname already configured as the Lightning Address base URL in
+Setup automatically requires Secure cookies when the ingress preserves Host.
+Other local HTTP hostnames remain usable. Use HTTPS redirects at the public
+edge. For HTTPS-only deployments, `PAY_UI_COOKIE_SECURE=true` protects all
+hostnames. Native HTTPS is detected automatically. Mixed HTTP/HTTPS on the
+same hostname still requires a verified scheme proxy; never trust arbitrary
+forwarded headers. See the [cookie security deployment notes](docs/wp6.4b-cookie-security.md).
+
+
 ## Cloudflare Tunnel on UmbrelOS 2.0
 
 Use Umbrel's HTTPS origin and keep certificate verification enabled. The Umbrel CA certificate only needs to be available to the **Cloudflare Tunnel app** for this setup. You do not need to install it on every device that opens your public domain or an Alias page; visitors receive the normal public Cloudflare certificate.

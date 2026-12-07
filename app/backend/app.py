@@ -11,6 +11,7 @@ import subprocess
 import secrets
 import time
 import tempfile
+from threading import RLock
 from contextlib import asynccontextmanager
 import hmac
 import struct
@@ -43,7 +44,7 @@ from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, save_config
-from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, lnurl_pay, bip353_records, bip353_dnssec
+from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
 from backend.bitcoin_wallet import MAX_MONEY
 from backend.payment_outcomes import PaymentRejected
@@ -124,52 +125,89 @@ LOGIN_MAX_FAILED_ATTEMPTS = int(os.getenv("LOGIN_MAX_FAILED_ATTEMPTS", "5"))
 LOGIN_LOCKOUT_SECONDS = int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900"))
 LOGIN_FAILURE_DELAY_MS = int(os.getenv("LOGIN_FAILURE_DELAY_MS", "1200"))
 
+# Rate-limit state is shared by sync worker threads and async handlers.
+# Retain active entries rather than evicting them on attacker-controlled churn.
+_RATE_LIMIT_LOCK = RLock()
+_LOGIN_MAX_KEYS = 4096
+_CLOUDFLARE_MAX_KEYS = 4096
+_PUBLIC_ALIAS_MAX_KEYS = 8192
+_TRUSTED_PROXIES = client_identity.parse_trusted_proxies(
+    os.getenv("BOLT12_PAY_TRUSTED_PROXIES", "")
+)
+# Trusting client identity does not implicitly authorize scheme headers.
+_TRUSTED_SCHEME_PROXIES = client_identity.parse_trusted_proxies(
+    os.getenv("BOLT12_PAY_TRUSTED_SCHEME_PROXIES", ""),
+    setting="BOLT12_PAY_TRUSTED_SCHEME_PROXIES",
+)
 _LOGIN_FAILURES: dict[str, list[float]] = {}
 _LOGIN_LOCKOUTS: dict[str, float] = {}
 
+
 def _client_ip(request: StarletteRequest) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+    return client_identity.client_ip(request, _TRUSTED_PROXIES)
+
+
+def _prune_attempts(state: dict[str, list[float]], now: float, window: int) -> None:
+    for key, attempts in list(state.items()):
+        active = [ts for ts in attempts if now - ts <= window]
+        if active:
+            state[key] = active
+        else:
+            state.pop(key, None)
+
 
 def _prune_login_state(now: float) -> None:
-    expired_lockouts = [ip for ip, until in _LOGIN_LOCKOUTS.items() if until <= now]
-    for ip in expired_lockouts:
-        _LOGIN_LOCKOUTS.pop(ip, None)
+    for ip, until in list(_LOGIN_LOCKOUTS.items()):
+        if until <= now:
+            _LOGIN_LOCKOUTS.pop(ip, None)
+    _prune_attempts(_LOGIN_FAILURES, now, LOGIN_RATE_LIMIT_WINDOW_SECONDS)
 
-    for ip in list(_LOGIN_FAILURES.keys()):
-        attempts = _LOGIN_FAILURES.get(ip, [])
-        attempts = [ts for ts in attempts if (now - ts) <= LOGIN_RATE_LIMIT_WINDOW_SECONDS]
-        if attempts:
-            _LOGIN_FAILURES[ip] = attempts
-        else:
-            _LOGIN_FAILURES.pop(ip, None)
 
 def _login_is_locked(ip: str) -> tuple[bool, int]:
-    now = time.time()
+    now = time.monotonic()
     _prune_login_state(now)
     until = _LOGIN_LOCKOUTS.get(ip)
     if until and until > now:
-        return True, int(until - now)
+        return True, max(1, math.ceil(until - now))
+    keys = _LOGIN_FAILURES.keys() | _LOGIN_LOCKOUTS.keys()
+    if ip not in keys and len(keys) >= _LOGIN_MAX_KEYS:
+        # Fail closed for new identities until state expires; do not evict an
+        # existing lockout. Existing identities retain their normal limits.
+        return True, 1
     return False, 0
 
+
 def _record_login_failure(ip: str) -> int:
-    now = time.time()
-    _prune_login_state(now)
-    attempts = _LOGIN_FAILURES.get(ip, [])
-    attempts.append(now)
-    _LOGIN_FAILURES[ip] = attempts
+    now = time.monotonic()
+    attempts = _LOGIN_FAILURES.setdefault(ip, [])
+    if len(attempts) < max(1, LOGIN_MAX_FAILED_ATTEMPTS):
+        attempts.append(now)
     count = len(attempts)
-    if count >= LOGIN_MAX_FAILED_ATTEMPTS:
+    if count >= max(1, LOGIN_MAX_FAILED_ATTEMPTS):
         _LOGIN_LOCKOUTS[ip] = now + LOGIN_LOCKOUT_SECONDS
     return count
+
 
 def _record_login_success(ip: str) -> None:
     _LOGIN_FAILURES.pop(ip, None)
     _LOGIN_LOCKOUTS.pop(ip, None)
+
+
+def _password_attempt(ip: str, supplied: str, expected_hash: str, *,
+                      reset_on_success: bool = False) -> tuple[bool, int, bool, int]:
+    # The current SHA-256 check is cheap. WP6.5 must revisit admission before
+    # introducing a costly password KDF; never sleep while holding this lock.
+    with _RATE_LIMIT_LOCK:
+        locked, remaining = _login_is_locked(ip)
+        if locked:
+            return True, remaining, False, 0
+        valid = hmac.compare_digest(_hash_password(supplied), expected_hash)
+        if valid:
+            if reset_on_success:
+                _record_login_success(ip)
+            return False, 0, True, 0
+        return False, 0, False, _record_login_failure(ip)
+
 
 def _login_failure_delay(attempt_count: int) -> None:
     factor = max(1, min(attempt_count, 5))
@@ -200,65 +238,41 @@ _PUBLIC_ALIAS_INVOICE_RATE_LIMITS: dict[str, list[float]] = {}
 
 def _check_cloudflare_rate_limit(request: StarletteRequest):
     ip = _client_ip(request)
-    now = time.time()
-
-    attempts = _CLOUDFLARE_RATE_LIMITS.get(ip, [])
-    attempts = [ts for ts in attempts if (now - ts) <= CLOUDFLARE_RATE_LIMIT_WINDOW_SECONDS]
-    attempts.append(now)
-    _CLOUDFLARE_RATE_LIMITS[ip] = attempts
-
-    if len(attempts) > CLOUDFLARE_RATE_LIMIT_MAX_REQUESTS:
-        retry_after = max(1, int(CLOUDFLARE_RATE_LIMIT_WINDOW_SECONDS - (now - attempts[0])))
-        raise HTTPException(
-            status_code=429,
-            detail=f"Rate limit exceeded. Try again in {retry_after}s."
-        )
+    with _RATE_LIMIT_LOCK:
+        now = time.monotonic()
+        _prune_attempts(_CLOUDFLARE_RATE_LIMITS, now, CLOUDFLARE_RATE_LIMIT_WINDOW_SECONDS)
+        attempts = _CLOUDFLARE_RATE_LIMITS.get(ip, [])
+        if len(attempts) >= max(1, CLOUDFLARE_RATE_LIMIT_MAX_REQUESTS):
+            retry_after = max(1, math.ceil(CLOUDFLARE_RATE_LIMIT_WINDOW_SECONDS - (now - attempts[0])))
+        elif ip not in _CLOUDFLARE_RATE_LIMITS and len(_CLOUDFLARE_RATE_LIMITS) >= _CLOUDFLARE_MAX_KEYS:
+            retry_after = 1
+        else:
+            _CLOUDFLARE_RATE_LIMITS.setdefault(ip, []).append(now)
+            return
+        raise HTTPException(status_code=429, detail=f"Rate limit exceeded. Try again in {retry_after}s.")
 
 
 def _check_public_alias_invoice_rate_limit(
     request: StarletteRequest,
     alias_name: str,
 ) -> None:
-    now = time.time()
-    for stored_key, stored_attempts in list(_PUBLIC_ALIAS_INVOICE_RATE_LIMITS.items()):
-        active_attempts = [
-            timestamp
-            for timestamp in stored_attempts
-            if (now - timestamp) <= PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS
-        ]
-        if active_attempts:
-            _PUBLIC_ALIAS_INVOICE_RATE_LIMITS[stored_key] = active_attempts
-        else:
-            _PUBLIC_ALIAS_INVOICE_RATE_LIMITS.pop(stored_key, None)
-
-    keys_and_limits = (
-        (
-            f"alias:{alias_name}",
-            max(1, PUBLIC_ALIAS_INVOICE_GLOBAL_RATE_LIMIT_MAX_REQUESTS),
-        ),
-        (
-            f"client:{_client_ip(request)}:{alias_name}",
-            max(1, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_MAX_REQUESTS),
-        ),
-    )
-    for key, limit in keys_and_limits:
-        if len(_PUBLIC_ALIAS_INVOICE_RATE_LIMITS.get(key, [])) < limit:
-            continue
-        attempts = _PUBLIC_ALIAS_INVOICE_RATE_LIMITS[key]
-        retry_after = max(
-            1,
-            int(
-                PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS
-                - (now - attempts[0])
-            ),
+    with _RATE_LIMIT_LOCK:
+        now = time.monotonic()
+        _prune_attempts(_PUBLIC_ALIAS_INVOICE_RATE_LIMITS, now, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS)
+        keys_and_limits = (
+            (f"alias:{alias_name}", max(1, PUBLIC_ALIAS_INVOICE_GLOBAL_RATE_LIMIT_MAX_REQUESTS)),
+            (f"client:{_client_ip(request)}:{alias_name}", max(1, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_MAX_REQUESTS)),
         )
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many fallback invoices. Try again in {retry_after}s.",
-        )
-
-    for key, _limit in keys_and_limits:
-        _PUBLIC_ALIAS_INVOICE_RATE_LIMITS.setdefault(key, []).append(now)
+        new_keys = sum(key not in _PUBLIC_ALIAS_INVOICE_RATE_LIMITS for key, _ in keys_and_limits)
+        retry_after = 1 if new_keys and len(_PUBLIC_ALIAS_INVOICE_RATE_LIMITS) + new_keys > _PUBLIC_ALIAS_MAX_KEYS else 0
+        for key, limit in keys_and_limits:
+            attempts = _PUBLIC_ALIAS_INVOICE_RATE_LIMITS.get(key, [])
+            if len(attempts) >= limit:
+                retry_after = max(retry_after, math.ceil(PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS - (now - attempts[0])), 1)
+        if retry_after:
+            raise HTTPException(status_code=429, detail=f"Too many fallback invoices. Try again in {retry_after}s.")
+        for key, _ in keys_and_limits:
+            _PUBLIC_ALIAS_INVOICE_RATE_LIMITS.setdefault(key, []).append(now)
 
 def _get_ui_password_hash() -> str:
     cfg = load_config()
@@ -8433,15 +8447,13 @@ def _require_current_ui_password(request: StarletteRequest, supplied: str) -> No
     if not current_hash:
         return  # First-run setup: there is no password to confirm yet.
     ip = _client_ip(request)
-    locked, remaining = _login_is_locked(ip)
+    locked, remaining, valid, _ = _password_attempt(ip, supplied, current_hash)
     if locked:
         raise HTTPException(
             status_code=429,
             detail=f"Too many password attempts. Try again in {remaining}s.",
         )
-    # Same comparison as /api/auth/login, so whatever logs in also confirms.
-    if not hmac.compare_digest(_hash_password(supplied), current_hash):
-        _record_login_failure(ip)
+    if not valid:
         raise HTTPException(status_code=403, detail="Current password is incorrect")
 
 
@@ -8654,22 +8666,47 @@ def _admin_page_response(file: Path, request: StarletteRequest, *, manager: bool
             }
         ),
     )
-    if authenticated and not request.cookies.get("csrf_token"):
-        # The CSRF cookie is a browser-session cookie while the Pay session
-        # outlives a browser restart; reissue it so writes keep working.
-        _set_csrf_cookie(resp)
+    if authenticated:
+        _refresh_admin_cookies(resp, request)
     return resp
 
 
-def _set_csrf_cookie(resp: Response) -> None:
-    resp.set_cookie(
-        key="csrf_token",
-        value=secrets.token_hex(16),
-        httponly=False,
-        secure=PAY_UI_COOKIE_SECURE,
-        samesite="strict",
-        path="/",
+def _secure_ui_cookies(request: StarletteRequest) -> bool:
+    return cookie_policy.require_secure_cookie(
+        request, force_secure=PAY_UI_COOKIE_SECURE,
+        trusted_scheme_proxies=_TRUSTED_SCHEME_PROXIES,
+        configured_https_url=get_lnurl_base_url(),
     )
+
+
+def _set_csrf_cookie(resp: Response, *, secure: bool, value: str | None = None) -> None:
+    cookie_policy.set_ui_cookie(
+        resp, "csrf_token", value or secrets.token_hex(16), secure=secure,
+    )
+
+
+def _refresh_admin_cookies(resp: Response, request: StarletteRequest) -> None:
+    secure = _secure_ui_cookies(request)
+    csrf = request.cookies.get("csrf_token")
+    if not csrf or secure:
+        # Preserve a valid existing token on an HTTP -> HTTPS transition so
+        # other open tabs and in-progress confirmations do not lose CSRF state.
+        _set_csrf_cookie(resp, secure=secure,
+                         value=csrf if csrf and re.fullmatch(r"[0-9a-f]{32}", csrf) else None)
+    if not secure:
+        return
+    # Browsers do not transmit the original cookie flags. Reissue authenticated
+    # cookies on secure admin pages with their *remaining* server-side TTL.
+    # No new session, expiry extension, or NWC connection changes.
+    for name, sessions, valid in (
+        (PAY_UI_COOKIE_NAME, PAY_SESSIONS, True),
+        (NWC_COOKIE_NAME, NWC_SESSIONS, _is_nwc_session_valid(request)),
+    ):
+        token = request.cookies.get(name)
+        meta = sessions.get(token) if token and valid else None
+        remaining = int(meta.get("expires_at", 0)) - int(time.time()) if meta else 0
+        if remaining > 0:
+            cookie_policy.set_ui_cookie(resp, name, token, secure=True, max_age=remaining)
 
 
 def _pay_login_html() -> str:
@@ -8949,7 +8986,9 @@ def api_auth_login(payload: PayLoginRequest, request: StarletteRequest):
         return JSONResponse({"ok": True, "disabled": True}, headers=_no_store_headers())
 
     ip = _client_ip(request)
-    locked, remaining = _login_is_locked(ip)
+    locked, remaining, valid, attempts = _password_attempt(
+        ip, payload.password or "", password_hash, reset_on_success=True
+    )
     if locked:
         return JSONResponse(
             {
@@ -8961,32 +9000,17 @@ def api_auth_login(payload: PayLoginRequest, request: StarletteRequest):
             headers=_no_store_headers(),
         )
 
-    if not hmac.compare_digest(_hash_password(payload.password or ""), password_hash):
-        attempts = _record_login_failure(ip)
+    if not valid:
         _login_failure_delay(attempts)
         raise HTTPException(status_code=401, detail="Invalid password")
 
-    _record_login_success(ip)
     token = _create_pay_session(password_hash)
 
     resp = JSONResponse({"ok": True}, headers=_no_store_headers())
-    csrf_token = secrets.token_hex(16)
-    resp.set_cookie(
-        key="csrf_token",
-        value=csrf_token,
-        httponly=False,
-        secure=PAY_UI_COOKIE_SECURE,
-        samesite="strict",
-        path="/",
-    )
-    resp.set_cookie(
-        key=PAY_UI_COOKIE_NAME,
-        value=token,
-        max_age=PAY_UI_SESSION_TTL,
-        httponly=True,
-        secure=PAY_UI_COOKIE_SECURE,
-        samesite="lax",
-        path="/",
+    secure = _secure_ui_cookies(request)
+    _set_csrf_cookie(resp, secure=secure)
+    cookie_policy.set_ui_cookie(
+        resp, PAY_UI_COOKIE_NAME, token, secure=secure, max_age=PAY_UI_SESSION_TTL,
     )
     return resp
 
@@ -9024,7 +9048,12 @@ def api_auth_logout(request: StarletteRequest):
         PAY_SESSIONS.pop(token, None)
 
     resp = JSONResponse({"ok": True}, headers=_no_store_headers({"Clear-Site-Data": '"cache"'}))
-    resp.delete_cookie(key=PAY_UI_COOKIE_NAME, path="/")
+    secure = _secure_ui_cookies(request)
+    nwc_token = _read_nwc_session_token(request)
+    if nwc_token:
+        NWC_SESSIONS.pop(nwc_token, None)
+    for name in (PAY_UI_COOKIE_NAME, "csrf_token", NWC_COOKIE_NAME):
+        cookie_policy.delete_ui_cookie(resp, name, secure=secure)
     return resp
 
 
@@ -10078,7 +10107,7 @@ if __name__ == "__main__":
     _test_lnurl_encoding()
     _test_alias_resolution()
     print("Self-tests passed.")
-    print("Run with: uvicorn backend.app:app --host 0.0.0.0 --port 8081")
+    print("Run with: uvicorn backend.app:app --host 0.0.0.0 --port 8081 --no-proxy-headers")
     print(f"ALLOW_PAY_OFFER={ALLOW_PAY_OFFER}")
     print(f"LNURL_ALIAS_MODE={LNURL_ALIAS_MODE}")
     print(f"LNURL_BASE_URL={LNURL_BASE_URL}")
@@ -13326,29 +13355,23 @@ async def api_admin_nwc_unlock(payload: NwcUnlockRequest, request: StarletteRequ
         raise HTTPException(status_code=400, detail="No Pay UI password configured")
 
     ip = _client_ip(request)
-    locked, remaining = _login_is_locked(ip)
+    locked, remaining, valid, _ = _password_attempt(ip, password, configured_hash)
     if locked:
         raise HTTPException(
             status_code=429,
             detail=f"Too many password attempts. Try again in {remaining}s.",
         )
-    if not hmac.compare_digest(_hash_password(password), configured_hash):
-        _record_login_failure(ip)
+    if not valid:
         raise HTTPException(status_code=401, detail="Invalid password")
 
     token, expires_at = _issue_nwc_session(configured_hash)
     resp = JSONResponse({
         "ok": True,
         "expires_in": max(0, expires_at - int(time.time()))
-    })
-    resp.set_cookie(
-        key=NWC_COOKIE_NAME,
-        value=token,
-        max_age=NWC_SESSION_TTL,
-        httponly=True,
-        samesite="Lax",
-        secure=False,
-        path="/",
+    }, headers=_no_store_headers())
+    cookie_policy.set_ui_cookie(
+        resp, NWC_COOKIE_NAME, token, secure=_secure_ui_cookies(request),
+        max_age=max(0, expires_at - int(time.time())),
     )
     return resp
 
@@ -13361,8 +13384,8 @@ async def api_admin_nwc_lock(request: StarletteRequest):
     if token:
         NWC_SESSIONS.pop(token, None)
 
-    resp = JSONResponse({"ok": True})
-    resp.delete_cookie(key=NWC_COOKIE_NAME, path="/")
+    resp = JSONResponse({"ok": True}, headers=_no_store_headers())
+    cookie_policy.delete_ui_cookie(resp, NWC_COOKIE_NAME, secure=_secure_ui_cookies(request))
     return resp
 
 def _augment_nwc_budget_info(item: dict[str, Any]) -> dict[str, Any]:

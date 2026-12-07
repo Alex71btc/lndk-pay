@@ -27,6 +27,7 @@ class InitialUiPasswordTests(unittest.TestCase):
         uvicorn.write_text(
             '#!/bin/sh\n'
             'test "${BOLT12_PAY_INITIAL_PASSWORD+x}" != x || exit 78\n'
+            'case " $* " in *" --no-proxy-headers "*) ;; *) exit 79 ;; esac\n'
             'touch "$APP_DATA_DIR/server-started"\n'
         )
         uvicorn.chmod(0o700)
