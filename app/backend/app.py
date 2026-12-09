@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import copy
 import json
 import math
 import os
@@ -11,8 +12,10 @@ import subprocess
 import secrets
 import time
 import tempfile
-from threading import RLock
-from contextlib import asynccontextmanager
+from threading import BoundedSemaphore, RLock
+from contextlib import asynccontextmanager, closing, contextmanager
+from heapq import merge
+from concurrent.futures import Future, ThreadPoolExecutor
 import hmac
 import struct
 from html import escape
@@ -31,6 +34,7 @@ import qrcode
 import qrcode.image.svg
 import hashlib
 import base64
+from bisect import bisect_left
 import bech32
 import sqlite3
 from functools import wraps
@@ -43,9 +47,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend.config import hash_ui_password as _hash_password
-from backend.config import load_config, save_config
+from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
+from backend import ui_password, lnurl_egress
 from backend.bitcoin_wallet import MAX_MONEY
 from backend.payment_outcomes import PaymentRejected
 from backend.offer_preview import amount_hint as offer_amount_hint
@@ -141,6 +146,10 @@ _TRUSTED_SCHEME_PROXIES = client_identity.parse_trusted_proxies(
 )
 _LOGIN_FAILURES: dict[str, list[float]] = {}
 _LOGIN_LOCKOUTS: dict[str, float] = {}
+_PASSWORD_IN_FLIGHT: set[str] = set()
+_PASSWORD_EXECUTOR = ThreadPoolExecutor(
+    max_workers=ui_password.MAX_CONCURRENT, thread_name_prefix="ui-password"
+)
 
 
 def _client_ip(request: StarletteRequest) -> str:
@@ -169,7 +178,7 @@ def _login_is_locked(ip: str) -> tuple[bool, int]:
     until = _LOGIN_LOCKOUTS.get(ip)
     if until and until > now:
         return True, max(1, math.ceil(until - now))
-    keys = _LOGIN_FAILURES.keys() | _LOGIN_LOCKOUTS.keys()
+    keys = _LOGIN_FAILURES.keys() | _LOGIN_LOCKOUTS.keys() | _PASSWORD_IN_FLIGHT
     if ip not in keys and len(keys) >= _LOGIN_MAX_KEYS:
         # Fail closed for new identities until state expires; do not evict an
         # existing lockout. Existing identities retain their normal limits.
@@ -193,20 +202,99 @@ def _record_login_success(ip: str) -> None:
     _LOGIN_LOCKOUTS.pop(ip, None)
 
 
-def _password_attempt(ip: str, supplied: str, expected_hash: str, *,
-                      reset_on_success: bool = False) -> tuple[bool, int, bool, int]:
-    # The current SHA-256 check is cheap. WP6.5 must revisit admission before
-    # introducing a costly password KDF; never sleep while holding this lock.
+def _finish_password_attempt(ip: str, valid: bool, reset_on_success: bool):
+    # Caller holds the rate-limit lock.
+    if valid:
+        if reset_on_success:
+            _record_login_success(ip)
+        return False, 0, True, 0
+    return False, 0, False, _record_login_failure(ip)
+
+
+def _run_argon_attempt(ip: str, supplied: str, expected_hash: str, reset_on_success: bool):
+    try:
+        valid = ui_password.verify_ui_password(supplied, expected_hash)
+        with _RATE_LIMIT_LOCK:
+            return _finish_password_attempt(ip, valid, reset_on_success)
+    finally:
+        with _RATE_LIMIT_LOCK:
+            _PASSWORD_IN_FLIGHT.discard(ip)
+
+
+def _submit_password_attempt(ip: str, supplied: str, expected_hash: str, *,
+                             reset_on_success: bool = False):
+    # Admit before submitting work: no unbounded KDF queue, and only one
+    # expensive check per client. Busy responses do not count as failures.
     with _RATE_LIMIT_LOCK:
         locked, remaining = _login_is_locked(ip)
         if locked:
             return True, remaining, False, 0
-        valid = hmac.compare_digest(_hash_password(supplied), expected_hash)
-        if valid:
-            if reset_on_success:
-                _record_login_success(ip)
-            return False, 0, True, 0
-        return False, 0, False, _record_login_failure(ip)
+        if ip in _PASSWORD_IN_FLIGHT:
+            return True, 1, False, 0
+        if not ui_password.is_argon_hash(expected_hash):
+            # Preserve the atomic, cheap legacy check and its lockout semantics.
+            valid = ui_password.verify_ui_password(supplied, expected_hash)
+            return _finish_password_attempt(ip, valid, reset_on_success)
+        if len(_PASSWORD_IN_FLIGHT) >= ui_password.MAX_CONCURRENT:
+            return True, 1, False, 0
+        _PASSWORD_IN_FLIGHT.add(ip)
+        try:
+            return _PASSWORD_EXECUTOR.submit(
+                _run_argon_attempt, ip, supplied, expected_hash, reset_on_success
+            )
+        except BaseException:
+            _PASSWORD_IN_FLIGHT.discard(ip)
+            raise
+
+
+def _password_attempt(ip: str, supplied: str, expected_hash: str, *,
+                      reset_on_success: bool = False) -> tuple[bool, int, bool, int]:
+    result = _submit_password_attempt(
+        ip, supplied, expected_hash, reset_on_success=reset_on_success
+    )
+    return result.result() if isinstance(result, Future) else result
+
+
+async def _await_password_worker(result):
+    if isinstance(result, Future):
+        # A disconnected/cancelled request must not release its slot while
+        # native work is still running, or cancel the queued worker.
+        future = asyncio.wrap_future(result)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            # Retrieve a late worker exception even when the caller has gone.
+            future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            raise
+    return result
+
+
+async def _password_attempt_async(ip: str, supplied: str, expected_hash: str):
+    return await _await_password_worker(_submit_password_attempt(ip, supplied, expected_hash))
+
+
+def _run_password_creation(ip: str, password: str) -> str:
+    try:
+        return ui_password.create_ui_password_hash(password)
+    finally:
+        with _RATE_LIMIT_LOCK:
+            _PASSWORD_IN_FLIGHT.discard(ip)
+
+
+def _submit_password_creation(ip: str, password: str) -> Future:
+    # Creation and verification share both the worker pool and admission slots.
+    # Never queue unbounded work, even for an authenticated caller.
+    with _RATE_LIMIT_LOCK:
+        locked, remaining = _login_is_locked(ip)
+        if locked or ip in _PASSWORD_IN_FLIGHT or len(_PASSWORD_IN_FLIGHT) >= ui_password.MAX_CONCURRENT:
+            raise HTTPException(429, f"Too many password attempts. Try again in {remaining or 1}s.",
+                                headers={"Retry-After": str(remaining or 1)})
+        _PASSWORD_IN_FLIGHT.add(ip)
+        try:
+            return _PASSWORD_EXECUTOR.submit(_run_password_creation, ip, password)
+        except BaseException:
+            _PASSWORD_IN_FLIGHT.discard(ip)
+            raise
 
 
 def _login_failure_delay(attempt_count: int) -> None:
@@ -214,6 +302,11 @@ def _login_failure_delay(attempt_count: int) -> None:
     time.sleep((LOGIN_FAILURE_DELAY_MS * factor) / 1000.0)
 
 
+# Sync login/logout handlers and async NWC/setup handlers share these stores.
+# Only authenticated issuance may evict a live session; never a failed login.
+_UI_SESSION_LOCK = RLock()
+_PAY_SESSION_MAX_ENTRIES = 256
+_NWC_SESSION_MAX_ENTRIES = 128
 PAY_SESSIONS: dict[str, dict] = {}
 
 NWC_SESSION_TTL = int(os.getenv("NWC_SESSION_TTL", "180"))
@@ -234,6 +327,16 @@ PUBLIC_ALIAS_INVOICE_RATE_LIMIT_MAX_REQUESTS = int(
 PUBLIC_ALIAS_INVOICE_GLOBAL_RATE_LIMIT_MAX_REQUESTS = int(
     os.getenv("PUBLIC_ALIAS_INVOICE_GLOBAL_RATE_LIMIT_MAX_REQUESTS", "30")
 )
+# Keep the historical per-alias settings for compatibility. Both public
+# invoice protocols also consume a client-wide and an installation-wide budget.
+PUBLIC_INVOICE_CLIENT_RATE_LIMIT_MAX_REQUESTS = int(
+    os.getenv("PUBLIC_INVOICE_CLIENT_RATE_LIMIT_MAX_REQUESTS", "12")
+)
+PUBLIC_INVOICE_TOTAL_RATE_LIMIT_MAX_REQUESTS = int(
+    os.getenv("PUBLIC_INVOICE_TOTAL_RATE_LIMIT_MAX_REQUESTS", "120")
+)
+_PUBLIC_INVOICE_MAX_IN_FLIGHT = 8
+_PUBLIC_INVOICE_IN_FLIGHT = 0
 _PUBLIC_ALIAS_INVOICE_RATE_LIMITS: dict[str, list[float]] = {}
 
 def _check_cloudflare_rate_limit(request: StarletteRequest):
@@ -256,23 +359,46 @@ def _check_public_alias_invoice_rate_limit(
     request: StarletteRequest,
     alias_name: str,
 ) -> None:
+    # Both handlers pass their normalized, resolved receiving name. Wildcard
+    # names, different protocols and different wallets share the same budgets.
+    ip = _client_ip(request)
+    window = max(1, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS)
     with _RATE_LIMIT_LOCK:
         now = time.monotonic()
-        _prune_attempts(_PUBLIC_ALIAS_INVOICE_RATE_LIMITS, now, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS)
+        _prune_attempts(_PUBLIC_ALIAS_INVOICE_RATE_LIMITS, now, window)
         keys_and_limits = (
+            ("all", max(1, PUBLIC_INVOICE_TOTAL_RATE_LIMIT_MAX_REQUESTS)),
+            (f"ip:{ip}", max(1, PUBLIC_INVOICE_CLIENT_RATE_LIMIT_MAX_REQUESTS)),
             (f"alias:{alias_name}", max(1, PUBLIC_ALIAS_INVOICE_GLOBAL_RATE_LIMIT_MAX_REQUESTS)),
-            (f"client:{_client_ip(request)}:{alias_name}", max(1, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_MAX_REQUESTS)),
+            (f"client:{ip}:{alias_name}", max(1, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_MAX_REQUESTS)),
         )
         new_keys = sum(key not in _PUBLIC_ALIAS_INVOICE_RATE_LIMITS for key, _ in keys_and_limits)
         retry_after = 1 if new_keys and len(_PUBLIC_ALIAS_INVOICE_RATE_LIMITS) + new_keys > _PUBLIC_ALIAS_MAX_KEYS else 0
         for key, limit in keys_and_limits:
             attempts = _PUBLIC_ALIAS_INVOICE_RATE_LIMITS.get(key, [])
             if len(attempts) >= limit:
-                retry_after = max(retry_after, math.ceil(PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS - (now - attempts[0])), 1)
+                retry_after = max(retry_after, math.ceil(window - (now - attempts[0])), 1)
         if retry_after:
-            raise HTTPException(status_code=429, detail=f"Too many fallback invoices. Try again in {retry_after}s.")
+            raise HTTPException(429, f"Too many public invoice requests. Try again in {retry_after}s.",
+                                headers=_no_store_headers({"Retry-After": str(retry_after)}))
         for key, _ in keys_and_limits:
             _PUBLIC_ALIAS_INVOICE_RATE_LIMITS.setdefault(key, []).append(now)
+
+
+async def _create_public_bound_invoice(backend_id, **kwargs):
+    """Bound concurrent public backend calls without queueing or retrying them."""
+    global _PUBLIC_INVOICE_IN_FLIGHT
+    with _RATE_LIMIT_LOCK:
+        if _PUBLIC_INVOICE_IN_FLIGHT >= _PUBLIC_INVOICE_MAX_IN_FLIGHT:
+            raise HTTPException(429, "Too many concurrent public invoice requests.",
+                                headers=_no_store_headers({"Retry-After": "1"}))
+        _PUBLIC_INVOICE_IN_FLIGHT += 1
+    try:
+        return await _create_bound_invoice(backend_id, **kwargs)
+    finally:
+        with _RATE_LIMIT_LOCK:
+            _PUBLIC_INVOICE_IN_FLIGHT -= 1
+
 
 def _get_ui_password_hash() -> str:
     cfg = load_config()
@@ -517,6 +643,13 @@ CONTACT_ENTRY_TYPES = {
     "other",
 }
 
+def _ensure_history_dns_evidence_columns(conn):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(history_bip353)")}
+    for name in ("dns_zone_id", "published_offer"):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE history_bip353 ADD COLUMN {name} TEXT")
+
+
 def init_db():
     APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -524,10 +657,12 @@ def init_db():
     legacy_backup = before_backend_migration(DB_PATH, (CONFIG_JSON_PATH, CONFIG_DIR, SECRETS_JSON_PATH, Path(os.getenv('APP_CONFIG_PATH', str(CONFIG_JSON_PATH)))))
     from backend import config as backend_config
     if legacy_backup and Path(backend_config.CONFIG_PATH).is_file():
-        cfg = load_config()
-        if 'public_receiving_backend_id' not in cfg:
+        def pin_legacy_receiving(cfg):
+            if 'public_receiving_backend_id' in cfg:
+                return False
             cfg['public_receiving_backend_id'] = lightning_backends.LND_ID
-            save_config(cfg)
+            return True
+        mutate_runtime_config(pin_legacy_receiving)
 
     conn = sqlite3.connect(DB_PATH)
 
@@ -550,6 +685,8 @@ def init_db():
             created_at TEXT NOT NULL
         )
     """)
+
+    _ensure_history_dns_evidence_columns(conn)
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS backend_objects (
@@ -650,6 +787,13 @@ def init_db():
     except sqlite3.OperationalError:
         pass
     lightning_backends.migrate_history(conn)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_created ON tx_history(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_backend_created ON tx_history(backend_id, created_at DESC)")
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_tx_history_bolt12_match
+        ON tx_history(amount_sat, created_at DESC)
+        WHERE backend_id = 'lnd-default' AND direction = 'outgoing' AND status = 'settled'
+    """)
     conn.commit()
     conn.close()
     companion_push.init_db(DB_PATH)
@@ -758,15 +902,10 @@ def list_tx_history(
 ):
     safe_limit = max(1, min(int(limit or 50), 200))
     safe_offset = max(0, int(offset or 0))
-    items = _read_tx_history(search, backend_id, wallet)
-    return items[safe_offset : safe_offset + safe_limit]
+    return _read_tx_history_page(search, backend_id, wallet, safe_limit, safe_offset)
 
 
-def _read_tx_history(
-    search: str = "",
-    backend_id: str | None = None,
-    wallet: HistoryWallet | None = None,
-):
+def _history_filter(search, backend_id, wallet):
     search_value = str(search or "").strip().lower()
 
     where_sql = ""
@@ -809,13 +948,22 @@ def _read_tx_history(
         where_sql += "tx_history.backend_id GLOB ?"
         params.append("phoenixd-*" if wallet == "phoenixd" else lightning_backends.LND_ID)
 
+    return where_sql, params
+
+
+def _read_tx_history(
+    search: str = "",
+    backend_id: str | None = None,
+    wallet: HistoryWallet | None = None,
+):
+    where_sql, params = _history_filter(search, backend_id, wallet)
     with _db_conn() as conn:
         rows = conn.execute(
             f"""
             SELECT tx_history.*
             FROM tx_history
             {where_sql}
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, tx_history.rowid ASC
             """,
             params,
         ).fetchall()
@@ -831,6 +979,101 @@ def _read_tx_history(
         items.append(item)
 
     return _collapse_bolt12_outgoing_history(items)
+
+
+# Restrict the expensive matching work to settled LND outgoing rows. All
+# search/wallet filters are applied before matching, just as in the full reader.
+_HISTORY_MATCH_SCOPE = "backend_id = 'lnd-default' AND direction = 'outgoing' AND status = 'settled'"
+_HISTORY_SYNTHETIC = "(method = 'bolt12' AND (payment_hash GLOB 'bolt12-outgoing-*' OR payment_hash GLOB 'bip353-outgoing-*'))"
+_HISTORY_REAL = "(method IN ('bolt11', 'unknown') AND type = 'payment' AND COALESCE(identifier, '') = '')"
+
+
+def _history_match_table(conn, where_sql, params):
+    """Build a connection-local match map without retaining raw payment JSON.
+
+    Amount groups are independent in the existing matching algorithm. Preserve
+    its ordering and ambiguity rules, and process only amounts with synthetic
+    records. The worst-case metadata working set is one amount group, not all
+    history payloads. Nothing in the persistent history is modified.
+    """
+    conn.execute("CREATE TEMP TABLE history_page_matches (synthetic_id INTEGER PRIMARY KEY, real_id INTEGER UNIQUE NOT NULL)")
+    scope = where_sql + (" AND " if where_sql else " WHERE ") + _HISTORY_MATCH_SCOPE
+    amounts = conn.execute(
+        f"SELECT DISTINCT amount_sat FROM tx_history {scope} AND {_HISTORY_SYNTHETIC}", params
+    )
+    for (amount,) in amounts:
+        # Preserve the relative order of synthetic records and of real
+        # candidates separately; the matcher's cross-group order is immaterial.
+        fields = "rowid AS history_id, payment_hash, direction, type, method, backend_id, status, amount_sat, identifier, created_at"
+        candidates = [dict(row) for row in conn.execute(f"""
+            SELECT {fields} FROM tx_history {scope} AND amount_sat = ?
+            AND {_HISTORY_SYNTHETIC} ORDER BY created_at DESC, rowid ASC
+        """, [*params, amount])]
+        times = sorted(t for item in candidates
+                       if (t := _history_timestamp_seconds(item["created_at"])) is not None)
+        if not times:
+            continue
+        for item in candidates:
+            item["raw_json"] = {}
+        real_ids = {}
+        rows = conn.execute(f"""
+            SELECT {fields} FROM tx_history {scope} AND amount_sat = ?
+            AND {_HISTORY_REAL} ORDER BY created_at DESC, rowid ASC
+        """, [*params, amount])
+        for row in rows:
+            payment_time = _history_timestamp_seconds(row["created_at"])
+            if payment_time is None:
+                continue
+            pos = bisect_left(times, payment_time - BOLT12_OUTGOING_MATCH_WINDOW_SECONDS)
+            if pos == len(times) or times[pos] > payment_time + BOLT12_OUTGOING_MATCH_WINDOW_SECONDS:
+                continue
+            item = dict(row)
+            raw, = conn.execute("SELECT raw_json FROM tx_history WHERE rowid = ?", (item["history_id"],)).fetchone()
+            if raw and (json.loads(raw) or {}).get("payment_request"):
+                continue
+            real_ids[item["payment_hash"]] = item["history_id"]
+            item["raw_json"] = {}
+            candidates.append(item)
+        for item in _collapse_bolt12_outgoing_history(candidates):
+            real_hash = item["raw_json"].get("lnd_payment_hash")
+            if real_hash is not None:
+                conn.execute("INSERT INTO history_page_matches VALUES (?, ?)",
+                             (item["history_id"], real_ids[real_hash]))
+
+
+def _decode_history_row(row):
+    item = dict(row)
+    if item["raw_json"]:
+        item["raw_json"] = json.loads(item["raw_json"])
+    return item
+
+
+def _read_tx_history_page(search, backend_id, wallet, limit, offset):
+    if offset > 2**63 - 1:
+        return []
+    where_sql, params = _history_filter(search, backend_id, wallet)
+    with closing(_db_conn()) as conn:
+        # Matching and page selection must see the same SQLite snapshot.
+        conn.execute("BEGIN")
+        _history_match_table(conn, where_sql, params)
+        page_where = where_sql + (" AND " if where_sql else " WHERE ")
+        page_where += "NOT EXISTS (SELECT 1 FROM history_page_matches WHERE real_id = tx_history.rowid)"
+        rows = conn.execute(f"""
+            SELECT tx_history.*, (SELECT real_id FROM history_page_matches
+                                  WHERE synthetic_id = tx_history.rowid) AS matched_id
+            FROM tx_history {page_where}
+            ORDER BY created_at DESC, tx_history.rowid ASC
+            LIMIT ? OFFSET ?
+        """, [*params, limit, offset])
+        items = []
+        for row in rows:
+            item = _decode_history_row(row)
+            matched_id = item.pop("matched_id")
+            if matched_id is not None:
+                real = conn.execute("SELECT * FROM tx_history WHERE rowid = ?", (matched_id,)).fetchone()
+                item = _merge_bolt12_history_item(item, _decode_history_row(real))
+            items.append(item)
+        return items
 
 
 BOLT12_OUTGOING_MATCH_WINDOW_SECONDS = 30
@@ -854,6 +1097,18 @@ def _is_synthetic_bolt12_outgoing(item: dict[str, Any]) -> bool:
             or payment_hash.startswith("bip353-outgoing-")
         )
     )
+
+
+def _merge_bolt12_history_item(original, payment):
+    merged = dict(original)
+    merged["fee_sat"] = payment.get("fee_sat")
+    merged["settled_at"] = payment.get("settled_at") or merged.get("settled_at")
+    merged_raw = dict(merged.get("raw_json") or {})
+    merged_raw["lnd_payment_hash"] = payment.get("payment_hash")
+    merged_raw["lnd_payment_match"] = "inferred_from_amount_and_time"
+    merged_raw["lnd_payment"] = payment.get("raw_json") or {}
+    merged["raw_json"] = merged_raw
+    return merged
 
 
 def _collapse_bolt12_outgoing_history(
@@ -927,15 +1182,7 @@ def _collapse_bolt12_outgoing_history(
             continue
         matched_payment_hashes.add(str(payment.get("payment_hash") or ""))
 
-        merged = dict(original)
-        merged["fee_sat"] = payment.get("fee_sat")
-        merged["settled_at"] = payment.get("settled_at") or merged.get("settled_at")
-        merged_raw = dict(merged.get("raw_json") or {})
-        merged_raw["lnd_payment_hash"] = payment.get("payment_hash")
-        merged_raw["lnd_payment_match"] = "inferred_from_amount_and_time"
-        merged_raw["lnd_payment"] = payment.get("raw_json") or {}
-        merged["raw_json"] = merged_raw
-        collapsed.append(merged)
+        collapsed.append(_merge_bolt12_history_item(original, payment))
 
     return [
         item
@@ -1248,7 +1495,9 @@ def list_all_history_bip353():
                 history_bip353.address,
                 history_bip353.dns_name,
                 history_bip353.created_at,
-                offer_history.offer
+                offer_history.offer,
+                history_bip353.dns_zone_id,
+                history_bip353.published_offer
             FROM history_bip353
             INNER JOIN offer_history
                 ON offer_history.id = history_bip353.history_id
@@ -1263,7 +1512,7 @@ def get_history_bip353_by_alias(alias: str):
     with _db_conn() as conn:
         row = conn.execute(
             """
-            SELECT history_id, alias, address, dns_name, created_at
+            SELECT history_id, alias, address, dns_name, created_at, dns_zone_id, published_offer
             FROM history_bip353
             WHERE alias = ?
             """,
@@ -1273,21 +1522,28 @@ def get_history_bip353_by_alias(alias: str):
     return dict(row) if row else None
 
 
-def save_history_bip353(history_id: str, alias: str, address: str, dns_name: str):
+def save_history_bip353(history_id: str, alias: str, address: str, dns_name: str, *,
+                         dns_zone_id: str | None = None, published_offer: str | None = None,
+                         expected_offer: str | None = None):
     with _db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if expected_offer is not None or published_offer is not None:
+            parent = conn.execute("SELECT offer FROM offer_history WHERE id=?", (history_id,)).fetchone()
+            if not parent or parent[0] != (expected_offer if expected_offer is not None else published_offer):
+                raise HTTPException(409, "History offer changed during publication")
         conn.execute(
             """
             INSERT OR REPLACE INTO history_bip353 (
-                history_id, alias, address, dns_name, created_at
+                history_id, alias, address, dns_name, created_at, dns_zone_id, published_offer
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(history_id or "").strip(),
                 str(alias or "").strip(),
                 str(address or "").strip(),
                 str(dns_name or "").strip(),
-                datetime.now(timezone.utc).isoformat(),
+                datetime.now(timezone.utc).isoformat(), dns_zone_id, published_offer,
             ),
         )
 
@@ -1302,6 +1558,13 @@ def delete_history_bip353(alias: str):
 
 def save_offer_history_item(item: dict):
     with _db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        item_id = str(item.get("id") or "").strip()
+        offer = str(item.get("offer") or "").strip()
+        old = conn.execute("SELECT offer FROM offer_history WHERE id=?", (item_id,)).fetchone()
+        if ((not old or old[0] != offer) and conn.execute(
+                "SELECT 1 FROM history_bip353 WHERE history_id=?", (item_id,)).fetchone()):
+            raise HTTPException(409, "Cannot replace an offer with existing DNS publications")
         conn.execute(
             """
             INSERT OR REPLACE INTO offer_history (
@@ -1504,67 +1767,26 @@ def _effective_default_nostr_relays():
 
 
 def _migrate_default_nostr_relays() -> None:
-    try:
-        def _local_normalize_relays(relays):
-            out = []
-            seen = set()
-            for relay in relays or []:
-                parts = str(relay).replace("\r", "").split("\n")
-                for part in parts:
-                    value = part.strip()
-                    if not value:
-                        continue
-                    if not (
-                        value.startswith("wss://")
-                        or value.startswith("ws://")
-                    ):
-                        continue
-                    if value in seen:
-                        continue
-                    seen.add(value)
-                    out.append(value)
-            return out
-
-        cfg = _load_json_file(CONFIG_JSON_PATH)
-        if not isinstance(cfg, dict):
-            cfg = {}
-
+    def mutate(cfg, existed):
         nostr_cfg = cfg.get("nostr") or {}
         if not isinstance(nostr_cfg, dict):
-            nostr_cfg = {}
+            return False
+        current = _local_normalize_relays(nostr_cfg.get("default_relays") or [])
+        old = _local_normalize_relays(OLD_DEFAULT_NOSTR_RELAYS)
+        target = _local_normalize_relays(TARGET_DEFAULT_NOSTR_RELAYS)
+        if current and current != old:
+            return False
+        nostr_cfg["default_relays"] = target
+        cfg["nostr"] = nostr_cfg
+        # A direct Uvicorn start may seed relays before the entrypoint.
+        if (not existed and CONFIG_JSON_PATH.resolve() == Path(backend_config.CONFIG_PATH).resolve()):
+            cfg["address_privacy"] = dict(backend_config.NEW_ADDRESS_PRIVACY)
+        return True
 
-        current = nostr_cfg.get("default_relays")
-
-        normalized_current = _local_normalize_relays(current or [])
-        normalized_old = _local_normalize_relays(OLD_DEFAULT_NOSTR_RELAYS)
-        normalized_target = _local_normalize_relays(TARGET_DEFAULT_NOSTR_RELAYS)
-
-        changed = False
-
-        if not normalized_current or normalized_current == normalized_old:
-            normalized_current = normalized_target
-            changed = True
-
-        
-        if changed:
-            cfg.setdefault("nostr", {})
-            cfg["nostr"]["default_relays"] = normalized_current
-
-            # A direct Uvicorn start can seed the relay settings before the
-            # container entrypoint has created a configuration.
-            if (not os.path.lexists(CONFIG_JSON_PATH)
-                    and CONFIG_JSON_PATH.resolve() == Path(backend_config.CONFIG_PATH).resolve()):
-                cfg["address_privacy"] = dict(backend_config.NEW_ADDRESS_PRIVACY)
-                save_config(cfg)
-                return
-
-            CONFIG_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG_JSON_PATH.write_text(
-                json.dumps(cfg, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8"
-            )
-    except Exception:
-        pass
+    try:
+        backend_config.update_raw_config(CONFIG_JSON_PATH, mutate)
+    except Exception as exc:
+        print(f"[Nostr] relay migration skipped: {type(exc).__name__}", flush=True)
 
 
 _migrate_default_nostr_relays()
@@ -1575,26 +1797,22 @@ def _migrate_legacy_nostr_zap_poll_interval() -> None:
     if os.getenv("NOSTR_ZAP_POLL_INTERVAL") not in (None, ""):
         return
 
-    try:
-        cfg = _load_json_file(CONFIG_JSON_PATH)
+    def mutate(cfg, existed):
         nostr_cfg = cfg.get("nostr") or {}
         if not isinstance(nostr_cfg, dict):
-            return
-
+            return False
         current = nostr_cfg.get("zap_poll_interval")
         if current is None or float(current) != 15.0:
-            return
-
+            return False
         nostr_cfg["zap_poll_interval"] = 1
         cfg["nostr"] = nostr_cfg
-        CONFIG_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_JSON_PATH.write_text(
-            json.dumps(cfg, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        print("[Zap] migrated polling interval from 15s to 1s", flush=True)
+        return True
+
+    try:
+        if backend_config.update_raw_config(CONFIG_JSON_PATH, mutate):
+            print("[Zap] migrated polling interval from 15s to 1s", flush=True)
     except Exception as exc:
-        print(f"[Zap] polling interval migration skipped: {exc}", flush=True)
+        print(f"[Zap] polling interval migration skipped: {type(exc).__name__}", flush=True)
 
 
 _migrate_legacy_nostr_zap_poll_interval()
@@ -1641,6 +1859,18 @@ NOSTR_ZAP_NOT_FOUND_GRACE_SECONDS = max(
 )
 NOSTR_ZAP_WAKE_EVENT = asyncio.Event()
 NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC: dict[str, float] = {}
+# Single supported app process: bound new Zap work without evicting open items.
+_ZAP_MAX_PENDING = 256
+_ZAP_MAX_TERMINAL = 128
+_ZAP_TERMINAL_RETENTION_SECONDS = 7 * 86400
+_ZAP_QUEUE_IN_FLIGHT = 0
+_ZAP_RELAY_PARALLELISM = 4
+_ZAP_RELAY_ATTEMPTS_PER_PASS = 16
+_ZAP_RELAY_ATTEMPT_SECONDS = 20.0
+_ZAP_RELAY_PASS_SECONDS = 60.0
+_ZAP_RELAY_MAX_ACK_FRAMES = 64
+_ZAP_WORKER_MAX_ITEMS = 16
+_ZAP_WORKER_PASS_SECONDS = 60.0
 
 # Extract the lno... offer string from lndk-cli output like:
 # Offer: CreateOfferResponse { offer: "lno1..." }.
@@ -1794,6 +2024,7 @@ class AliasDnsRepairRequest(BaseModel):
     revision: str = Field(pattern=r'^[0-9a-f]{64}$')
     aliases: list[str] = Field(min_length=1, max_length=100)
     replace_records: dict[str, str] = Field(default_factory=dict)
+    confirm_only: list[str] = Field(default_factory=list, max_length=100)
 
 class AliasCreateRequest(BaseModel):
     backend_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
@@ -1944,24 +2175,78 @@ def _sha256_b64(data: bytes) -> str:
     return base64.b64encode(hashlib.sha256(data).digest()).decode()
 
 
+# Sender-controlled Zap requests are stored verbatim and embedded in receipts.
+# Limit the original UTF-8 bytes and the structural work before signature checks.
+_ZAP_REQUEST_MAX_BYTES = 16 * 1024
+_ZAP_REQUEST_MAX_TAGS = 64
+_ZAP_REQUEST_MAX_TAG_FIELDS = 32
+_ZAP_REQUEST_MAX_RELAYS = 16
+_ZAP_REQUEST_MAX_RELAY_BYTES = 512
+
+
+def _zap_request_relays(tags: list[list[str]]) -> list[str]:
+    relay_tags = [tag for tag in tags if tag and tag[0] == "relays"]
+    if len(relay_tags) != 1 or len(relay_tags[0]) < 2:
+        raise HTTPException(status_code=400, detail="Zap request must contain one nonempty relays tag")
+    relays = relay_tags[0][1:]
+    # Count raw entries, not merely unique URLs. No newline splitting or
+    # normalization of sender-selected URLs can increase publication fan-out.
+    if len(relays) > _ZAP_REQUEST_MAX_RELAYS:
+        raise HTTPException(status_code=400, detail="Too many Zap relays")
+    for relay in relays:
+        try:
+            if (len(relay.encode("utf-8")) > _ZAP_REQUEST_MAX_RELAY_BYTES
+                    or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in relay)):
+                raise ValueError("invalid relay length or whitespace")
+            target = urlsplit(relay)
+            if (not relay.startswith(("ws://", "wss://"))
+                    or not target.hostname or target.username is not None
+                    or target.password is not None or "#" in relay
+                    or "%" in target.hostname):
+                raise ValueError("invalid relay URL")
+            # Accessing port also checks malformed and out-of-range ports.
+            if target.port == 0:
+                raise ValueError("invalid relay port")
+        except (ValueError, UnicodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid Zap relay URL") from exc
+    return list(dict.fromkeys(relays))
+
+
 def _parse_zap_request(nostr_raw: str, expected_pubkey_hex: str, amount_msat: int) -> dict[str, Any]:
+    if len(nostr_raw) > _ZAP_REQUEST_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="Zap request too large")
     try:
+        if len(nostr_raw.encode("utf-8")) > _ZAP_REQUEST_MAX_BYTES:
+            raise HTTPException(status_code=400, detail="Zap request too large")
         event = json.loads(nostr_raw)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid nostr zap request JSON: {exc}") from exc
+    except HTTPException:
+        raise
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid nostr zap request JSON") from exc
 
     if not isinstance(event, dict):
         raise HTTPException(status_code=400, detail="Invalid nostr zap request")
 
-    if event.get("kind") != 9734:
+    if type(event.get("kind")) is not int or event["kind"] != 9734:
         raise HTTPException(status_code=400, detail="Invalid zap request kind")
+    if type(event.get("created_at")) is not int or not isinstance(event.get("content"), str):
+        raise HTTPException(status_code=400, detail="Invalid zap request event fields")
+    tags = event.get("tags")
+    if (not isinstance(tags, list) or len(tags) > _ZAP_REQUEST_MAX_TAGS
+            or any(not isinstance(tag, list) or len(tag) > _ZAP_REQUEST_MAX_TAG_FIELDS
+                   or any(not isinstance(field, str) for field in tag) for tag in tags)):
+        raise HTTPException(status_code=400, detail="Invalid or oversized zap request tags")
+    _zap_request_relays(tags)
 
-    event_id = str(event.get("id") or "").strip().lower()
-    pubkey = str(event.get("pubkey") or "").strip().lower()
-    signature = str(event.get("sig") or "").strip().lower()
+    event_id = event.get("id")
+    pubkey = event.get("pubkey")
+    signature = event.get("sig")
     try:
+        if not all(isinstance(value, str) for value in (event_id, pubkey, signature)):
+            raise ValueError("invalid signed event fields")
         if len(event_id) != 64 or len(pubkey) != 64 or len(signature) != 128:
             raise ValueError("invalid signed event fields")
+        event_id, pubkey, signature = event_id.lower(), pubkey.lower(), signature.lower()
         if _nostr_event_id_hex(event) != event_id:
             raise ValueError("event id mismatch")
         if not coincurve.PublicKeyXOnly(bytes.fromhex(pubkey)).verify(
@@ -1974,10 +2259,6 @@ def _parse_zap_request(nostr_raw: str, expected_pubkey_hex: str, amount_msat: in
             status_code=400,
             detail="Invalid zap request signature",
         ) from exc
-
-    tags = event.get("tags") or []
-    if not isinstance(tags, list):
-        raise HTTPException(status_code=400, detail="Invalid zap request tags")
 
     p_tags = [t for t in tags if isinstance(t, list) and len(t) >= 2 and t[0] == "p"]
     if len(p_tags) != 1:
@@ -1994,14 +2275,6 @@ def _parse_zap_request(nostr_raw: str, expected_pubkey_hex: str, amount_msat: in
                 status_code=400,
                 detail=f"Zap request contains multiple {tag_name} tags",
             )
-
-    relay_tags = [
-        tag
-        for tag in tags
-        if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relays"
-    ]
-    if not relay_tags:
-        raise HTTPException(status_code=400, detail="Zap request missing relays tag")
 
     p_value = str(p_tags[0][1]).strip().lower()
     if expected_pubkey_hex and p_value != expected_pubkey_hex.lower():
@@ -2103,10 +2376,17 @@ def _get_identity_map() -> dict[str, dict]:
     return identity_map if isinstance(identity_map, dict) else {}
 
 
-def _save_identity_map(data: dict[str, dict]) -> None:
-    cfg = load_config()
-    cfg["identity_map"] = data
-    save_config(cfg)
+def _save_identity_entry(alias: str, entry: dict) -> None:
+    def mutate(cfg):
+        identities = cfg.get("identity_map", {})
+        if not isinstance(identities, dict):
+            raise HTTPException(409, "Invalid identity configuration")
+        if alias not in identities and len(identities) >= IDENTITY_MAP_MAX_ENTRIES:
+            raise HTTPException(400, "too many identity entries")
+        identities[alias] = entry
+        cfg["identity_map"] = identities
+        return True
+    mutate_runtime_config(mutate)
 
 
 def _get_identity_entry(alias: str) -> dict:
@@ -2192,16 +2472,13 @@ async def save_identity_config(payload: IdentityConfigPayload, request: Starlett
     if any(len(relay) > IDENTITY_RELAY_URL_MAX_LENGTH for relay in relays):
         raise HTTPException(status_code=400, detail="relay URL is too long")
 
-    identity_map = _get_identity_map()
-    if alias not in identity_map and len(identity_map) >= IDENTITY_MAP_MAX_ENTRIES:
-        raise HTTPException(status_code=400, detail="too many identity entries")
-    identity_map[alias] = {
+    entry = {
         "nostr_pubkey": normalized_pubkey,
         "relays": relays,
         "nip05_enabled": bool(payload.nip05_enabled),
         "zap_enabled": bool(payload.zap_enabled),
     }
-    _save_identity_map(identity_map)
+    _save_identity_entry(alias, entry)
 
     return {
         "alias": alias,
@@ -3511,27 +3788,8 @@ async def _resolve_lnurl_invoice(
     amount_sat: int,
     payer_note: Optional[str] = None,
 ) -> dict[str, Any]:
-    target = target.strip()
-
-    if not target or "@" not in target:
-        raise HTTPException(status_code=400, detail="Invalid lightning address")
-
-    username, domain = target.split("@", 1)
-    username = username.strip()
-    domain = domain.strip()
-
-    if not username or not domain:
-        raise HTTPException(status_code=400, detail="Invalid lightning address")
-
-    lnurlp_url = f"https://{domain}/.well-known/lnurlp/{username}"
-
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-            meta_resp = await client.get(lnurlp_url)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LNURL metadata request failed: {exc}") from exc
-
-    meta = _parse_lnurl_metadata_response(meta_resp)
+    lnurlp_url = _lightning_address_to_lnurlp_url(target)
+    meta = await _fetch_lnurl_metadata_from_url(lnurlp_url)
 
     callback = meta.get("callback")
     min_sendable = int(meta.get("minSendable") or 0)
@@ -3539,7 +3797,7 @@ async def _resolve_lnurl_invoice(
     comment_allowed = int(meta.get("commentAllowed") or 0)
 
     if not callback:
-        raise HTTPException(status_code=502, detail=f"LNURL metadata missing callback: {meta}")
+        raise HTTPException(status_code=502, detail="LNURL metadata missing callback")
 
     amount_msat = amount_sat * 1000
 
@@ -3559,11 +3817,7 @@ async def _resolve_lnurl_invoice(
     if payer_note and comment_allowed > 0:
         params["comment"] = payer_note[:comment_allowed]
 
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-            invoice_resp = await client.get(callback, params=params)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LNURL callback request failed: {exc}") from exc
+    invoice_resp = await lnurl_egress.get(callback, timeout=REQUEST_TIMEOUT, params=params)
 
     try:
         invoice_data = invoice_resp.json()
@@ -3571,12 +3825,12 @@ async def _resolve_lnurl_invoice(
         lnurl_pay.reject('invalid')
 
     if invoice_resp.status_code >= 400:
-        raise HTTPException(status_code=502, detail=f"LNURL callback error: {invoice_data}")
+        raise HTTPException(status_code=502, detail="LNURL callback returned an HTTP error")
 
     if not isinstance(invoice_data, dict):
         lnurl_pay.reject('invalid')
     if invoice_data.get("status") == "ERROR":
-        raise HTTPException(status_code=400, detail=invoice_data.get("reason") or "LNURL returned error")
+        raise HTTPException(status_code=400, detail="LNURL service rejected the callback request")
 
     payment_request = invoice_data.get("pr")
     if not payment_request:
@@ -3663,12 +3917,7 @@ def _parse_lnurl_metadata_response(response: httpx.Response) -> dict[str, Any]:
 
 
 async def _fetch_lnurl_metadata_from_url(url: str) -> dict[str, Any]:
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-            resp = await client.get(url)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LNURL metadata request failed: {exc}") from exc
-
+    resp = await lnurl_egress.get(url, timeout=REQUEST_TIMEOUT)
     return _parse_lnurl_metadata_response(resp)
 
 
@@ -3681,10 +3930,10 @@ def _lightning_address_to_lnurlp_url(target: str) -> str:
     username = username.strip()
     domain = domain.strip()
 
-    if not username or not domain:
+    if not username or not domain or any(c in domain for c in '/?#@\\%'):
         raise HTTPException(status_code=400, detail="Invalid lightning address")
 
-    return f"https://{domain}/.well-known/lnurlp/{username}"
+    return str(lnurl_egress.checked_url(f"https://{domain}/.well-known/lnurlp/{quote(username, safe='')}"))
 
 async def _resolve_lnurl_bech32_invoice(
     *,
@@ -3694,13 +3943,7 @@ async def _resolve_lnurl_bech32_invoice(
 ) -> dict[str, Any]:
     url = _decode_lnurl_bech32(lnurl)
 
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-            meta_resp = await client.get(url)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LNURL metadata request failed: {exc}") from exc
-
-    meta = _parse_lnurl_metadata_response(meta_resp)
+    meta = await _fetch_lnurl_metadata_from_url(url)
 
     callback = meta.get("callback")
     min_sendable = int(meta.get("minSendable") or 0)
@@ -3708,7 +3951,7 @@ async def _resolve_lnurl_bech32_invoice(
     comment_allowed = int(meta.get("commentAllowed") or 0)
 
     if not callback:
-        raise HTTPException(status_code=502, detail=f"LNURL metadata missing callback: {meta}")
+        raise HTTPException(status_code=502, detail="LNURL metadata missing callback")
 
     amount_msat = amount_sat * 1000
 
@@ -3728,11 +3971,7 @@ async def _resolve_lnurl_bech32_invoice(
     if comment and comment_allowed > 0:
         params["comment"] = comment[:comment_allowed]
 
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-            invoice_resp = await client.get(callback, params=params)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LNURL callback request failed: {exc}") from exc
+    invoice_resp = await lnurl_egress.get(callback, timeout=REQUEST_TIMEOUT, params=params)
 
     try:
         invoice_data = invoice_resp.json()
@@ -3740,12 +3979,12 @@ async def _resolve_lnurl_bech32_invoice(
         lnurl_pay.reject('invalid')
 
     if invoice_resp.status_code >= 400:
-        raise HTTPException(status_code=502, detail=f"LNURL callback error: {invoice_data}")
+        raise HTTPException(status_code=502, detail="LNURL callback returned an HTTP error")
 
     if not isinstance(invoice_data, dict):
         lnurl_pay.reject('invalid')
     if invoice_data.get("status") == "ERROR":
-        raise HTTPException(status_code=400, detail=invoice_data.get("reason") or "LNURL returned error")
+        raise HTTPException(status_code=400, detail="LNURL service rejected the callback request")
 
     payment_request = invoice_data.get("pr")
     if not payment_request:
@@ -4171,11 +4410,36 @@ async def _cloudflare_upsert_txt_record(
         "Authorization": f"Bearer {cf['api_token']}",
         "Content-Type": "application/json",
     }
-    existing = (
-        existing_records
-        if existing_records is not None
-        else await _cloudflare_lookup_txt_records(name=name, cloudflare_config=cf)
-    )
+    # An unqualified create may be idempotent, but must never overwrite
+    # another publication. Updates require a caller-reviewed snapshot.
+    marker = ".user._bitcoin-payment."
+    username, sep, domain = name.partition(marker)
+    if (not sep or _public_bip353_dns_name(f"{username}@{domain}", cf["zone_name"]) != name
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", cf["zone_id"])):
+        raise HTTPException(400, "Invalid Cloudflare publication scope")
+
+    def snapshot(records):
+        if not records:
+            return ()
+        if len(records) != 1:
+            raise HTTPException(409, "Multiple TXT records; DNS publication unchanged")
+        record = records[0]
+        record_id = str(record.get("id") or "")
+        old_content = str(record.get("content") or "")
+        old_offer = _extract_offer_from_txt_record(old_content)
+        if (not re.fullmatch(r"[A-Za-z0-9_-]+", record_id)
+                or not _is_standard_offer_txt(record, name, old_offer)):
+            raise HTTPException(409, "Existing TXT record is not an unambiguous BIP353 publication")
+        return (record_id, _normalize_dns_txt_record(old_content), record.get("ttl"))
+
+    existing = await _cloudflare_lookup_txt_records(name=name, cloudflare_config=cf)
+    current = snapshot(existing)
+    if existing_records is not None and current != snapshot(existing_records):
+        raise HTTPException(409, "DNS records changed; review the publication again")
+    if existing_records is None and existing:
+        if current[1] == _normalize_dns_txt_record(content):
+            return existing[0]
+        raise HTTPException(409, "Existing DNS publication differs; no record overwritten")
 
     payload = {
         "type": "TXT",
@@ -4204,8 +4468,8 @@ async def _cloudflare_upsert_txt_record(
     except Exception:
         raise HTTPException(status_code=502, detail="Cloudflare returned invalid response")
 
-    if response.status_code >= 400 or not data.get("success", False):
-        raise HTTPException(status_code=502, detail=f"Cloudflare error: {data}")
+    if response.status_code >= 400 or not isinstance(data, dict) or data.get("success") is not True:
+        raise HTTPException(status_code=502, detail="Cloudflare DNS publication failed")
 
     return data.get("result", {})
 
@@ -4578,6 +4842,7 @@ async def _repair_public_bip353_record(payload: PublicBip353RepairRequest | None
             )
 
         cfg = load_config()
+        expected_config = copy.deepcopy(cfg)
         address = str(cfg.get("public_bolt12_address", "")).strip().lower()
         cloudflare_config = _saved_cloudflare_config(cfg)
         dns_name = _public_bip353_dns_name(
@@ -4639,12 +4904,16 @@ async def _repair_public_bip353_record(payload: PublicBip353RepairRequest | None
             cloudflare_config=cloudflare_config,
             existing_records=latest_records,
         )
-        # A different settings handler may have saved unrelated fields during the DNS call.
-        latest_cfg = load_config()
+        # Commit only this operation's changes against its original snapshot.
+        # A successful DNS write is not rolled back blindly on a local conflict.
+        latest_cfg = cfg
         _remember_public_bip353(latest_cfg,dns_name,offer_response.offer,backend_id,cloudflare_config)
         if payload and payload.use_lnd:
             latest_cfg["public_receiving_backend_id"] = backend_id
-        save_config(latest_cfg)
+        try:
+            save_config(latest_cfg, expected_config=expected_config)
+        except (HTTPException, OSError):
+            raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
         current = _set_public_bip353_runtime_status(
             "present",
             address=address,
@@ -4737,8 +5006,9 @@ def _alias_dns_revision(cfg: dict[str, Any]) -> str:
 
 
 def _alias_dns_records_revision(records: list[dict[str, Any]]) -> str:
-    snapshot = sorted((str(record.get('id', '')), str(record.get('content', '')))
-                      for record in records)
+    snapshot = sorted((str(record.get('id', '')), str(record.get('content', '')),
+                       str(record.get('name', '')), str(record.get('type', '')),
+                       str(record.get('ttl', ''))) for record in records)
     return hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
 
 
@@ -4765,6 +5035,7 @@ def _published_bip353_verification_entries(
                     "dns_name": _alias_dns_name(alias_name),
                     "expected_offer": str(alias_data.get("last_offer") or "").strip(),
                     "stored_dns_name": str(alias_data.get("dns_name") or ""),
+                    "stored_zone_id": str(alias_data.get("dns_zone_id") or ""),
                 }
             )
 
@@ -4875,9 +5146,13 @@ async def _verify_published_bip353_records(scope: str) -> dict[str, Any]:
                 "status": status,
                 "detail": error,
                 "stored_dns_name": entry.get('stored_dns_name', entry['dns_name']),
-                "needs_update": status != 'present' or entry.get('stored_dns_name', entry['dns_name']) != entry['dns_name'],
-                "repairable": entry['source'] == 'alias' and status in {'missing', 'present'}
-                    and entry['expected_offer'].startswith('lno'),
+                "needs_update": (status != 'present'
+                    or entry.get('stored_dns_name', entry['dns_name']) != entry['dns_name']
+                    or (entry['source'] == 'alias' and entry.get('stored_zone_id') != cloudflare_config['zone_id'])),
+                "repairable": entry['source'] == 'alias' and entry['expected_offer'].startswith('lno')
+                    and (status == 'missing' or (status == 'present' and len(records) == 1
+                         and _normalize_dns_txt_record(str(records[0].get('content') or '')) ==
+                             _normalize_dns_txt_record(build_bip353_txt_value(entry['expected_offer'])))),
                 # Replacement requires separate, explicit confirmation of this
                 # exact single BIP353 record. Other TXT data and duplicates stay manual.
                 "replaceable": entry['source'] == 'alias' and status == 'mismatch'
@@ -4917,6 +5192,9 @@ async def _repair_alias_dns_records(payload: AliasDnsRepairRequest) -> dict[str,
         cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
         entries = {entry['name']: entry for entry in _published_bip353_verification_entries(cfg, 'aliases')}
         names = list(dict.fromkeys(_normalize_alias_name(name) for name in payload.aliases))
+        confirm_only = {_normalize_alias_name(name) for name in payload.confirm_only}
+        if not confirm_only.issubset(names) or confirm_only.intersection(payload.replace_records):
+            raise HTTPException(400, 'Invalid confirmation-only aliases')
         if any(name not in entries or not entries[name]['expected_offer'].startswith('lno') for name in names):
             raise HTTPException(409, 'Only published aliases with an existing offer can be repaired')
         results = []
@@ -4924,14 +5202,30 @@ async def _repair_alias_dns_records(payload: AliasDnsRepairRequest) -> dict[str,
             entry = entries[name]
             owner = (cfg.get('aliases') or {})[name].get('backend_id', lightning_backends.LND_ID)
             try:
+                snapshot = load_config()
+                expected_config = copy.deepcopy(snapshot)
+                original_alias = (snapshot.get("aliases") or {}).get(name)
+                if (not original_alias or original_alias.get("last_offer") != entry["expected_offer"]
+                    or original_alias.get("backend_id", lightning_backends.LND_ID) != owner
+                    or snapshot.get("dns_mode") != "cloudflare"
+                    or _saved_cloudflare_config(snapshot) != _saved_cloudflare_config(cfg)):
+                    results.append({"name": name, "status": "conflict"})
+                    continue
                 # Validate against the parent zone without changing the address.
                 dns_name = _public_bip353_dns_name(entry['address'], cf['zone_name'])
                 records = await _cloudflare_lookup_txt_records(name=dns_name, cloudflare_config=cf)
-                matching = lambda values: len(values) == 1 and _extract_offer_from_txt_record(
-                    str(values[0].get('content') or '')) == entry['expected_offer']
+                expected_content = _normalize_dns_txt_record(build_bip353_txt_value(entry['expected_offer']))
+                matching = lambda values: len(values) == 1 and _normalize_dns_txt_record(
+                    str(values[0].get('content') or '')) == expected_content
+                # A confirmation is local metadata adoption, never a DNS write,
+                # even if the provider record disappeared after the preview.
+                if name in confirm_only and not matching(records):
+                    results.append({'name': name, 'status': 'conflict'})
+                    continue
                 created = False
                 replace = (len(records) == 1 and bool(records[0].get('id')) and
                            bool(_extract_offer_from_txt_record(str(records[0].get('content') or ''))) and
+                           _extract_offer_from_txt_record(str(records[0].get('content') or '')) != entry['expected_offer'] and
                            payload.replace_records.get(name) == _alias_dns_records_revision(records))
                 if not records or (not matching(records) and replace):
                     current = load_config()
@@ -4953,8 +5247,8 @@ async def _repair_alias_dns_records(payload: AliasDnsRepairRequest) -> dict[str,
                 if not matching(records):
                     results.append({'name': name, 'status': 'conflict'})
                     continue
-                # Reload before saving so an unrelated alias edit is preserved.
-                latest = load_config()
+                # Commit against the per-alias snapshot from before the DNS call.
+                latest = snapshot
                 alias = (latest.get('aliases') or {}).get(name)
                 if (not alias or alias.get('last_offer') != entry['expected_offer'] or
                     alias.get('backend_id', lightning_backends.LND_ID) != owner or
@@ -4963,7 +5257,8 @@ async def _repair_alias_dns_records(payload: AliasDnsRepairRequest) -> dict[str,
                     continue
                 alias['dns_name'] = dns_name
                 alias['dns_content'] = build_bip353_txt_value(entry['expected_offer'])
-                save_config(latest)
+                alias['dns_zone_id'] = cf['zone_id']
+                save_config(latest, expected_config=expected_config)
                 results.append({'name': name, 'status': 'repaired' if created else 'already_present'})
             except Exception as exc:
                 results.append({'name': name, 'status': 'error'})
@@ -5075,6 +5370,8 @@ async def lnurl_callback(
     comment: Optional[str] = Query(default=None),
     nostr: Optional[str] = Query(default=None),
     lnurl: Optional[str] = Query(default=None),
+    *,
+    request: StarletteRequest,
 ) -> dict[str, Any]:
 
     if privacy_mode_enabled():
@@ -5098,6 +5395,9 @@ async def lnurl_callback(
 
     if comment and len(comment) > max(0, LNURL_COMMENT_ALLOWED):
         raise HTTPException(status_code=400, detail="comment too long")
+
+    # Admit before metadata construction, Nostr signature checks or backend I/O.
+    _check_public_alias_invoice_rate_limit(request, alias["username"])
 
     print(f"LNURL callback username={username} amount={amount}")
     amount_sat = max(1, math.ceil(amount / 1000))
@@ -5126,68 +5426,64 @@ async def lnurl_callback(
 
     receiving_backend_id = alias["backend_id"]
 
-    invoice = await _create_bound_invoice(
-        receiving_backend_id,
-        amount_sat=amount_sat,
-        memo=memo,
-        description_hash=description_hash_b64,
-        method="zap" if zap_request_event else "lightning_address",
-        counterparty=alias["identifier"],
-    )
+    async with _zap_queue_admission(bool(zap_request_event)):
+        invoice = await _create_public_bound_invoice(
+            receiving_backend_id,
+            amount_sat=amount_sat,
+            memo=memo,
+            description_hash=description_hash_b64,
+            method="zap" if zap_request_event else "lightning_address",
+            counterparty=alias["identifier"],
+            **({"expiry": NOSTR_ZAP_INVOICE_EXPIRY_SECONDS} if zap_request_event else {}),
+        )
 
-    payment_request = invoice["payment_request"] if isinstance(invoice, dict) else str(invoice)
-    # --- ZAP QUEUE STORE -----------------------------------------
-    if nostr and zap_request_event:
-        try:
-            zap_request = json.loads(nostr)
+        payment_request = invoice["payment_request"] if isinstance(invoice, dict) else str(invoice)
+        # --- ZAP QUEUE STORE -----------------------------------------
+        if nostr and zap_request_event:
+            try:
+                zap_request = zap_request_event
+                relays = _zap_request_relays(zap_request["tags"])
 
-            def _extract_relays(tags):
-                for t in tags:
-                    if isinstance(t, list) and len(t) > 1 and t[0] == "relays":
-                        return t[1:]
-                return []
+                payment_hash = ""
+                if isinstance(invoice, dict):
+                    payment_hash = str(invoice.get("payment_hash") or "").strip()
 
-            relays = _extract_relays(zap_request.get("tags", []))
+                if not payment_hash:
+                    raise ValueError("Invoice missing payment_hash")
 
-            payment_hash = ""
-            if isinstance(invoice, dict):
-                payment_hash = str(invoice.get("payment_hash") or "").strip()
+                queued_at = int(time.time())
+                pending_key = payment_hash if receiving_backend_id == lightning_backends.LND_ID else f'{receiving_backend_id}:{payment_hash}'
+                pending_item = {
+                    "payment_hash": payment_hash,
+                    "created_at": queued_at,
+                    "expires_at": queued_at + NOSTR_ZAP_INVOICE_EXPIRY_SECONDS,
+                    "invoice_expiry_explicit": True,
+                    "identity_alias": username,
+                    "backend_id": receiving_backend_id,
+                    "recipient_pubkey_hex": recipient_nostr_hex,
+                    "payer_pubkey_hex": zap_request.get("pubkey"),
+                    "amount_msat": amount,
+                    "payment_request": payment_request,
+                    "relays": relays,
+                    "zap_request_event": zap_request,
+                    "zap_request_raw": nostr,
+                    "comment": comment or "",
+                    "is_zap": bool(zap_request_event),
+                    "identifier": alias["identifier"],
+                    "published": False,
+                }
 
-            if not payment_hash:
-                raise ValueError("Invoice missing payment_hash")
+                _queue_pending_zap(pending_key, pending_item)
+                NOSTR_ZAP_WAKE_EVENT.set()
+                print(
+                    f"[Zap] queued hash={payment_hash[-12:]} relays={len(relays)}",
+                    flush=True,
+                )
 
-            pending = _get_pending_zaps()
-
-            queued_at = int(time.time())
-            pending_key = payment_hash if receiving_backend_id == lightning_backends.LND_ID else f'{receiving_backend_id}:{payment_hash}'
-            pending[pending_key] = {
-                "payment_hash": payment_hash,
-                "created_at": queued_at,
-                "expires_at": queued_at + NOSTR_ZAP_INVOICE_EXPIRY_SECONDS,
-                "identity_alias": username,
-                "backend_id": receiving_backend_id,
-                "recipient_pubkey_hex": recipient_nostr_hex,
-                "payer_pubkey_hex": zap_request.get("pubkey"),
-                "amount_msat": amount,
-                "payment_request": payment_request,
-                "relays": relays,
-                "zap_request_event": zap_request,
-                "zap_request_raw": nostr,
-                "comment": comment or "",
-                "is_zap": bool(zap_request_event),
-                "identifier": alias["identifier"],
-                "published": False,
-            }
-
-            _save_pending_zaps(pending)
-            NOSTR_ZAP_WAKE_EVENT.set()
-            print(
-                f"[Zap] queued hash={payment_hash[-12:]} relays={len(relays)}",
-                flush=True,
-            )
-
-        except Exception as e:
-            print("zap queue error:", e)
+            except Exception as exc:
+                # Never return a payable Zap invoice without a durable receipt job.
+                print(f"[Zap] queue save failed: {type(exc).__name__}", flush=True)
+                raise HTTPException(503, "Zap receipt queue unavailable") from exc
     # -------------------------------------------------------------
     success_message = f"Payment request for {alias['identifier']}"
     if comment:
@@ -5372,7 +5668,7 @@ async def _apply_privacy_cleanup_at_startup():
             try:
                 cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
                 for name, offers in sorted(records.items()):
-                    if not name.endswith('.' + cf['zone_name']):
+                    if not offers or not name.endswith('.' + cf['zone_name']):
                         manual.add(name)
                         continue
                     result = await _cloudflare_delete_txt_record(
@@ -5426,7 +5722,7 @@ async def schedule_privacy_cleanup(payload: PrivacyCleanupAction, request: Starl
             else:
                 if not payload.confirmed:
                     raise HTTPException(400, "Explicit deletion confirmation is required.")
-                _require_current_ui_password(request, payload.password)
+                await _require_current_ui_password_async(request, payload.password)
                 # A second runtime config path may contain stale backend data.
                 from backend import config
                 if CONFIG_JSON_PATH.resolve() != Path(config.CONFIG_PATH).resolve():
@@ -5708,6 +6004,7 @@ async def manage_lnd_connection(payload: LndConnectionAction, request: Starlette
     async with lightning_backends.CONFIG_LOCK, NOSTR_SECRET_STORE_LOCK:
         _assert_no_pending_privacy_cleanup()
         cfg = load_config()
+        expected_config = copy.deepcopy(cfg)
         settings = lightning_backends.state(cfg)
         lnd = settings["lnd"]
         if payload.revision != lnd.get("revision") or payload.expected_backend_id != settings["active"]:
@@ -5745,7 +6042,7 @@ async def manage_lnd_connection(payload: LndConnectionAction, request: Starlette
             })
             settings["lnd"] = lnd
             cfg["lightning_backend"] = settings
-            save_config(cfg, expected_lnd_revision=payload.revision)
+            save_config(cfg, expected_lnd_revision=payload.revision, expected_config=expected_config)
             result = _backend_setup_state(load_config())
             result["lnd_provisioning_required"] = True
             return JSONResponse(result, status_code=202, headers=_no_store_headers())
@@ -5804,7 +6101,6 @@ async def manage_lnd_connection(payload: LndConnectionAction, request: Starlette
                 except (OSError, ValueError, RuntimeError, KeyError, httpx.HTTPError):
                     raise _lnd_setup_error("keys", "LND remains enabled. The original Nostr or NWC keys could not be verified or migrated. Restore the original node, keys and app backup before trying again.") from None
                 _confirm_lnd_bindings(payload.bindings)
-            cfg = load_config()
             if not cfg.get("public_receiving_backend_id"):
                 if not lnd["removed"]:
                     cfg["public_receiving_backend_id"] = _public_receiving_backend_id(cfg)
@@ -5844,7 +6140,7 @@ async def manage_lnd_connection(payload: LndConnectionAction, request: Starlette
                 settings["lnd"]["removed_at"] = int(time.time())
             cfg["lightning_backend"] = settings
             try:
-                save_config(cfg, expected_lnd_revision=payload.revision)
+                save_config(cfg, expected_lnd_revision=payload.revision, expected_config=expected_config)
             except OSError:
                 raise HTTPException(503, "Could not confirm that the LND setting was saved. Reload Setup before retrying.") from None
     if adding or resuming:
@@ -5965,6 +6261,7 @@ async def save_lightning_backend(payload: dict, request: StarletteRequest):
     async with lightning_backends.CONFIG_LOCK, lightning_backends.PAYMENT_LOCK:
         _assert_no_pending_privacy_cleanup()
         cfg = load_config()
+        expected_config = copy.deepcopy(cfg)
         had_wallet = bool(_lnd_is_enabled(cfg) or lightning_backends.connected_phoenixd(cfg))
         current = lightning_backends.state(cfg)
         expected = {
@@ -5985,7 +6282,6 @@ async def save_lightning_backend(payload: dict, request: StarletteRequest):
                 raise HTTPException(409, "LND is missing or deactivated. Resume the original node before selecting it.")
             if settings["lnd"].get("node_id"):
                 await _lnd_getinfo()
-        cfg = load_config()
         if not cfg.get("public_receiving_backend_id"):
             if _lnd_is_enabled(cfg) or had_wallet:
                 cfg["public_receiving_backend_id"] = _public_receiving_backend_id(cfg)
@@ -5993,9 +6289,9 @@ async def save_lightning_backend(payload: dict, request: StarletteRequest):
                 cfg["public_receiving_backend_id"] = settings["phoenixd"]["id"]
         cfg["lightning_backend"] = settings
         phoenixd = lightning_backends.connected_phoenixd(cfg)
+        cfg = save_config(cfg, expected_config=expected_config)
         if phoenixd:
             companion_push.phoenixd_push_start(DB_PATH, settings['phoenixd']['id'])
-        save_config(cfg)
         if not had_wallet and phoenixd:
             _start_wallet_workers()
     return JSONResponse(_backend_setup_state(cfg), headers=_no_store_headers())
@@ -6028,6 +6324,7 @@ async def phoenix_connection_preview(request: StarletteRequest):
 
 async def _delete_phoenixd_publications(cfg, backend_id):
     """Withdraw only locally tracked publications for the selected wallet."""
+    expected_config = copy.deepcopy(cfg)
     aliases = {
         name: alias for name, alias in (cfg.get('aliases') or {}).items()
         if alias.get('backend_id') == backend_id
@@ -6040,18 +6337,33 @@ async def _delete_phoenixd_publications(cfg, backend_id):
     offers = registered_offers | {alias['last_offer'] for alias in aliases.values() if alias.get('last_offer')}
     cloudflare = _saved_cloudflare_config(cfg)
     records: dict[str, set[str]] = {}
+    unverified = set()
     for name, alias in aliases.items():
         if offer := alias.get('last_offer'):
-            dns_names = {alias.get('dns_name'), _alias_dns_name(name)} - {None, ''}
-            if cloudflare['zone_name']:
-                # Older versions also published at the zone root for aliases
-                # whose receiving domain was a subdomain.
-                dns_names.add(f"{name}.user._bitcoin-payment.{cloudflare['zone_name']}")
+            if alias.get('dns_zone_id'):
+                dns_names = {alias.get('dns_name')} - {None, ''}
+                if (alias['dns_zone_id'] != cloudflare['zone_id']
+                        or _normalize_dns_txt_record(str(alias.get('dns_content') or ''))
+                           != _normalize_dns_txt_record(build_bip353_txt_value(offer))):
+                    unverified.update(dns_names)
+                    continue
+            else:
+                dns_names = {alias.get('dns_name'), _alias_dns_name(name)} - {None, ''}
+                if cloudflare['zone_name']:
+                    # Historical zone-root publications with no recorded scope.
+                    dns_names.add(f"{name}.user._bitcoin-payment.{cloudflare['zone_name']}")
             for dns_name in dns_names:
                 records.setdefault(dns_name, set()).add(offer)
     for item in list_all_history_bip353():
         if item['offer'] in offers and item['dns_name']:
+            if ((item.get('dns_zone_id') or item.get('published_offer'))
+                    and (item.get('dns_zone_id') != cloudflare['zone_id']
+                         or item.get('published_offer') != item['offer'])):
+                unverified.add(item['dns_name'])
+                continue
             records.setdefault(item['dns_name'], set()).add(item['offer'])
+    for name in unverified:
+        records.pop(name, None)
 
     dns_mode = cfg.get('dns_mode')
     # The public Setup address is managed separately from generated offers and aliases.
@@ -6063,21 +6375,22 @@ async def _delete_phoenixd_publications(cfg, backend_id):
             if name.rstrip('.').lower() != public_dns_name
         }
 
-    manual_dns = []
+    manual_dns = sorted(unverified)
     if records and dns_mode == 'cloudflare':
         cf = _require_cloudflare_config(cloudflare)
         for name, expected_offers in sorted(records.items()):
             if not name.rstrip('.').lower().endswith('.' + cf['zone_name']):
                 manual_dns.append(name)
                 continue
-            deleted = await _cloudflare_delete_txt_record(name=name, cloudflare_config=cf, expected_offers=expected_offers)
+            deleted = await _cloudflare_delete_txt_record(name=name, cloudflare_config=cf,
+                                                          expected_offers=expected_offers, recheck=True)
             if deleted.get('retained_bolt12'):
                 manual_dns.append(name)
     elif records:
-        manual_dns = sorted(records)
+        manual_dns = sorted(set(manual_dns) | set(records))
 
     # Keep local ownership data available for retry if any DNS request failed.
-    latest = load_config()
+    latest = copy.deepcopy(expected_config)
     current_aliases = latest.get('aliases') or {}
     retired = set(latest.get('retired_payment_aliases', []))
     for name, alias in aliases.items():
@@ -6090,7 +6403,7 @@ async def _delete_phoenixd_publications(cfg, backend_id):
     if isinstance(direct, dict) and direct.get('backend_id') == backend_id:
         latest['public_standard_offer'] = None
     latest['retired_payment_aliases'] = sorted(retired)
-    save_config(latest)
+    latest = save_config(latest, expected_config=expected_config)
     with _db_conn() as conn:
         conn.executemany(
             "DELETE FROM history_bip353 WHERE history_id IN (SELECT id FROM offer_history WHERE offer=?)",
@@ -6113,6 +6426,7 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
     async with lightning_backends.CONFIG_LOCK, lightning_backends.PAYMENT_LOCK:
         _assert_no_pending_privacy_cleanup()
         cfg = load_config()
+        expected_config = copy.deepcopy(cfg)
         settings = lightning_backends.state(cfg)
         instance = settings.get('phoenixd')
         if not instance or (instance['id'], instance.get('revision')) != (payload.backend_id, payload.revision):
@@ -6126,17 +6440,16 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
                 await lightning_backends.checked_client(instance)
                 instance.pop('paused')
                 instance['revision'] = secrets.token_hex(16)
-                companion_push.stop_phoenixd_deliveries(DB_PATH, backend_id)
-                companion_push.phoenixd_push_start(DB_PATH, backend_id)
                 active = settings.get("active")
                 if active != backend_id and not (
                     active == lightning_backends.LND_ID
                     and _lnd_is_enabled(cfg)
                 ):
                     settings["active"] = backend_id
-                cfg = load_config()
                 cfg['lightning_backend'] = settings
-                save_config(cfg)
+                cfg = save_config(cfg, expected_config=expected_config)
+                companion_push.stop_phoenixd_deliveries(DB_PATH, backend_id)
+                companion_push.phoenixd_push_start(DB_PATH, backend_id)
                 _start_wallet_workers()
         else:
             if payload.delete_history:
@@ -6162,18 +6475,20 @@ async def manage_phoenix_connection(payload: PhoenixConnectionAction, request: S
             if settings['active'] == backend_id:
                 settings['active'] = lightning_backends.LND_ID if _lnd_is_enabled(cfg) else None
             cfg['lightning_backend'] = settings
-            save_config(cfg)
+            cfg = save_config(cfg, expected_config=expected_config)
             # Persist the paused state first so an interrupted removal can be
             # retried without bringing the wallet back online.
             if payload.delete_publications:
                 cfg, manual_dns = await _delete_phoenixd_publications(cfg, backend_id)
-                settings = cfg['lightning_backend']
             companion_push.stop_phoenixd_deliveries(DB_PATH, backend_id, delete_history=payload.delete_history)
             if payload.action == 'remove':
+                expected_config = copy.deepcopy(cfg)
+                settings = lightning_backends.state(cfg)
                 if instance.get('node_id'):
                     settings.setdefault('detached_phoenixd', {})[instance['node_id']] = backend_id
                 settings['phoenixd'] = None
-                save_config(cfg)
+                cfg['lightning_backend'] = settings
+                cfg = save_config(cfg, expected_config=expected_config)
 
     result = _backend_setup_state(cfg)
     if manual_dns:
@@ -6365,6 +6680,9 @@ async def _setup_standard_receiving_backend(cfg, previous_address, previous_mode
 @app.post("/api/setup/config")
 @_serialize_offer_publication
 async def set_setup_config(payload: dict, request: StarletteRequest):
+    cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
+    previous_hash = str(cfg.get("ui_password_hash", "")).strip()
     if _is_pay_ui_enabled():
         require_pay_auth(request)
         _require_csrf(request)
@@ -6374,9 +6692,21 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
     current_password = str(safe_payload.pop("current_password", "") or "")
     if password:
         # A session alone must not be enough to take over the account.
-        _require_current_ui_password(request, current_password)
+        verified_hash = previous_hash or (_hash_password(PAY_UI_PASSWORD) if PAY_UI_PASSWORD else "")
+        await _require_current_ui_password_async(request, current_password, current_hash=verified_hash)
+        # An unchanged Argon2 credential keeps its salt and existing sessions.
+        # Derive a changed/new credential before any external DNS side effects.
+        if ui_password.is_argon_hash(previous_hash) and password == current_password:
+            new_password_hash = previous_hash
+        else:
+            new_password_hash = await _await_password_worker(
+                _submit_password_creation(_client_ip(request), password)
+            )
+        if verified_hash != _get_effective_ui_password_hash():
+            raise HTTPException(409, "Password changed. Please sign in again.")
+        if verified_hash:
+            require_pay_auth(request)
 
-    cfg = load_config()
     if "allow_unsigned_bip353" in safe_payload:
         if type(safe_payload["allow_unsigned_bip353"]) is not bool:
             raise HTTPException(422, "Invalid BIP353 DNSSEC policy")
@@ -6533,26 +6863,19 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
                     [],
                 )
 
-    current_cfg = load_config()
-    previous_hash = str(current_cfg.get("ui_password_hash", "")).strip()
-    cfg["ui_password_hash"] = _hash_password(password) if password else previous_hash
-    if "lightning_backend" in current_cfg:
-        cfg["lightning_backend"] = current_cfg["lightning_backend"]
-    if assigning_public and (current_cfg.get("public_receiving_backend_id") != privacy_cleanup.UNASSIGNED or
-                             lightning_backends.state(current_cfg).get("active") != new_owner):
-        raise HTTPException(409, "Receiving backend changed. Reload Setup before saving.")
+    if password:
+        cfg["ui_password_hash"] = new_password_hash
+    # Compare against the exact credential and receiving state captured before
+    # any network awaits; do not silently adopt a later reset's authorization.
     cfg.setdefault('public_receiving_backend_id', _public_receiving_backend_id(cfg))
     try:
-        save_config(cfg)
+        save_config(cfg, expected_config=expected_config)
     except (HTTPException, OSError):
         if public_bip353 and public_bip353["published"]:
             raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
         raise
     if password and cfg["ui_password_hash"] != previous_hash:
-        for sessions in (PAY_SESSIONS, NWC_SESSIONS):
-            for token, meta in sessions.copy().items():
-                if meta.get("password_hash") != cfg["ui_password_hash"]:
-                    sessions.pop(token, None)
+        _revoke_ui_sessions(cfg["ui_password_hash"], matching=False)
 
     return {"ok": True, "public_bip353": public_bip353}
 @app.post("/api/create-offer", response_model=OfferResponse)
@@ -6611,6 +6934,7 @@ async def update_public_standard_offer(payload: PublicStandardOfferRequest, requ
     async with lightning_backends.PAYMENT_LOCK:
         _assert_no_pending_privacy_cleanup()
         cfg = load_config()
+        expected_config = copy.deepcopy(cfg)
         if payload.action == "remove":
             cfg["public_standard_offer"] = None
         else:
@@ -6621,8 +6945,7 @@ async def update_public_standard_offer(payload: PublicStandardOfferRequest, requ
                 raise HTTPException(409, "Receiving wallet unavailable.")
             # Never reuse the latest private offer or accept arbitrary client-supplied LNO strings.
             offer = (await _create_bound_offer(OfferRequest(description="BOLT12 Pay"), payload.backend_id, cfg)).offer
-            cfg = load_config()
-            lightning_backends.selected(cfg, payload.backend_id)
+            lightning_backends.selected(load_config(), payload.backend_id)
             cfg["public_standard_offer"] = {"offer": offer, "backend_id": payload.backend_id}
             if _public_standard_offer(cfg) != offer:
                 raise HTTPException(502, "Public offer ownership could not be verified.")
@@ -6630,7 +6953,7 @@ async def update_public_standard_offer(payload: PublicStandardOfferRequest, requ
                 _public_receiving_qr_data(offer)
             except (qrcode.exceptions.DataOverflowError, ValueError):
                 raise HTTPException(422, "Public offer is too large for a QR code.") from None
-        save_config(cfg)
+        save_config(cfg, expected_config=expected_config)
         return JSONResponse(_public_standard_offer_status(cfg), headers=_no_store_headers())
 
 
@@ -6648,6 +6971,7 @@ async def republish_standard_receiving_address(
     async with lightning_backends.PAYMENT_LOCK:
         _assert_no_pending_privacy_cleanup()
         cfg = load_config()
+        expected_config = copy.deepcopy(cfg)
         try:
             lightning_backends.selected(cfg, payload.expected_backend_id)
         except HTTPException:
@@ -6686,16 +7010,16 @@ async def republish_standard_receiving_address(
         await _publish_standard_txt(dns_name, cloudflare, records, offer)
 
         # Ownership is persisted only after Cloudflare accepted the publication.
-        latest = load_config()
+        latest = cfg
         if get_public_bolt12_address().strip().lower() != address:
             raise HTTPException(409, detail={"code": "receive.republish_conflict"})
-        lightning_backends.bound(latest, backend_id)
+        lightning_backends.bound(load_config(), backend_id)
         # The publication records the BOLT12 owner independently of payments
         # and of the separate public LNURL routing pin.
         latest.setdefault("public_receiving_backend_id", _public_receiving_backend_id(cfg))
         _remember_public_bip353(latest, dns_name, offer, backend_id, cloudflare)
         try:
-            save_config(latest)
+            save_config(latest, expected_config=expected_config)
         except (HTTPException, OSError):
             raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
 
@@ -7246,18 +7570,25 @@ async def pay_lnurl(payload: PayLnurlRequest, request: StarletteRequest) -> PayO
     )
 
 @app.post("/api/cloudflare/create-bip353")
+@_serialize_offer_publication
 async def create_cloudflare_bip353(req: CloudflareBIP353Request, request: StarletteRequest):
     require_pay_auth(request)
     _require_csrf(request)
     _check_cloudflare_rate_limit(request)
-    record_name = req.record_name.strip().lower()
-    if not record_name:
-        raise HTTPException(status_code=400, detail="record_name required")
+    _assert_no_pending_privacy_cleanup()
+    record_name = _normalize_alias_name(req.record_name)
+    if not str(req.offer).startswith("lno1"):
+        raise HTTPException(400, "BOLT12 offer required")
 
+    cfg = load_config()
+    cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
     txt_name = _alias_dns_name(record_name)
     txt_value = build_bip353_txt_value(req.offer)
-
-    result = await _cloudflare_upsert_txt_record(name=txt_name, content=txt_value)
+    # This legacy tool does not own existing managed names. It is create-only
+    # (or an exact idempotent retry) and cannot bypass the managed refresh path.
+    _assert_alias_name_available(cfg, record_name)
+    result = await _cloudflare_upsert_txt_record(name=txt_name, content=txt_value,
+                                                 cloudflare_config=cf)
 
     cfg = load_config()
     public_bolt12_address = str(cfg.get("public_bolt12_address", "")).strip()
@@ -7298,8 +7629,9 @@ async def update_address_privacy(payload: AddressPrivacyUpdate, request: Starlet
     _require_csrf(request)
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
     cfg["address_privacy"] = {**(cfg.get("address_privacy") or {}), **payload.model_dump(exclude_unset=True)}
-    save_config(cfg)
+    save_config(cfg, expected_config=expected_config)
     return JSONResponse(_address_privacy(cfg), headers=_no_store_headers())
 
 
@@ -7310,24 +7642,71 @@ async def update_alias_privacy(name: str, payload: AliasPrivacyUpdate, request: 
     _require_csrf(request)
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
     alias_name = _normalize_alias_name(name)
     alias = (cfg.get("aliases") or {}).get(alias_name)
     if not isinstance(alias, dict):
         raise HTTPException(404, "Alias not found")
     alias.update(listed=payload.payment_page_enabled, payment_page_enabled=payload.payment_page_enabled)
-    save_config(cfg)
+    save_config(cfg, expected_config=expected_config)
     return _build_alias_response(alias_name, alias, cfg)
+
+
+# Both public PNG and landing-page SVG rendering share a fixed worker budget.
+# Allow a small bounded queue for pages loading multiple QR images at once.
+# Reject overload beyond that queue. The slot belongs to
+# the actual worker future, not the HTTP request (which may be cancelled).
+_PUBLIC_QR_MAX_BYTES = 4096
+_PUBLIC_QR_MAX_CONCURRENT = 2
+_PUBLIC_QR_MAX_WAITING = 4
+_PUBLIC_QR_SLOTS = BoundedSemaphore(_PUBLIC_QR_MAX_CONCURRENT + _PUBLIC_QR_MAX_WAITING)
+_PUBLIC_QR_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_PUBLIC_QR_MAX_CONCURRENT, thread_name_prefix="public-qr"
+)
+
+
+async def _render_public_qr(renderer, value: str):
+    if not value or len(value) > _PUBLIC_QR_MAX_BYTES:
+        raise HTTPException(422, "QR payload is empty or too large.")
+    try:
+        byte_length = len(value.encode("utf-8"))
+    except UnicodeError:
+        raise HTTPException(422, "Invalid QR payload.") from None
+    if byte_length > _PUBLIC_QR_MAX_BYTES:
+        raise HTTPException(422, "QR payload is too large.")
+    if not _PUBLIC_QR_SLOTS.acquire(blocking=False):
+        raise HTTPException(503, "QR renderer busy. Try again shortly.",
+                            headers={"Retry-After": "1"})
+    try:
+        work = _PUBLIC_QR_EXECUTOR.submit(renderer, value)
+    except BaseException:
+        _PUBLIC_QR_SLOTS.release()
+        raise
+    work.add_done_callback(lambda _: _PUBLIC_QR_SLOTS.release())
+    future = asyncio.wrap_future(work)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        # Do not cancel native work or free its admission slot prematurely.
+        future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        raise
+    except (qrcode.exceptions.DataOverflowError, ValueError):
+        # qrcode versions may report capacity overflow as either exception.
+        raise HTTPException(422, "Payload exceeds QR code capacity.") from None
+
+
+def _public_qr_png(value: str) -> bytes:
+    img = qrcode.make(value)
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 @app.get("/api/qr/{value}")
 async def qr_code(value: str):
-    img = qrcode.make(value)
-
-    buf = BytesIO()
-    img.save(buf, format="PNG")
-
+    png = await _render_public_qr(_public_qr_png, value)
     return Response(
-        buf.getvalue(),
+        png,
         media_type="image/png",
         headers={
             "Cache-Control": "public, max-age=300",
@@ -7352,6 +7731,7 @@ async def create_alias_http(payload: AliasCreateRequest, request: StarletteReque
 async def _create_published_receiving_alias(payload: AliasCreateRequest):
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
     lightning_backends.selected(cfg, payload.backend_id)
     backend_id = lightning_backends.state(cfg)["active"]
     name = _normalize_alias_name(payload.name)
@@ -7386,7 +7766,7 @@ async def _create_published_receiving_alias(payload: AliasCreateRequest):
     assert_name_free(load_config())
     await _publish_receiving_txt(dns_name, offer, cloudflare, [])
 
-    latest = load_config()
+    latest = cfg
     alias = {
         "backend_id": backend_id,
         "description": description,
@@ -7394,13 +7774,14 @@ async def _create_published_receiving_alias(payload: AliasCreateRequest):
         "published": True,
         "dns_name": dns_name,
         "dns_content": build_bip353_txt_value(offer),
+        "dns_zone_id": cloudflare["zone_id"],
         "last_offer": offer,
         "listed": False,
         "payment_page_enabled": False,
     }
     latest["aliases"] = {**(latest.get("aliases") or {}), name: alias}
     try:
-        save_config(latest)
+        save_config(latest, expected_config=expected_config)
     except (HTTPException, OSError):
         raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
     return _build_alias_response(name, alias)
@@ -7410,6 +7791,7 @@ def create_alias(payload: AliasCreateRequest, request: StarletteRequest):
     require_pay_auth(request)
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
     aliases = cfg.get("aliases", {}) or {}
 
     name = _normalize_alias_name(payload.name)
@@ -7441,9 +7823,40 @@ def create_alias(payload: AliasCreateRequest, request: StarletteRequest):
     }
 
     cfg["aliases"] = aliases
-    save_config(cfg)
+    save_config(cfg, expected_config=expected_config)
 
     return _build_alias_response(name, aliases[name], cfg)
+
+
+def _manual_alias_dns_scope(cfg, alias_name, alias):
+    """Use recorded publication evidence, not the current receiving address."""
+    cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+    name = str(alias.get("dns_name") or "").strip().lower().rstrip(".")
+    offer = alias.get("last_offer")
+    marker = f"{alias_name}.user._bitcoin-payment."
+    zone_id = alias.get("dns_zone_id")
+    if (not name.startswith(marker) or not name.endswith("." + cf["zone_name"])
+            or not name[len(marker):] or not isinstance(offer, str)
+            or not offer.startswith("lno") or offer != offer.strip()
+            or not _valid_lnurl_hostname(name[len(marker):])
+            or zone_id != cf["zone_id"]):
+        raise HTTPException(409, "Saved DNS ownership cannot be verified. Check and repair DNS first; alias retained.")
+    expected = _normalize_dns_txt_record(build_bip353_txt_value(offer))
+    content = alias.get("dns_content")
+    if not isinstance(content, str) or _normalize_dns_txt_record(content) != expected:
+        raise HTTPException(409, "Saved DNS content cannot be verified. Check and repair DNS first; alias retained.")
+    # Do not remove a record claimed by another local publication.
+    def same_name(value):
+        return str(value or "").strip().lower().rstrip(".") == name
+    if (any(same_name(item.get("dns_name")) for key, item in (cfg.get("aliases") or {}).items()
+            if key != alias_name)
+            or any(same_name(item.get("dns_name")) for item in list_all_history_bip353())
+            or any(same_name(item.get("dns_name")) for item in cfg.get("bip353_publications") or [])):
+        raise HTTPException(409, "DNS name belongs to another local publication. Alias retained.")
+    user, sep, domain = str(cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS).strip().lower().partition("@")
+    if sep and same_name(f"{user}.user._bitcoin-payment.{domain}"):
+        raise HTTPException(409, "DNS name belongs to the standard receiving address. Alias retained.")
+    return name, offer, cf
 
 
 @app.delete("/api/alias/{name}")
@@ -7453,6 +7866,7 @@ async def delete_alias(name: str, request: StarletteRequest, delete_dns: bool = 
     _require_csrf(request)
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
     aliases = cfg.get("aliases", {}) or {}
 
     alias_name = _normalize_alias_name(name)
@@ -7460,17 +7874,27 @@ async def delete_alias(name: str, request: StarletteRequest, delete_dns: bool = 
     if alias_name not in aliases:
         raise HTTPException(status_code=404, detail="Alias not found")
 
-    deleted = aliases.pop(alias_name)
+    deleted = aliases[alias_name]
+    dns_result = None
+
+    if delete_dns and _alias_is_combined(deleted) and cfg.get("dns_mode") == "cloudflare":
+        dns_name, offer, cf = _manual_alias_dns_scope(cfg, alias_name, deleted)
+        # Do not discard the ownership evidence on a provider error or conflict.
+        # A retry after partial deletion is safe: absent records are success.
+        try:
+            dns_result = await _cloudflare_delete_txt_record(
+                name=dns_name, cloudflare_config=cf, expected_offers={offer}, recheck=True,
+            )
+        except (httpx.HTTPError, HTTPException):
+            raise HTTPException(502, "Cloudflare DNS deletion failed. Alias retained; retry is safe.") from None
+        if dns_result.get("retained_bolt12"):
+            raise HTTPException(409, "DNS record changed or conflicts with another payment record. Alias retained.")
+
+    aliases.pop(alias_name)
     # A deleted registration must never begin routing to another wallet.
     cfg["retired_payment_aliases"] = sorted(set(cfg.get("retired_payment_aliases") or ()) | {alias_name})
     cfg["aliases"] = aliases
-    save_config(cfg)
-
-    dns_result = None
-    dns_name = deleted.get("dns_name")
-
-    if delete_dns and _alias_is_combined(deleted) and dns_name and cfg.get("dns_mode") == "cloudflare":
-        dns_result = await _cloudflare_delete_txt_record(name=dns_name)
+    save_config(cfg, expected_config=expected_config)
 
     return {
         "ok": True,
@@ -7485,6 +7909,7 @@ async def update_alias(name: str, payload: AliasUpdateRequest, request: Starlett
     _require_csrf(request)
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
     aliases = cfg.get("aliases", {}) or {}
 
     alias_name = _normalize_alias_name(name)
@@ -7501,7 +7926,7 @@ async def update_alias(name: str, payload: AliasUpdateRequest, request: Starlett
 
     aliases[alias_name] = alias_data
     cfg["aliases"] = aliases
-    save_config(cfg)
+    save_config(cfg, expected_config=expected_config)
 
     return _build_alias_response(alias_name, alias_data)
 
@@ -7545,6 +7970,8 @@ async def create_public_alias_bolt11_fallback(
     if not lightning_backends.can_issue_public_invoice(cfg, backend_id):
         raise HTTPException(status_code=404, detail="BOLT11 fallback is unavailable for this alias")
 
+    _check_public_alias_invoice_rate_limit(request, alias_name)
+
     fixed_amount_sat = alias_data.get("amount_sat")
     request_data: dict[str, Any] = {}
     try:
@@ -7570,10 +7997,9 @@ async def create_public_alias_bolt11_fallback(
             detail=f"Amount must be between 1 and {max_amount_sat} sats",
         )
 
-    _check_public_alias_invoice_rate_limit(request, alias_name)
     address = _alias_address(alias_name)
     description = str(alias_data.get("description") or "Lightning payment").strip()
-    result = await _create_bound_invoice(
+    result = await _create_public_bound_invoice(
         backend_id,
         amount_sat=amount_sat,
         memo=f"BOLT11 alias fallback: {address} · {description}",
@@ -7603,6 +8029,7 @@ async def _publish_or_refresh_alias(name: str, request: StarletteRequest, *, all
     _require_csrf(request)
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    expected_config = copy.deepcopy(cfg)
     aliases = cfg.get("aliases", {}) or {}
 
     alias_name = _normalize_alias_name(name)
@@ -7616,12 +8043,32 @@ async def _publish_or_refresh_alias(name: str, request: StarletteRequest, *, all
         raise HTTPException(409, "Publish BIP353 before renewing its offer.")
     dns_name = _alias_dns_name(alias_name)
     cloudflare = None
-    if new_publication:
-        _assert_bip353_name_available(cfg, alias_name)
-        if cfg.get("dns_mode") == "cloudflare":
-            cloudflare = _require_cloudflare_config(_saved_cloudflare_config(cfg))
-            if await _lookup_receiving_txt(dns_name, cloudflare):
+    records = []
+    _assert_bip353_name_available(cfg, alias_name)
+    if cfg.get("dns_mode") == "cloudflare":
+        cloudflare = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+        address = f"{alias_name}@{dns_name.split('.user._bitcoin-payment.', 1)[1]}"
+        if _public_bip353_dns_name(address, cloudflare["zone_name"]) != dns_name:
+            raise HTTPException(409, "Alias DNS name changed; check DNS before refreshing")
+        if alias_data.get("dns_zone_id") not in (None, "", cloudflare["zone_id"]):
+            raise HTTPException(409, "Saved Cloudflare zone differs; check and repair DNS first")
+        records = await _lookup_receiving_txt(dns_name, cloudflare)
+        if records:
+            # Only replace an exact, previously recorded publication. Legacy
+            # entries can acquire evidence via the existing DNS repair action.
+            if new_publication or len(records) != 1:
                 raise HTTPException(409, detail={"code": "receive.alias_conflict"})
+            saved_name, saved_offer, _ = _manual_alias_dns_scope(cfg, alias_name, alias_data)
+            record = records[0]
+            if (saved_name != dns_name or not _is_standard_offer_txt(record, dns_name, saved_offer)
+                    or _normalize_dns_txt_record(str(record.get("content") or ""))
+                       != _normalize_dns_txt_record(alias_data["dns_content"])
+                    or not re.fullmatch(r"[A-Za-z0-9_-]+", str(record.get("id") or ""))):
+                raise HTTPException(409, "DNS content changed; check and repair DNS first")
+    elif alias_data.get("dns_zone_id"):
+        # Do not destroy evidence for an outstanding Cloudflare publication
+        # by replacing its local offer while DNS management is disabled.
+        raise HTTPException(409, "Previous Cloudflare publication must be retained")
     description = alias_data.get("description") or f"{alias_name}@{get_lnurl_base_domain()}"
     amount_sat = alias_data.get("amount_sat")
 
@@ -7635,22 +8082,37 @@ async def _publish_or_refresh_alias(name: str, request: StarletteRequest, *, all
     dns_content = build_bip353_txt_value(offer_response.offer)
 
     if cloudflare is not None:
-        if await _lookup_receiving_txt(dns_name, cloudflare):
-            raise HTTPException(409, detail={"code": "receive.alias_conflict"})
-        await _publish_receiving_txt(dns_name, offer_response.offer, cloudflare, [])
-    elif cfg.get("dns_mode") == "cloudflare":
-        await _cloudflare_upsert_txt_record(name=dns_name, content=dns_content)
+        current = load_config()
+        if ((current.get("aliases") or {}).get(alias_name) != alias_data
+                or current.get("dns_mode") != "cloudflare"
+                or _saved_cloudflare_config(current) != cloudflare
+                or _alias_dns_name(alias_name) != dns_name):
+            raise HTTPException(409, "Alias or Cloudflare configuration changed; retry")
+        _assert_bip353_name_available(current, alias_name)
+        # The central writer repeats the provider read immediately before
+        # writing; this check also protects callers using mocked writers.
+        latest_records = await _lookup_receiving_txt(dns_name, cloudflare)
+        if _alias_dns_records_revision(latest_records) != _alias_dns_records_revision(records):
+            raise HTTPException(409, "DNS records changed; review before refreshing")
+        await _cloudflare_upsert_txt_record(name=dns_name, content=dns_content,
+                                          cloudflare_config=cloudflare, existing_records=records)
 
     alias_data["published"] = True
     alias_data["dns_name"] = dns_name
     alias_data["dns_content"] = dns_content
     alias_data["last_offer"] = offer_response.offer
+    if cloudflare is not None:
+        alias_data["dns_zone_id"] = cloudflare["zone_id"]
 
-    # DNS and wallet calls awaited above. Preserve unrelated config writes,
-    # including identity or pending zap updates made while they were running.
-    latest = load_config()
-    latest["aliases"] = {**(latest.get("aliases") or {}), alias_name: alias_data}
-    save_config(latest)
+    # Never reinsert an alias deleted or rebound while the DNS call was running.
+    # The conditional merge preserves unrelated changes (e.g. pending zaps).
+    cfg["aliases"] = aliases
+    try:
+        save_config(cfg, expected_config=expected_config)
+    except (HTTPException, OSError):
+        if cfg.get("dns_mode") == "cloudflare":
+            raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
+        raise
 
     return _build_alias_response(alias_name, alias_data)
 
@@ -7702,6 +8164,37 @@ def _landing_receiving_display(value: str) -> str:
     return value
 
 
+def _matching_standard_bip353_alias(cfg: dict[str, Any], address: str, resolved: str) -> bool:
+    """Permit an overlapping public alias only with exact managed provenance.
+
+    This is display-only: do not publish, repair, rebind or select a direct
+    public offer. An existing explicit standard publication takes precedence.
+    """
+    alias = (cfg.get("aliases") or {}).get(_address_username(address))
+    if not isinstance(alias, dict) or alias.get("published") is not True:
+        return False
+    if not _alias_payment_page_enabled(alias):
+        return False
+    if not _cloudflare_publication_available(cfg, address):
+        return False
+    cf = _saved_cloudflare_config(cfg)
+    name = _public_bip353_dns_name(address, cf["zone_name"])
+    if (alias.get("dns_name") != name or alias.get("dns_zone_id") != cf["zone_id"]
+            or alias.get("last_offer") != resolved
+            or alias.get("dns_content") != build_bip353_txt_value(resolved)):
+        return False
+    owner = alias.get("backend_id", lightning_backends.LND_ID)
+    if _offer_backend_candidates(resolved, cfg) != {owner}:
+        return False
+    publication = _last_public_bip353_publication(cfg, name, cf)
+    if publication is not None:
+        if publication.get("offer") != resolved or publication.get("backend_id") != owner:
+            return False
+    elif _public_receiving_backend_id(cfg) != owner:
+        return False
+    return lightning_backends.can_issue_public_invoice(cfg, owner)
+
+
 async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
     visibility = _address_privacy(cfg)
     if not visibility["show_standard_receiving_qr"]:
@@ -7723,8 +8216,16 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
         username = _address_username(address)
         if not username or not _valid_lnurl_hostname(address.split("@", 1)[1]):
             return ""
-        # A conflicting registration is not a standard destination.
-        return "" if username in (cfg.get("aliases") or {}) else address
+        # LNURL aliases change callback routing. Keep that conflict guard.
+        # BIP353 can share an exact published DNS target, verified below.
+        if username in (cfg.get("aliases") or {}):
+            if field != "public_bolt12_address":
+                return ""
+            alias = (cfg.get("aliases") or {})[username]
+            if (not isinstance(alias, dict) or alias.get("published") is not True
+                    or not _alias_payment_page_enabled(alias)):
+                return ""
+        return address
 
     bip353_address = configured_address("public_bolt12_address", PUBLIC_BIP353_ADDRESS) if show_bip353 or legacy_offer else ""
     lnurl_address = configured_address("public_lnurl_address", PUBLIC_LNURL_ADDRESS) if show_lnurl else ""
@@ -7742,7 +8243,10 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
             resolved = await asyncio.to_thread(_resolve_bip353_address, bip353_address, require_unique=True)
             if re.fullmatch(r"lno1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+", resolved, re.I):
                 owners = _offer_backend_candidates(resolved, cfg)
-                if len(owners) < 2 and all(lightning_backends.can_issue_public_invoice(cfg, owner) for owner in owners):
+                overlaps_alias = _address_username(bip353_address) in (cfg.get("aliases") or {})
+                if (len(owners) < 2
+                        and all(lightning_backends.can_issue_public_invoice(cfg, owner) for owner in owners)
+                        and (not overlaps_alias or _matching_standard_bip353_alias(cfg, bip353_address, resolved))):
                     offer = resolved
                     # Upgrade only from exact, previously managed publication evidence.
                     # A manually cleared standalone offer must stay cleared.
@@ -7766,9 +8270,13 @@ async def _public_standard_receiving_card(cfg: dict[str, Any]) -> str:
     choices = []
     for protocol, address in addresses:
         try:
-            choices.append((protocol, address, _public_receiving_qr_data(address)))
-        except (qrcode.exceptions.DataOverflowError, ValueError):
+            qr_src = await _render_public_qr(_public_receiving_qr_data, address)
+            choices.append((protocol, address, qr_src))
+        except HTTPException as exc:
             # Oversized legacy offers must not break other receiving targets.
+            # Overload is temporary: return 503 rather than silently hide a target.
+            if exc.status_code != 422:
+                raise
             continue
     if not choices:
         return ""
@@ -8404,29 +8912,79 @@ def _verify_totp(secret: str, code: str, window: int = 1, timestep: int = 30, di
     return False
 
 
+def _prune_ui_sessions(sessions: dict[str, dict], now: int) -> None:
+    # Caller holds _UI_SESSION_LOCK. Dict insertion order is issuance order,
+    # including multiple sessions issued in the same second.
+    for token, meta in list(sessions.items()):
+        if int(meta.get("expires_at", 0)) <= now:
+            sessions.pop(token, None)
+
+
+def _revoke_ui_sessions(password_hash: str, *, matching: bool) -> None:
+    with _UI_SESSION_LOCK:
+        for sessions in (PAY_SESSIONS, NWC_SESSIONS):
+            for token, meta in list(sessions.items()):
+                if (meta.get("password_hash") == password_hash) == matching:
+                    sessions.pop(token, None)
+
+
+def _remove_ui_session(sessions: dict[str, dict], token: str | None) -> None:
+    if token:
+        with _UI_SESSION_LOCK:
+            sessions.pop(token, None)
+
+
+def _new_ui_session(sessions: dict[str, dict], password_hash: str,
+                    ttl: int, capacity: int) -> tuple[str, int]:
+    with _UI_SESSION_LOCK:
+        # Do not let a stale, already verified request evict a current session.
+        # The configuration file is read atomically; external password changes
+        # are still checked on every subsequent use of the token.
+        if not password_hash or password_hash != _get_effective_ui_password_hash():
+            raise HTTPException(409, "Password changed. Please sign in again.")
+        now = int(time.time())
+        for store in (PAY_SESSIONS, NWC_SESSIONS):
+            _prune_ui_sessions(store, now)
+        _revoke_ui_sessions(password_hash, matching=False)
+        token = secrets.token_urlsafe(32)
+        while token in sessions:
+            token = secrets.token_urlsafe(32)
+        # Keep new logins possible even if an authenticated client has filled
+        # the store. Retire the oldest issued token, not a financial record.
+        while len(sessions) >= max(1, capacity):
+            sessions.pop(next(iter(sessions)))
+        expires_at = now + ttl
+        sessions[token] = {
+            "created_at": now,
+            "expires_at": expires_at,
+            "password_hash": password_hash,
+        }
+        return token, expires_at
+
+
 def _create_pay_session(password_hash: str) -> str:
-    token = secrets.token_urlsafe(32)
-    now = int(time.time())
-    PAY_SESSIONS[token] = {
-        "created_at": now,
-        "expires_at": now + PAY_UI_SESSION_TTL,
-        "password_hash": password_hash,
-    }
+    token, _ = _new_ui_session(PAY_SESSIONS, password_hash,
+                               PAY_UI_SESSION_TTL, _PAY_SESSION_MAX_ENTRIES)
     return token
 
 
 def _is_ui_session_valid(sessions: dict[str, dict], token: str | None) -> bool:
-    now = int(time.time())
-    for expired_token, meta in sessions.copy().items():
-        if int(meta.get("expires_at", 0)) <= now:
-            sessions.pop(expired_token, None)
-    if not token or not (meta := sessions.get(token)):
-        return False
+    with _UI_SESSION_LOCK:
+        _prune_ui_sessions(sessions, int(time.time()))
+        if not token or not (meta := sessions.get(token)):
+            return False
+    # Do not serialize configuration reads on ordinary authenticated requests.
     password_hash = _get_effective_ui_password_hash()
-    if not password_hash or meta.get("password_hash") != password_hash:
-        sessions.pop(token, None)
-        return False
-    return True
+    with _UI_SESSION_LOCK:
+        # Logout, capacity eviction or credential revocation may have happened
+        # during the config read. Never validate the detached metadata object.
+        if sessions.get(token) is not meta:
+            return False
+        if (int(meta.get("expires_at", 0)) <= int(time.time())
+                or not password_hash or meta.get("password_hash") != password_hash):
+            sessions.pop(token, None)
+            return False
+        return True
 
 
 def _get_pay_session_token(request: StarletteRequest) -> Optional[str]:
@@ -8442,12 +9000,8 @@ def _require_csrf(request: StarletteRequest):
     if not csrf_cookie or not csrf_header or not hmac.compare_digest(csrf_cookie, csrf_header):
         raise HTTPException(status_code=403, detail="CSRF validation failed")
 
-def _require_current_ui_password(request: StarletteRequest, supplied: str) -> None:
-    current_hash = _get_effective_ui_password_hash()
-    if not current_hash:
-        return  # First-run setup: there is no password to confirm yet.
-    ip = _client_ip(request)
-    locked, remaining, valid, _ = _password_attempt(ip, supplied, current_hash)
+def _check_current_password_result(result):
+    locked, remaining, valid, _ = result
     if locked:
         raise HTTPException(
             status_code=429,
@@ -8455,6 +9009,33 @@ def _require_current_ui_password(request: StarletteRequest, supplied: str) -> No
         )
     if not valid:
         raise HTTPException(status_code=403, detail="Current password is incorrect")
+
+
+def _require_current_ui_password(request: StarletteRequest, supplied: str, *,
+                                 current_hash: Optional[str] = None) -> None:
+    if current_hash is None:
+        current_hash = _get_effective_ui_password_hash()
+    if not current_hash:
+        return  # First-run setup: there is no password to confirm yet.
+    _check_current_password_result(
+        _password_attempt(_client_ip(request), supplied, current_hash)
+    )
+
+
+async def _require_current_ui_password_async(request: StarletteRequest, supplied: str, *,
+                                             current_hash: Optional[str] = None) -> None:
+    if current_hash is None:
+        current_hash = _get_effective_ui_password_hash()
+    if not current_hash:
+        return
+    _check_current_password_result(
+        await _password_attempt_async(_client_ip(request), supplied, current_hash)
+    )
+    if ui_password.is_argon_hash(current_hash):
+        # An await introduced a new race with password/session changes.
+        if current_hash != _get_effective_ui_password_hash():
+            raise HTTPException(409, "Password changed. Please sign in again.")
+        require_pay_auth(request)
 
 
 def _is_pay_session_valid(request: StarletteRequest) -> bool:
@@ -8480,15 +9061,8 @@ def _companion_bearer_token(request: StarletteRequest) -> str:
 
 
 def _issue_nwc_session(password_hash: str) -> tuple[str, int]:
-    now = int(time.time())
-    token = secrets.token_urlsafe(32)
-    expires_at = now + NWC_SESSION_TTL
-    NWC_SESSIONS[token] = {
-        "created_at": now,
-        "expires_at": expires_at,
-        "password_hash": password_hash,
-    }
-    return token, expires_at
+    return _new_ui_session(NWC_SESSIONS, password_hash,
+                           NWC_SESSION_TTL, _NWC_SESSION_MAX_ENTRIES)
 
 
 def _get_nwc_session_token(request: StarletteRequest) -> Optional[str]:
@@ -8703,8 +9277,9 @@ def _refresh_admin_cookies(resp: Response, request: StarletteRequest) -> None:
         (NWC_COOKIE_NAME, NWC_SESSIONS, _is_nwc_session_valid(request)),
     ):
         token = request.cookies.get(name)
-        meta = sessions.get(token) if token and valid else None
-        remaining = int(meta.get("expires_at", 0)) - int(time.time()) if meta else 0
+        with _UI_SESSION_LOCK:
+            meta = sessions.get(token) if token and valid else None
+            remaining = int(meta.get("expires_at", 0)) - int(time.time()) if meta else 0
         if remaining > 0:
             cookie_policy.set_ui_cookie(resp, name, token, secure=True, max_age=remaining)
 
@@ -8981,7 +9556,8 @@ def pay_login_page(request: StarletteRequest):
 
 @app.post("/api/auth/login")
 def api_auth_login(payload: PayLoginRequest, request: StarletteRequest):
-    password_hash = _get_effective_ui_password_hash()
+    stored_hash = _get_ui_password_hash()
+    password_hash = stored_hash or (_hash_password(PAY_UI_PASSWORD) if PAY_UI_PASSWORD else "")
     if not password_hash:
         return JSONResponse({"ok": True, "disabled": True}, headers=_no_store_headers())
 
@@ -9004,6 +9580,27 @@ def api_auth_login(payload: PayLoginRequest, request: StarletteRequest):
         _login_failure_delay(attempts)
         raise HTTPException(status_code=401, detail="Invalid password")
 
+    if password_hash != _get_effective_ui_password_hash():
+        raise HTTPException(409, "Password changed. Please sign in again.")
+    if stored_hash and ui_password.is_legacy_hash(stored_hash):
+        # Only a successful login can migrate a stored legacy credential.
+        # Environment-only credentials retain their existing configuration.
+        replacement = _submit_password_creation(ip, payload.password or "").result()
+        try:
+            migrated = backend_config.migrate_ui_password_hash(stored_hash, replacement)
+        except OSError:
+            # A write can fail before or after atomic replacement. Never issue
+            # a session against an uncertain credential; retry reads fresh state.
+            raise HTTPException(503, "Password upgrade could not be saved. Try again.") from None
+        if not migrated:
+            raise HTTPException(409, "Password changed. Please sign in again.")
+        # Do not let a later legacy reset to the old hash resurrect an old
+        # token that was never presented while the migrated hash was active.
+        _revoke_ui_sessions(stored_hash, matching=True)
+        password_hash = replacement
+    if password_hash != _get_effective_ui_password_hash():
+        raise HTTPException(409, "Password changed. Please sign in again.")
+    # Old sessions are not rebound: their original hash binding revokes them.
     token = _create_pay_session(password_hash)
 
     resp = JSONResponse({"ok": True}, headers=_no_store_headers())
@@ -9044,14 +9641,12 @@ def api_auth_session(request: StarletteRequest):
 @app.post("/api/auth/logout")
 def api_auth_logout(request: StarletteRequest):
     token = _get_pay_session_token(request)
-    if token:
-        PAY_SESSIONS.pop(token, None)
+    _remove_ui_session(PAY_SESSIONS, token)
 
     resp = JSONResponse({"ok": True}, headers=_no_store_headers({"Clear-Site-Data": '"cache"'}))
     secure = _secure_ui_cookies(request)
     nwc_token = _read_nwc_session_token(request)
-    if nwc_token:
-        NWC_SESSIONS.pop(nwc_token, None)
+    _remove_ui_session(NWC_SESSIONS, nwc_token)
     for name in (PAY_UI_COOKIE_NAME, "csrf_token", NWC_COOKIE_NAME):
         cookie_policy.delete_ui_cookie(resp, name, secure=secure)
     return resp
@@ -10412,13 +11007,15 @@ async def _publish_nostr_event_to_relay(relay_url, event):
                 relay_url,
                 open_timeout=NOSTR_RELAY_OPEN_TIMEOUT,
                 close_timeout=1,
+                max_size=64 * 1024,
+                max_queue=4,
             )
 
         async with connection as ws:
             await ws.send(json.dumps(["EVENT", event]))
 
             deadline = time.monotonic() + NOSTR_RELAY_ACK_TIMEOUT
-            while True:
+            for _ in range(_ZAP_RELAY_MAX_ACK_FRAMES):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise asyncio.TimeoutError
@@ -10436,7 +11033,7 @@ async def _publish_nostr_event_to_relay(relay_url, event):
                     continue
 
                 if message[0] == "NOTICE" and len(message) >= 2:
-                    notice = str(message[1])
+                    notice = str(message[1])[:512]
                     continue
 
                 if (
@@ -10445,7 +11042,7 @@ async def _publish_nostr_event_to_relay(relay_url, event):
                     and str(message[1]) == event_id
                 ):
                     accepted = message[2] is True
-                    relay_message = str(message[3]) if len(message) >= 4 else ""
+                    relay_message = str(message[3])[:512] if len(message) >= 4 else ""
                     return {
                         "relay": relay_url,
                         "ok": accepted,
@@ -10456,6 +11053,8 @@ async def _publish_nostr_event_to_relay(relay_url, event):
                             1,
                         ),
                     }
+            return {"relay": relay_url, "ok": False, "accepted": False,
+                    "error": "relay acknowledgement frame limit"}
     except asyncio.TimeoutError:
         detail = "relay acknowledgement timeout"
         if notice:
@@ -10477,9 +11076,38 @@ async def _publish_nostr_event_to_relay(relay_url, event):
         }
 
 async def _publish_nostr_event(relays, event):
-    return await asyncio.gather(*[
-        _publish_nostr_event_to_relay(r, event) for r in relays
-    ])
+    """Bound live tasks, attempts and time per receipt/notification publication.
+
+    Return only attempted relays, so a later retry can prioritize untried ones.
+    Cancellation propagates and gather joins its children; no detached work.
+    The Zap worker is the single caller of this helper in production.
+    """
+    deadline = time.monotonic() + _ZAP_RELAY_PASS_SECONDS
+    results = []
+
+    async def publish_one(relay, timeout):
+        try:
+            result = await asyncio.wait_for(
+                _publish_nostr_event_to_relay(relay, event), timeout=timeout)
+            # Untrusted relay notices/errors must not grow the persisted queue.
+            return {key: (value[:512] if isinstance(value, str) and key != "relay" else value)
+                    for key, value in result.items()}
+        except asyncio.TimeoutError:
+            return {"relay": relay, "ok": False, "accepted": False, "error": "relay publication timeout"}
+        except Exception as exc:
+            return {"relay": relay, "ok": False, "accepted": False, "error": type(exc).__name__}
+
+    selected = relays[:_ZAP_RELAY_ATTEMPTS_PER_PASS]
+    for offset in range(0, len(selected), _ZAP_RELAY_PARALLELISM):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        timeout = min(remaining, _ZAP_RELAY_ATTEMPT_SECONDS)
+        results.extend(await asyncio.gather(*(
+            publish_one(relay, timeout)
+            for relay in selected[offset:offset + _ZAP_RELAY_PARALLELISM]
+        )))
+    return results
 
 
 def _build_notification_event(item, settled_invoice):
@@ -10540,10 +11168,7 @@ def _normalize_relays(relays):
     return out
 
 
-def _get_pending_zaps():
-    cfg = load_config()
-    data = cfg.get("pending_zaps", {}) or {}
-
+def _normalize_pending_zap_relays(data):
     changed = False
     for item in data.values():
         if isinstance(item, dict):
@@ -10551,40 +11176,155 @@ def _get_pending_zaps():
             if cleaned != item.get("relays", []):
                 item["relays"] = cleaned
                 changed = True
+    return changed
 
-    if changed:
-        cfg["pending_zaps"] = data
-        save_config(cfg)
 
+def _get_pending_zaps():
+    data = load_config().get("pending_zaps")
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError("Invalid pending zap configuration")
+    if not _normalize_pending_zap_relays(data):
+        return data
+
+    # Normalize the latest queue under the same lock as other queue writers.
+    def mutate(cfg):
+        nonlocal data
+        data = cfg.get("pending_zaps")
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ValueError("Invalid pending zap configuration")
+        return _normalize_pending_zap_relays(data)
+    mutate_runtime_config(mutate)
     return data
 
-def _save_pending_zaps(data):
-    cfg = load_config()
-    cfg["pending_zaps"] = data
-    save_config(cfg)
+
+def _zap_has_settlement_evidence(item):
+    return bool(item.get("settlement_detected_at") or item.get("receipt_published")
+                or item.get("receipt_event"))
 
 
-def _merge_pending_zap_updates(updates: dict[str, dict[str, Any]]) -> None:
-    """Merge processed items into the latest queue without dropping new zaps."""
+def _zap_is_terminal(item):
+    if not isinstance(item, dict):
+        return False
+    if item.get("published") is True:
+        return True
+    if item.get("processing_finished") is not True or _zap_has_settlement_evidence(item):
+        return False
+    # Older versions inferred expiry solely from the local clock. Recheck
+    # those invoices, rather than deleting potentially paid receipt jobs.
+    if item.get("terminal_reason") == "invoice expired unpaid" and not item.get("terminal_verified"):
+        return False
+    return True
+
+
+def _prune_terminal_zaps(pending, now):
+    """Mutate only terminal queue records, never payment/transaction history."""
+    changed = False
+    retained = []
+    for payment_hash, item in list(pending.items()):
+        if not _zap_is_terminal(item):
+            continue
+        finished_at = item.get("finished_at")
+        if type(finished_at) is not int or not 0 < finished_at <= now:
+            # Legacy published items have no completion timestamp. Start their
+            # retention period now, not at invoice creation or settlement.
+            finished_at = now
+            pending[payment_hash] = {**item, "finished_at": finished_at}
+            changed = True
+        if now - finished_at >= _ZAP_TERMINAL_RETENTION_SECONDS:
+            del pending[payment_hash]
+            changed = True
+        else:
+            retained.append((finished_at, payment_hash))
+    retained.sort(key=lambda entry: entry[0])  # stable for equal timestamps
+    for _, payment_hash in retained[:max(0, len(retained) - _ZAP_MAX_TERMINAL)]:
+        del pending[payment_hash]
+        changed = True
+    return changed
+
+
+def _maintain_pending_zaps(pending):
+    now = int(time.time())
+    # Avoid a disk write / lock acquisition on every poll without changes.
+    if not _prune_terminal_zaps(dict(pending), now):
+        return pending
+
+    def mutate(cfg):
+        nonlocal pending
+        pending = cfg.get("pending_zaps", {})
+        if not isinstance(pending, dict):
+            raise ValueError("Invalid pending zap configuration")
+        return _prune_terminal_zaps(pending, now)
+
+    mutate_runtime_config(mutate)
+    return pending
+
+
+@asynccontextmanager
+async def _zap_queue_admission(required):
+    """Reserve capacity before creating a public Zap invoice (single process)."""
+    global _ZAP_QUEUE_IN_FLIGHT
+    if not required:
+        yield
+        return
+    # No await between reading the queue, checking capacity and reserving.
+    pending = load_config().get("pending_zaps")
+    if pending is None:
+        pending = {}
+    if not isinstance(pending, dict):
+        raise HTTPException(503, "Zap receipt queue unavailable")
+    active = sum(not _zap_is_terminal(item) for item in pending.values())
+    if active + _ZAP_QUEUE_IN_FLIGHT >= _ZAP_MAX_PENDING:
+        raise HTTPException(429, "Zap receipt queue full",
+                            headers=_no_store_headers({"Retry-After": "60"}))
+    _ZAP_QUEUE_IN_FLIGHT += 1
+    try:
+        yield
+    finally:
+        _ZAP_QUEUE_IN_FLIGHT -= 1
+
+
+def _queue_pending_zap(payment_hash, item):
+    def mutate(cfg):
+        current = cfg.get("pending_zaps")
+        if current is None:
+            current = cfg["pending_zaps"] = {}
+        if not isinstance(current, dict):
+            raise ValueError("Invalid pending zap configuration")
+        # Do not reset delivery progress if the invoice key is encountered again.
+        if payment_hash in current:
+            return False
+        if sum(not _zap_is_terminal(entry) for entry in current.values()) >= _ZAP_MAX_PENDING:
+            raise ValueError("Zap receipt queue full")
+        current[payment_hash] = item
+        return True
+    mutate_runtime_config(mutate)
+
+
+def _merge_pending_zap_updates(updates: dict[str, dict[str, Any]], originals: dict[str, dict[str, Any]]) -> None:
+    """Commit worker progress only for the exact entry it processed."""
     if not updates:
         return
 
-    cfg = load_config()
-    current = cfg.get("pending_zaps", {}) or {}
-    if not isinstance(current, dict):
-        current = {}
-
-    for payment_hash, update in updates.items():
-        existing = current.get(payment_hash)
-        if isinstance(existing, dict):
-            merged = dict(existing)
-            merged.update(update)
-            current[payment_hash] = merged
-        else:
-            current[payment_hash] = update
-
-    cfg["pending_zaps"] = current
-    save_config(cfg)
+    def mutate(cfg):
+        current = cfg.get("pending_zaps")
+        if current is None:
+            return False
+        if not isinstance(current, dict):
+            raise ValueError("Invalid pending zap configuration")
+        changed = False
+        for payment_hash, update in updates.items():
+            existing = current.get(payment_hash)
+            if not isinstance(existing, dict) or existing != originals.get(payment_hash):
+                continue  # Do not resurrect deleted entries or overwrite newer progress.
+            if existing != update:
+                current[payment_hash] = update
+                changed = True
+        return changed
+    mutate_runtime_config(mutate)
 
 import base64
 
@@ -11435,19 +12175,23 @@ def _zap_item_age_seconds(item: dict[str, Any]) -> int:
         return 0
 
 
-def _zap_item_expired(item: dict[str, Any]) -> bool:
+def _zap_item_expired(item: dict[str, Any], invoice: dict[str, Any]) -> bool:
     try:
+        created_at = int(item.get("created_at") or 0)
         expires_at = int(item.get("expires_at") or 0)
-    except (TypeError, ValueError):
-        expires_at = 0
-    if expires_at <= 0:
-        try:
-            expires_at = (
-                int(item.get("created_at") or 0)
-                + NOSTR_ZAP_INVOICE_EXPIRY_SECONDS
-            )
-        except (TypeError, ValueError):
+        if created_at <= 0:
             return False
+        if expires_at <= 0:
+            expires_at = created_at + NOSTR_ZAP_INVOICE_EXPIRY_SECONDS
+        # Before explicit Zap expiry was passed through, both backends used
+        # the ordinary invoice default (3600 seconds), regardless of the
+        # local Zap polling configuration. Never use an earlier local cutoff.
+        if not item.get("invoice_expiry_explicit"):
+            expires_at = max(expires_at, created_at + 3600)
+        if invoice.get("creation_date") and invoice.get("expiry"):
+            expires_at = max(expires_at, int(invoice["creation_date"]) + int(invoice["expiry"]))
+    except (TypeError, ValueError):
+        return False
     return int(time.time()) > expires_at + NOSTR_ZAP_EXPIRY_GRACE_SECONDS
 
 
@@ -11459,6 +12203,7 @@ def _finish_pending_zap(
     finished = dict(item)
     finished["processing_finished"] = True
     finished["terminal_reason"] = reason
+    finished["terminal_verified"] = True
     finished["finished_at"] = int(time.time())
     finished.pop("last_error", None)
     finished.pop("last_error_at", None)
@@ -11492,9 +12237,12 @@ async def _process_pending_zap_item(
     payment_hash: str,
     item: dict[str, Any],
 ) -> dict[str, Any] | None:
-    if _zap_item_expired(item):
-        return _finish_pending_zap(payment_hash, item, "invoice expired unpaid")
-
+    # Expiry alone cannot establish that an invoice was never paid. Recover
+    # previously marked local-clock expiry or a paid but unfinished Zap.
+    if item.get("processing_finished") and not _zap_is_terminal(item):
+        item = dict(item)
+        for field in ("processing_finished", "terminal_reason", "terminal_verified", "finished_at"):
+            item.pop(field, None)
     try:
         backend_id = item.get('backend_id', lightning_backends.LND_ID)
         invoice_hash = item.get('payment_hash') or payment_hash
@@ -11503,6 +12251,8 @@ async def _process_pending_zap_item(
         status_code = getattr(exc.response, "status_code", 0)
         if (
             status_code == 404
+            and backend_id == lightning_backends.LND_ID
+            and not _zap_has_settlement_evidence(item)
             and _zap_item_age_seconds(item) >= NOSTR_ZAP_NOT_FOUND_GRACE_SECONDS
         ):
             return _finish_pending_zap(
@@ -11513,9 +12263,15 @@ async def _process_pending_zap_item(
         raise
 
     invoice_state = str(inv.get("state") or "").strip().upper()
-    if invoice_state in {"CANCELED", "CANCELLED"}:
-        return _finish_pending_zap(payment_hash, item, "invoice canceled unpaid")
-    if not inv.get("settled"):
+    if inv.get("settled") is not True:
+        if _zap_has_settlement_evidence(item):
+            # Conflicting or temporarily unavailable backend evidence: keep
+            # the already-observed payment and its receipt job intact.
+            raise ValueError("Zap settlement status changed")
+        if invoice_state in {"CANCELED", "CANCELLED"}:
+            return _finish_pending_zap(payment_hash, item, "invoice canceled unpaid")
+        if (inv.get("settled") is False and invoice_state == "OPEN" and _zap_item_expired(item, inv)):
+            return _finish_pending_zap(payment_hash, item, "invoice expired unpaid")
         return None
 
     item = dict(item)
@@ -11560,10 +12316,16 @@ async def _process_pending_zap_item(
         ]
 
         if relays_to_publish:
+            # For legacy lists longer than the new ingress limit, give untried
+            # relays precedence, then rotate failures in insertion order.
+            attempts_order = {relay: index for index, relay in enumerate(relay_results)}
+            relays_to_publish.sort(key=lambda relay: attempts_order.get(relay, -1))
             attempt_results = await _publish_nostr_event(relays_to_publish, signed)
             for result in attempt_results:
-                if isinstance(result, dict) and result.get("relay"):
-                    relay_results[str(result["relay"])] = result
+                if isinstance(result, dict) and result.get("relay") in relays_to_publish:
+                    relay = str(result["relay"])
+                    relay_results.pop(relay, None)
+                    relay_results[relay] = result
 
         item["receipt_relay_results"] = relay_results
         item["result"] = [
@@ -11586,7 +12348,7 @@ async def _process_pending_zap_item(
         print(
             f"[Zap] receipt hash={payment_hash[-12:]} "
             f"accepted={accepted_count}"
-            f"/{len(receipt_relays)} results={item['result']}",
+            f"/{len(receipt_relays)}",
             flush=True,
         )
 
@@ -11605,6 +12367,9 @@ async def _process_pending_zap_item(
             dm_event = _build_dm_event(item["recipient_pubkey_hex"], encrypted_dm)
             signed_dm = _sign_nostr_event_with_privkey(dm_event, notify_privkey_hex)
             notification_relays = _notification_relays_for_pending_zap(item)
+            if notification_relays:
+                offset = int(item.get("retry_count") or 0) % len(notification_relays)
+                notification_relays = notification_relays[offset:] + notification_relays[:offset]
             dm_result = await _publish_nostr_event(notification_relays, signed_dm)
             item["dm_event"] = signed_dm
             item["dm_result"] = dm_result
@@ -11619,16 +12384,17 @@ async def _process_pending_zap_item(
                 item["dm_error"] = (
                     "No saved Identity relay accepted the notification DM"
                 )
-            print("✉️ Zap notification DM relays:", dm_result, flush=True)
+            print(f"[Zap] notification published={item['notification_published']}", flush=True)
         except Exception as exc:
             item["notification_published"] = False
-            item["dm_error"] = str(exc)
-            print(f"[Nostr notify] DM failed: {exc}", flush=True)
+            item["dm_error"] = (str(exc) or type(exc).__name__)[:512]
+            print(f"[Nostr notify] DM failed: {type(exc).__name__}", flush=True)
 
     item["published"] = bool(
         item.get("receipt_published") and item.get("notification_published")
     )
     if item["published"]:
+        item["finished_at"] = int(time.time())
         item.pop("last_error", None)
         item.pop("last_error_at", None)
         item.pop("retry_count", None)
@@ -11636,24 +12402,34 @@ async def _process_pending_zap_item(
 
 
 async def _process_pending_zaps_once():
-    pending = _get_pending_zaps()
+    pending = _maintain_pending_zaps(_get_pending_zaps())
+    for payment_hash in list(NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC):
+        if payment_hash not in pending or _zap_is_terminal(pending[payment_hash]):
+            NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.pop(payment_hash, None)
+    originals: dict[str, dict[str, Any]] = {}
     updates: dict[str, dict[str, Any]] = {}
     now_monotonic = time.monotonic()
-
-    for payment_hash, original_item in list(pending.items()):
+    deadline = now_monotonic + _ZAP_WORKER_PASS_SECONDS
+    processed = 0
+    # Oldest due jobs first: a long outage / legacy queue must not let
+    # repeatedly failing early entries starve newly queued receipts.
+    ordered = sorted(pending.items(), key=lambda entry: NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.get(entry[0], 0))
+    for payment_hash, original_item in ordered:
+        if processed >= _ZAP_WORKER_MAX_ITEMS or time.monotonic() >= deadline:
+            break
+        if not isinstance(original_item, dict) or _zap_is_terminal(original_item):
+            continue
         if (original_item.get('backend_id', lightning_backends.LND_ID) == lightning_backends.LND_ID
                 and not lightning_backends.lnd_enabled(load_config())):
             continue
-        if original_item.get("published") or original_item.get("processing_finished"):
-            NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.pop(payment_hash, None)
-            continue
-
         if (
             NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.get(payment_hash, 0)
             > now_monotonic
         ):
             continue
 
+        processed += 1
+        originals[payment_hash] = copy.deepcopy(original_item)
         try:
             item = await _process_pending_zap_item(payment_hash, original_item)
             if item is None:
@@ -11662,7 +12438,7 @@ async def _process_pending_zaps_once():
                 )
                 continue
 
-            if item.get("published") or item.get("processing_finished"):
+            if _zap_is_terminal(item):
                 NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.pop(payment_hash, None)
             else:
                 retry_delay = _schedule_zap_retry(payment_hash, item)
@@ -11674,7 +12450,7 @@ async def _process_pending_zaps_once():
             updates[payment_hash] = item
         except Exception as exc:
             failed_item = dict(original_item)
-            detail = str(exc) or type(exc).__name__
+            detail = (str(exc) or type(exc).__name__)[:512]
             retry_delay = _schedule_zap_retry(
                 payment_hash,
                 failed_item,
@@ -11687,7 +12463,7 @@ async def _process_pending_zaps_once():
                 flush=True,
             )
 
-    _merge_pending_zap_updates(updates)
+    _merge_pending_zap_updates(updates, originals)
 
 
 async def _zap_publisher_loop():
@@ -11856,6 +12632,102 @@ def _activity_sort_key(item):
     )
 
 
+def _activity_timestamp(created, settled):
+    date = _activity_datetime(created) or _activity_datetime(settled)
+    return date.timestamp() if date else 0
+
+
+@contextmanager
+def _history_refs(search="", wallet=None, *, activity_order=False, limit=None, offset=0):
+    """One read snapshot; sort and page lightweight row references in SQLite."""
+    where_sql, params = _history_filter(search, None, wallet)
+    with closing(_db_conn()) as conn:
+        conn.execute("BEGIN")
+        _history_match_table(conn, where_sql, params)
+        where_sql += (" AND " if where_sql else " WHERE ")
+        where_sql += "NOT EXISTS (SELECT 1 FROM history_page_matches WHERE real_id = tx_history.rowid)"
+        order = "tx_history.created_at DESC, tx_history.rowid ASC"
+        if activity_order:
+            conn.create_function("activity_timestamp", 2, _activity_timestamp, deterministic=True)
+            order = ("activity_time DESC, COALESCE(tx_history.backend_id, '') DESC, "
+                     "COALESCE(tx_history.payment_hash, '') DESC, "
+                     "COALESCE(tx_history.direction, '') DESC, " + order)
+        timestamp = ("activity_timestamp(tx_history.created_at, "
+                     "COALESCE(NULLIF(real.settled_at, ''), tx_history.settled_at))"
+                     if activity_order else "0")
+        pagination = ""
+        if limit is not None:
+            pagination = " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        rows = conn.execute(f"""
+            SELECT tx_history.rowid AS history_id, matches.real_id AS matched_id,
+                   tx_history.backend_id, tx_history.payment_hash, tx_history.direction,
+                   {timestamp} AS activity_time
+            FROM tx_history
+            LEFT JOIN history_page_matches AS matches ON matches.synthetic_id = tx_history.rowid
+            LEFT JOIN tx_history AS real ON real.rowid = matches.real_id
+            {where_sql}
+            ORDER BY {order}{pagination}
+        """, params)
+        yield conn, rows
+
+
+def _history_item_from_ref(conn, ref):
+    item = _decode_history_row(conn.execute(
+        "SELECT * FROM tx_history WHERE rowid = ?", (ref["history_id"],)
+    ).fetchone())
+    if ref["matched_id"] is not None:
+        real = conn.execute("SELECT * FROM tx_history WHERE rowid = ?", (ref["matched_id"],)).fetchone()
+        item = _merge_bolt12_history_item(item, _decode_history_row(real))
+    return item
+
+
+def list_activity_payments(limit, offset, search="", wallet=None):
+    if offset > 2**63 - 1:
+        return []
+    with _history_refs(search, wallet, activity_order=True, limit=limit, offset=offset) as (conn, refs):
+        return [_history_item_from_ref(conn, ref) for ref in refs]
+
+
+def _merged_activity_refs(refs, transfers):
+    def payment_refs():
+        for ref in refs:
+            yield ((ref["activity_time"], ref["backend_id"] or "", ref["payment_hash"] or "",
+                    ref["direction"] or ""), False, ref)
+    def transfer_refs():
+        for item in transfers:
+            yield (_activity_sort_key(item), True, item)
+    # Python's stable merge keeps payments before transfers on an equal key.
+    return merge(payment_refs(), transfer_refs(), key=lambda entry: entry[0], reverse=True)
+
+
+def _combined_activity_page(search, wallet, transfers, limit, offset):
+    page = []
+    payment_offset = 0
+    has_more = False
+    with _history_refs(search, wallet, activity_order=True) as (conn, refs):
+        for index, (_, transfer, item) in enumerate(_merged_activity_refs(refs, transfers)):
+            if index < offset:
+                payment_offset += not transfer
+                continue
+            if len(page) == limit:
+                has_more = True
+                break
+            page.append(item if transfer else _history_item_from_ref(conn, item))
+    return page, payment_offset, has_more
+
+
+def _iter_export_history(wallet, transfers=None):
+    """Decode only one payment at a time; do not retain raw history payloads."""
+    with _history_refs(wallet=wallet, activity_order=transfers is not None) as (conn, refs):
+        if transfers is None:
+            for ref in refs:
+                yield _history_item_from_ref(conn, ref)
+        else:
+            for _, transfer, item in _merged_activity_refs(refs, transfers):
+                yield item if transfer else _history_item_from_ref(conn, item)
+
+
 _COMBINED_ACTIVITY_CACHE_TTL = 20
 _COMBINED_ACTIVITY_FAILURE_TTL = 15
 _COMBINED_ACTIVITY_FAST_WAIT = 1
@@ -11958,24 +12830,19 @@ async def _combined_activity_snapshot(instance, *, wait_for_refresh=False):
     return entry.get("result"), bool(entry.get("unavailable", True))
 
 
-async def _combined_activity_items(
+async def _combined_activity_transfers(
     search="", wallet=None, *, wait_for_transfers=False,
 ):
-    """Merge known wallet transfers without modifying payment records."""
-    payments = sorted(
-        _read_tx_history(search=search, wallet=wallet),
-        key=_activity_sort_key,
-        reverse=True,
-    )
+    """Fetch and sort transfers independently of persisted Lightning history."""
 
     if wallet == "lnd":
-        return payments, False, False
+        return [], False, False
 
     cfg = load_config()
     instance = lightning_backends.connected_phoenixd(cfg)
     if not instance:
         paused = bool((cfg.get("lightning_backend") or {}).get("phoenixd"))
-        return payments, paused, paused
+        return [], paused, paused
 
     instance = dict(instance)
     backend_id = instance["id"]
@@ -11984,7 +12851,7 @@ async def _combined_activity_items(
         wait_for_refresh=wait_for_transfers,
     )
     if result is None or lightning_backends.connected_phoenixd(load_config()) != instance:
-        return payments, True, True
+        return [], True, True
 
     watch = result.get("watch") or {}
     partial = bool(
@@ -12058,7 +12925,7 @@ async def _combined_activity_items(
         })
 
     return sorted(
-        payments + transfers,
+        transfers,
         key=_activity_sort_key,
         reverse=True,
     ), partial, unavailable
@@ -12077,7 +12944,10 @@ async def api_get_tx_history_http(
         return api_get_tx_history(request, limit, offset, q, wallet)
 
     require_pay_auth(request)
-    items, partial, unavailable = await _combined_activity_items(q, wallet)
+    transfers, partial, unavailable = await _combined_activity_transfers(q, wallet)
+    page, payment_offset, has_more = await asyncio.to_thread(
+        _combined_activity_page, q, wallet, transfers, limit, offset
+    )
 
     transfer_revision = hashlib.sha256(json.dumps([
         partial,
@@ -12088,12 +12958,9 @@ async def api_get_tx_history_http(
                 item.get("onchain_txid"),
                 item.get("created_at"),
             ]
-            for item in items
-            if item.get("type") == "transfer"
+            for item in transfers
         ],
     ], separators=(",", ":")).encode()).hexdigest()
-
-    page = items[offset:offset + limit]
 
     for item in page:
         if item.get("type") != "transfer":
@@ -12104,13 +12971,11 @@ async def api_get_tx_history_http(
     return JSONResponse(
         {
             "items": page,
-            "payment_offset": sum(
-                item.get("type") != "transfer" for item in items[:offset]
-            ),
+            "payment_offset": payment_offset,
             "payment_count": sum(
                 item.get("type") != "transfer" for item in page
             ),
-            "has_more": offset + limit < len(items),
+            "has_more": has_more,
             "transfers_partial": partial,
             "transfers_unavailable": unavailable,
             "transfer_revision": transfer_revision,
@@ -12188,21 +13053,19 @@ async def api_export_tx_history_http(
     before: int | None = Query(default=None, ge=0),
     include_transfers: bool = False,
 ):
-    if not include_transfers:
-        return api_export_tx_history(request, wallet, since, before)
-
     require_pay_auth(request)
-
     if since is not None and before is not None and since >= before:
         raise HTTPException(422, "Invalid activity date range")
+    if not include_transfers:
+        return await asyncio.to_thread(_export_history_response, wallet, since, before)
 
-    items, partial, unavailable = await _combined_activity_items(
+    transfers, partial, unavailable = await _combined_activity_transfers(
         wallet=wallet,
         wait_for_transfers=True,
     )
 
-    return _tx_history_csv_response(
-        items, since, before,
+    return await asyncio.to_thread(
+        _export_history_response, wallet, since, before, transfers=transfers,
         include_transfers=True,
         transfers_partial=partial,
         transfers_unavailable=unavailable,
@@ -12219,9 +13082,13 @@ def api_export_tx_history(
     if since is not None and before is not None and since >= before:
         raise HTTPException(422, "Invalid activity date range")
 
-    return _tx_history_csv_response(
-        _read_tx_history(wallet=wallet), since, before
-    )
+    return _export_history_response(wallet, since, before)
+
+
+def _export_history_response(wallet, since, before, *, transfers=None, **options):
+    # Close the SQLite read snapshot even if formatting fails.
+    with closing(_iter_export_history(wallet, transfers)) as items:
+        return _tx_history_csv_response(items, since, before, **options)
 
 
 def _tx_history_csv_response(
@@ -12463,7 +13330,8 @@ def api_get_offer_history(request: StarletteRequest, limit: int = 50):
 
 
 @app.post("/api/history")
-def api_add_offer_history_item(payload: dict, request: StarletteRequest):
+@_serialize_offer_publication
+async def api_add_offer_history_item(payload: dict, request: StarletteRequest):
     require_pay_auth(request)
     _require_csrf(request)
 
@@ -12482,72 +13350,155 @@ def api_add_offer_history_item(payload: dict, request: StarletteRequest):
     return {"ok": True}
 
 
+def _history_dns_delete_snapshot(conn, item_id=None, alias=None):
+    clauses, params = [], []
+    if item_id is not None:
+        clauses.append("h.history_id=?")
+        params.append(item_id)
+    if alias is not None:
+        clauses.append("h.alias=?")
+        params.append(alias)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    rows = [dict(row) for row in conn.execute(
+        "SELECT h.*, o.offer AS history_offer FROM history_bip353 h "
+        "LEFT JOIN offer_history o ON h.history_id=o.id" + where + " ORDER BY h.alias", params)]
+    offers = [] if alias is not None else [dict(row) for row in conn.execute(
+        "SELECT * FROM offer_history" + (" WHERE id=?" if item_id is not None else "") +
+        " ORDER BY id", (item_id,) if item_id is not None else ())]
+    return rows, offers
+
+
+def _history_dns_conflict(message):
+    return HTTPException(409, {"code": "history_dns_ownership", "message": message})
+
+
+def _history_dns_scope(cfg, entry, all_rows, *, confirmed_zone=""):
+    cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+    name = str(entry.get("dns_name") or "").strip().lower().rstrip(".")
+    address = str(entry.get("address") or "").strip().lower()
+    offer = entry.get("published_offer") or entry.get("history_offer")
+    try:
+        expected_name = _public_bip353_dns_name(address, cf["zone_name"])
+    except HTTPException:
+        raise _history_dns_conflict("Saved DNS address is outside the configured zone. History retained.") from None
+    if (expected_name != name or address.partition("@")[0] != entry["alias"]
+            or not isinstance(offer, str) or not offer.startswith("lno") or offer != offer.strip()
+            or not _valid_lnurl_hostname(address.partition("@")[2])
+            or (entry.get("published_offer") and entry["published_offer"] != entry.get("history_offer"))):
+        raise _history_dns_conflict("Saved DNS ownership cannot be verified. History retained.")
+    same_name = lambda value: str(value or "").strip().lower().rstrip(".") == name
+    standard = str(cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS).strip().lower()
+    if (same_name(standard.replace("@", ".user._bitcoin-payment.", 1))
+            or any(same_name(item.get("dns_name")) for item in (cfg.get("aliases") or {}).values())
+            or any(same_name(item.get("dns_name")) for item in cfg.get("bip353_publications") or [])
+            or any(row["alias"] != entry["alias"] and same_name(row.get("dns_name")) for row in all_rows)):
+        raise _history_dns_conflict("DNS name belongs to another local publication. History retained.")
+    zone = entry.get("dns_zone_id")
+    if not zone and not entry.get("published_offer"):
+        if confirmed_zone != cf["zone_id"]:
+            raise HTTPException(409, {"code": "history_dns_legacy_confirmation",
+                "zone_id": cf["zone_id"], "zone_name": cf["zone_name"],
+                "message": "Confirm verification of legacy publications in the current Cloudflare zone."})
+        return name, offer, cf, True
+    if zone != cf["zone_id"] or not entry.get("published_offer"):
+        raise _history_dns_conflict("Saved Cloudflare zone or content does not match. History retained.")
+    return name, offer, cf, False
+
+
+async def _delete_history_publications(item_id=None, alias=None, *, delete_dns=True, confirm_legacy_dns=""):
+    _assert_no_pending_privacy_cleanup()
+    cfg = load_config()
+    with _db_conn() as conn:
+        snapshot = _history_dns_delete_snapshot(conn, item_id, alias)
+        all_rows, _ = _history_dns_delete_snapshot(conn)
+    rows, offers = snapshot
+    if alias is not None and not rows:
+        raise HTTPException(404, "Lightning Address not found")
+    results = []
+    if delete_dns and cfg.get("dns_mode") != "cloudflare" and any(
+            entry.get("dns_zone_id") or entry.get("published_offer") for entry in rows):
+        raise _history_dns_conflict("Cloudflare is no longer configured. History retained.")
+    if delete_dns and cfg.get("dns_mode") == "cloudflare":
+        # Preflight the entire batch before performing any destructive operation.
+        scopes = [_history_dns_scope(cfg, entry, all_rows, confirmed_zone=confirm_legacy_dns) for entry in rows]
+        bindings = []
+        for entry, (name, offer, cf, legacy) in zip(rows, scopes):
+            if not legacy:
+                continue
+            try:
+                records = await _cloudflare_lookup_txt_records(name=name, cloudflare_config=cf)
+            except (httpx.HTTPError, HTTPException):
+                raise HTTPException(502, "Cloudflare verification failed. History retained.") from None
+            expected = _normalize_dns_txt_record(build_bip353_txt_value(offer))
+            if not any(str(r.get("name", "")).lower().rstrip(".") == name
+                       and r.get("type") == "TXT"
+                       and _normalize_dns_txt_record(str(r.get("content", ""))) == expected for r in records):
+                raise _history_dns_conflict("Legacy DNS content cannot be verified. History retained.")
+            bindings.append((cf["zone_id"], offer, entry["history_id"], entry["alias"]))
+        def check_config():
+            current = load_config()
+            if (current.get("dns_mode") != cfg.get("dns_mode") or
+                    _saved_cloudflare_config(current) != _saved_cloudflare_config(cfg)):
+                raise HTTPException(409, "Cloudflare configuration changed. History retained.")
+            return current
+        if bindings:
+            check_config()
+            with _db_conn() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if _history_dns_delete_snapshot(conn, item_id, alias) != snapshot:
+                    raise HTTPException(409, "History changed. Retry the operation.")
+                conn.executemany("UPDATE history_bip353 SET dns_zone_id=?, published_offer=? "
+                                 "WHERE history_id=? AND alias=?", bindings)
+                snapshot = _history_dns_delete_snapshot(conn, item_id, alias)
+            rows, offers = snapshot
+        for entry in rows:
+            current = check_config()
+            with _db_conn() as conn:
+                if _history_dns_delete_snapshot(conn, item_id, alias) != snapshot:
+                    raise HTTPException(409, "History changed. Retry the operation.")
+                all_rows, _ = _history_dns_delete_snapshot(conn)
+            name, offer, cf, _ = _history_dns_scope(current, entry, all_rows)
+            try:
+                result = await _cloudflare_delete_txt_record(name=name, cloudflare_config=cf,
+                                                              expected_offers={offer}, recheck=True)
+            except (httpx.HTTPError, HTTPException):
+                raise HTTPException(502, "Cloudflare DNS deletion failed. History retained; retry is safe.") from None
+            if result.get("retained_bolt12"):
+                raise _history_dns_conflict("DNS record changed or conflicts with another payment record. History retained.")
+            results.append(result)
+        check_config()
+    # Keep every ownership row until the entire operation succeeds. Do not remove
+    # rows added or changed while waiting for the DNS provider.
+    with _db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _history_dns_delete_snapshot(conn, item_id, alias) != snapshot:
+            raise HTTPException(409, "History changed. Retry the operation.")
+        conn.executemany("DELETE FROM history_bip353 WHERE history_id=? AND alias=?",
+                         [(entry["history_id"], entry["alias"]) for entry in rows])
+        conn.executemany("DELETE FROM offer_history WHERE id=?", [(item["id"],) for item in offers])
+    return len(rows), results
+
+
 @app.delete("/api/history/{item_id}")
-async def api_delete_offer_history_item(item_id: str, request: StarletteRequest):
+@_serialize_offer_publication
+async def api_delete_offer_history_item(item_id: str, request: StarletteRequest,
+                                        delete_dns: bool = True, confirm_legacy_dns: str = ""):
     require_pay_auth(request)
     _require_csrf(request)
+    count, results = await _delete_history_publications(item_id, delete_dns=delete_dns,
+                                                        confirm_legacy_dns=confirm_legacy_dns)
+    return {"ok": True, "deleted_bip353": count, "dns_deleted": results}
 
-    aliases = list_history_bip353(item_id)
-    cfg = load_config()
-    dns_deleted = []
-
-    if cfg.get("dns_mode") == "cloudflare":
-        for entry in aliases:
-            dns_name = entry.get("dns_name")
-            if dns_name:
-                dns_deleted.append(
-                    await _cloudflare_delete_txt_record(name=dns_name)
-                )
-
-    delete_offer_history_item(item_id)
-
-    return {
-        "ok": True,
-        "deleted_bip353": len(aliases),
-        "dns_deleted": dns_deleted,
-    }
 
 @app.delete("/api/history")
-async def api_clear_offer_history(request: StarletteRequest):
+@_serialize_offer_publication
+async def api_clear_offer_history(request: StarletteRequest, delete_dns: bool = True,
+                                  confirm_legacy_dns: str = ""):
     require_pay_auth(request)
     _require_csrf(request)
-
-    aliases = []
-
-    with _db_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT dns_name
-            FROM history_bip353
-            """
-        ).fetchall()
-
-        aliases = [
-            dict(r)
-            for r in rows
-        ]
-
-    cfg = load_config()
-    dns_deleted = []
-
-    if cfg.get("dns_mode") == "cloudflare":
-        for entry in aliases:
-            dns_name = str(entry.get("dns_name") or "").strip()
-
-            if dns_name:
-                dns_deleted.append(
-                    await _cloudflare_delete_txt_record(
-                        name=dns_name
-                    )
-                )
-
-    clear_offer_history()
-
-    return {
-        "ok": True,
-        "deleted_bip353": len(aliases),
-        "dns_deleted": dns_deleted,
-    }
+    count, results = await _delete_history_publications(delete_dns=delete_dns,
+                                                        confirm_legacy_dns=confirm_legacy_dns)
+    return {"ok": True, "deleted_bip353": count, "dns_deleted": results}
 
 @app.post("/api/history/{item_id}/publish-bip353")
 @_serialize_offer_publication
@@ -12578,21 +13529,57 @@ async def api_publish_history_bip353(
     cfg = load_config()
     lightning_backends.bound(cfg, _offer_backend_id(offer))
 
+    _assert_no_pending_privacy_cleanup()
+    previous = get_history_bip353_by_alias(alias_name)
+    if previous and (previous["history_id"] != item_id or previous["dns_name"] != dns_name):
+        raise HTTPException(409, "History publication already belongs to another offer or DNS name")
+    if not previous:
+        _assert_alias_name_available(cfg, alias_name)
+    cf = None
     dns_result = None
+    address = f"{alias_name}@{dns_name.split('.user._bitcoin-payment.', 1)[1]}"
     if cfg.get("dns_mode") == "cloudflare":
-        dns_result = await _cloudflare_upsert_txt_record(
-            name=dns_name,
-            content=dns_content,
-        )
-
-    public_bolt12_address = get_public_bolt12_address()
-    domain = public_bolt12_address.split("@", 1)[1].strip() if "@" in public_bolt12_address else get_bip353_base_domain()
-    address = f"{alias_name}@{domain}"
+        cf = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+        if _public_bip353_dns_name(address, cf["zone_name"]) != dns_name:
+            raise _history_dns_conflict("Publication is outside the configured zone")
+        if previous:
+            with _db_conn() as conn:
+                rows, _ = _history_dns_delete_snapshot(conn)
+            entry = next((row for row in rows if row["alias"] == alias_name), None)
+            if entry is None:
+                raise HTTPException(409, "History changed. Retry the operation.")
+            _history_dns_scope(cfg, entry, rows, confirmed_zone=cf["zone_id"])
+        records = await _cloudflare_lookup_txt_records(name=dns_name, cloudflare_config=cf)
+        expected = _normalize_dns_txt_record(dns_content)
+        def exact_record(values):
+            return (len(values) == 1 and values[0].get("type") == "TXT"
+                    and str(values[0].get("name", "")).lower().rstrip(".") == dns_name
+                    and _normalize_dns_txt_record(str(values[0].get("content", ""))) == expected)
+        if records:
+            if not exact_record(records):
+                raise _history_dns_conflict("Existing DNS content does not match the history offer")
+            dns_result = records[0]
+        else:
+            dns_result = await _cloudflare_upsert_txt_record(
+                name=dns_name, content=dns_content, cloudflare_config=cf, existing_records=[],
+            )
+            records = await _cloudflare_lookup_txt_records(name=dns_name, cloudflare_config=cf)
+            if not exact_record(records):
+                raise _history_dns_conflict("Created DNS record could not be verified; retry publication")
+        current = load_config()
+        if (current.get("dns_mode") != "cloudflare" or _saved_cloudflare_config(current) != cf
+                or _alias_dns_name(alias_name) != dns_name):
+            raise _history_dns_conflict("Cloudflare configuration changed during publication")
+    elif previous and previous.get("dns_zone_id"):
+        raise _history_dns_conflict("Previous Cloudflare publication must be retained")
     save_history_bip353(
         history_id=item_id,
         alias=alias_name,
         address=address,
         dns_name=dns_name,
+        dns_zone_id=cf["zone_id"] if cf else None,
+        published_offer=offer if cf else None,
+        expected_offer=offer,
     )
     return {
         "ok": True,
@@ -12603,51 +13590,14 @@ async def api_publish_history_bip353(
     }
 
 @app.delete("/api/history-bip353/{history_id}/{alias}")
-async def api_delete_history_bip353(
-    history_id: str,
-    alias: str,
-    request: StarletteRequest,
-):
+@_serialize_offer_publication
+async def api_delete_history_bip353(history_id: str, alias: str, request: StarletteRequest,
+                                    delete_dns: bool = True, confirm_legacy_dns: str = ""):
     require_pay_auth(request)
     _require_csrf(request)
-
-    rows = list_history_bip353(history_id)
-
-    entry = next(
-        (
-            r for r in rows
-            if r.get("alias") == alias
-        ),
-        None,
-    )
-
-    if not entry:
-        raise HTTPException(
-            status_code=404,
-            detail="Lightning Address not found",
-        )
-
-    cfg = load_config()
-
-    dns_result = None
-
-    if (
-        cfg.get("dns_mode") == "cloudflare"
-        and entry.get("dns_name")
-    ):
-        dns_result = await _cloudflare_delete_txt_record(
-            name=entry["dns_name"]
-        )
-
-    delete_history_bip353(
-        history_id,
-        alias,
-    )
-
-    return {
-        "ok": True,
-        "dns_deleted": dns_result,
-    }
+    _, results = await _delete_history_publications(history_id, alias, delete_dns=delete_dns,
+                                                     confirm_legacy_dns=confirm_legacy_dns)
+    return {"ok": True, "dns_deleted": results[0] if results else None}
 
 @app.get("/api/admin/nostr-status")
 async def api_admin_nostr_status(request: StarletteRequest):
@@ -12981,6 +13931,25 @@ def _collect_legacy_nostr_config(logical: dict[str, Any], cfg: dict[str, Any]) -
     return changed
 
 
+def _remove_migrated_nostr_config(original, cleaned):
+    removed = {key: original[key] for key in ("nostr_server_privkey", "nostr_notify_nsec")
+               if key in original and key not in cleaned}
+    if not removed:
+        return
+
+    def mutate(cfg):
+        for key, value in removed.items():
+            if key in cfg and cfg[key] != value:
+                raise HTTPException(409, "Legacy Nostr configuration changed during migration")
+        changed = False
+        for key in removed:
+            if key in cfg:
+                del cfg[key]
+                changed = True
+        return changed
+    mutate_runtime_config(mutate)
+
+
 def _store_key(metadata: dict[str, Any], shared_key: bytes) -> bytes:
     if metadata.get("version") != NOSTR_SECRET_STORE_VERSION:
         raise NostrSecretStoreKeyError("Unsupported Nostr encryption version")
@@ -13028,6 +13997,7 @@ async def _rewrap_nostr_store_for_lnd_deactivation() -> None:
         other = cfg.get(field) or raw.get(field)
         if other and field in values and other != values[field]:
             raise NostrSecretStoreKeyError("Conflicting legacy Nostr keys; restore the original keys")
+    original_cfg = copy.deepcopy(cfg)
     clean_config = _collect_legacy_nostr_config(values, cfg)
     signer = str(os.getenv("NOSTR_SERVER_PRIVKEY") or values.get("nostr_server_privkey") or "").strip()
     signer_pubkey = _derive_pubkey_from_privkey_hex(signer)
@@ -13066,7 +14036,7 @@ async def _rewrap_nostr_store_for_lnd_deactivation() -> None:
     if disk != stored or _logical_secrets_from_raw(disk, disk_key) != values:
         raise NostrSecretStoreKeyError("Could not verify the migrated Nostr secret store")
     if clean_config:
-        save_config(cfg)
+        _remove_migrated_nostr_config(original_cfg, cfg)
     _set_nostr_secret_store_status("unlocked", encrypted=True,
                                   detail="Nostr keys are encrypted and unlocked by a local application key")
 
@@ -13168,6 +14138,7 @@ async def _unlock_nostr_secret_store_once() -> None:
             include_plaintext_for_migration=True,
         )
         cfg = load_config()
+        original_cfg = copy.deepcopy(cfg)
         clean_config = _collect_legacy_nostr_config(logical, cfg)
         stored = _serialize_secret_store(
             logical,
@@ -13179,7 +14150,7 @@ async def _unlock_nostr_secret_store_once() -> None:
         legacy_cleanup_error = False
         try:
             if clean_config:
-                save_config(cfg)
+                _remove_migrated_nostr_config(original_cfg, cfg)
         except Exception:
             # The encrypted copy is already safe. Retry legacy cleanup on the
             # next application start without withholding notification access.
@@ -13355,7 +14326,7 @@ async def api_admin_nwc_unlock(payload: NwcUnlockRequest, request: StarletteRequ
         raise HTTPException(status_code=400, detail="No Pay UI password configured")
 
     ip = _client_ip(request)
-    locked, remaining, valid, _ = _password_attempt(ip, password, configured_hash)
+    locked, remaining, valid, _ = await _password_attempt_async(ip, password, configured_hash)
     if locked:
         raise HTTPException(
             status_code=429,
@@ -13363,6 +14334,10 @@ async def api_admin_nwc_unlock(payload: NwcUnlockRequest, request: StarletteRequ
         )
     if not valid:
         raise HTTPException(status_code=401, detail="Invalid password")
+
+    if configured_hash != _get_ui_password_hash():
+        raise HTTPException(409, "Password changed. Please sign in again.")
+    require_pay_auth(request)
 
     token, expires_at = _issue_nwc_session(configured_hash)
     resp = JSONResponse({
@@ -13381,8 +14356,7 @@ async def api_admin_nwc_lock(request: StarletteRequest):
     require_pay_auth(request)
 
     token = _read_nwc_session_token(request)
-    if token:
-        NWC_SESSIONS.pop(token, None)
+    _remove_ui_session(NWC_SESSIONS, token)
 
     resp = JSONResponse({"ok": True}, headers=_no_store_headers())
     cookie_policy.delete_ui_cookie(resp, NWC_COOKIE_NAME, secure=_secure_ui_cookies(request))

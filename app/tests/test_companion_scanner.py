@@ -54,8 +54,8 @@ class CompanionScannerTests(unittest.TestCase):
         gradle=(ROOT/'android-companion/app/build.gradle.kts').read_text()
         self.assertIn('implementation("com.google.zxing:core:3.5.4")',gradle)
         self.assertNotRegex(gradle,r'implementation\([^\n]*(?:mlkit|play-services|journeyapps|camera-camera2)')
-        self.assertIn('versionCode = 20',gradle)
-        self.assertIn('versionName = "1.2.1"',gradle)
+        self.assertIn('versionCode = 21',gradle)
+        self.assertIn('versionName = "1.2.2"',gradle)
         script=ROOT/'scripts/build-companion-wp5b1-local.sh'
         subprocess.run(['bash','-n',str(script)],check=True)
         text=script.read_text()

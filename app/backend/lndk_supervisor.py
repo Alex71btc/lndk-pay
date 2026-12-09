@@ -22,6 +22,10 @@ def _command() -> list[str] | None:
         f"--cert-path={cert}",
         f"--macaroon-path={macaroon}",
         f"--data-dir={os.getenv('LNDK_DATA_DIR', '/data/lndk')}",
+        # The pinned native binary may log full payment objects, even on errors.
+        # Suppress both native log destinations until a reviewed build is shipped.
+        "--log-level=error",
+        "--log-file=/dev/null",
         "--grpc-host=127.0.0.1",
         f"--grpc-port={os.getenv('LNDK_GRPC_PORT', '7000')}",
     ]
@@ -42,10 +46,17 @@ class LndkSupervisor:
                 return
             if self.process is not None and self.process.returncode is None:
                 return
+            if self.process is not None:
+                print(f"[LNDK] Exited: code={self.process.returncode}", flush=True)
+                self.process = None
             if command := _command():
                 if await self.verify() and not self.closed and self.enabled():
                     try:
-                        self.process = await asyncio.create_subprocess_exec(*command)
+                        self.process = await asyncio.create_subprocess_exec(
+                            *command, stdout=asyncio.subprocess.DEVNULL,
+                            stderr=asyncio.subprocess.DEVNULL,
+                        )
+                        print("[LNDK] Process started", flush=True)
                     except OSError as exc:
                         print(f"[LNDK] Start failed: {type(exc).__name__}", flush=True)
 
@@ -78,4 +89,5 @@ class LndkSupervisor:
                 except ProcessLookupError:
                     pass
                 await process.wait()
+            print("[LNDK] Process stopped", flush=True)
         self.process = None

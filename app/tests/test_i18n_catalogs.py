@@ -116,6 +116,22 @@ class DnssecNoticeTests(unittest.TestCase):
             for key in (*fields, "homepage_targets", "homepage_targets_hint"):
                 self.assertTrue(catalog["privacy." + key])
 
+    def test_upgrade_compatibility_hint_and_expanded_address_settings(self):
+        manager = (ROOT / "app/frontend/public/index.html").read_text()
+        form = manager.split('id="setupPrivacyForm"', 1)[1].split('</form>', 1)[0]
+        self.assertIn('<details open>', form)
+        admin = (ROOT / "app/frontend/admin/index.html").read_text()
+        self.assertIn('code === "bip353_insecure_unclassified"', admin)
+        self.assertIn('window.__t("pay.method.dnssec_unsigned_lnurl", details)', admin)
+        self.assertIn('window.__t("pay.method.lnurl_unavailable_notice")', admin)
+        for lang in build_i18n.LANGUAGES:
+            catalog = build_i18n.read_catalog(ROOT / "app/i18n/pay" / f"{lang}.json")
+            for key in ("pay.method.dnssec_unsigned_lnurl", "pay.method.dnssec_lnurl",
+                        "pay.method.lnurl_unavailable_confirm"):
+                self.assertEqual(set(build_i18n.PLACEHOLDER.findall(catalog[key])), {"address", "amount"})
+            self.assertTrue(catalog["pay.method.lnurl_unavailable_notice"])
+            self.assertIn("BIP353", catalog["payment_error.bip353_insecure_unclassified"])
+
     def test_dnssec_notice_script_preserves_help_on_error_and_hides_only_after_verification(self):
         script = (ROOT / "app/assets/dnssec-notice.js").read_text()
         program = r"""

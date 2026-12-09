@@ -52,14 +52,18 @@ impl<T> Retryable<T> {
                 Err(e) => {
                     // Only retry on network-related errors
                     if is_retryable_error(&e) {
-                        error!("Error requesting {}, retrying: {}", req_type_name, e);
+                        error!(
+                            "Error requesting {}, retrying: {}",
+                            req_type_name,
+                            e.code()
+                        );
                         if let Some(notifier) = &retry_notify {
                             notifier.notify_waiters();
                         }
                         time::sleep(delay).await;
                         continue;
                     } else {
-                        error!("Failed to request {} : {}", req_type_name, e);
+                        error!("Failed to request {} : {}", req_type_name, e.code());
                         return Err(e);
                     }
                 }
@@ -95,20 +99,26 @@ impl<T> Retryable<T> {
                         if attempt >= max_retry_attempts {
                             error!(
                                 "Failed to request {} with max_attempts after {} attempts: {}",
-                                req_type_name, attempt, e
+                                req_type_name,
+                                attempt,
+                                e.code()
                             );
                             return Err(e);
                         }
                         error!(
                             "Error to request {} (attempt {}/{}): {}",
-                            req_type_name, attempt, max_retry_attempts, e
+                            req_type_name,
+                            attempt,
+                            max_retry_attempts,
+                            e.code()
                         );
                         time::sleep(delay).await;
                         continue;
                     } else {
                         error!(
-                            "Failed to subscribe to events after {} attempts: {e}",
-                            attempt
+                            "Failed to subscribe to events after {} attempts: {}",
+                            attempt,
+                            e.code()
                         );
                         return Err(e);
                     }

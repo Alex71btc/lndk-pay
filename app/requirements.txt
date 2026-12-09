@@ -11,3 +11,4 @@ bolt11==2.0.0
 pycryptodome
 pywebpush==2.5.0
 aiohttp>=3.10,<4
+argon2-cffi==25.1.0

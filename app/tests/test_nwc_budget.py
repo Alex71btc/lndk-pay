@@ -503,8 +503,10 @@ class RuntimeBudgetTests(BudgetFixture, unittest.IsolatedAsyncioTestCase):
                 'splice','splice-request',?,'fingerprint','broadcast',0,0,'{}',?,NULL)""",
                 (PHOENIX, '34' * 32))
         from tests.test_lightning_backends import request
-        def save(cfg):
-            self.cfg = copy.deepcopy(cfg)
+        def save(cfg, *, expected_config=None):
+            from backend.config import _merge_setup_changes
+            self.cfg = _merge_setup_changes(self.cfg, cfg, expected_config)
+            return copy.deepcopy(self.cfg)
         with (patch.object(owner, 'require_pay_auth'), patch.object(owner, '_require_csrf'),
               patch.object(owner, 'save_config', side_effect=save),
               patch.object(owner, '_start_wallet_workers'),

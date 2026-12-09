@@ -10,6 +10,9 @@ import ctypes as C
 import ctypes.util
 from dataclasses import dataclass
 import json
+import ipaddress
+import os
+import tempfile
 import hashlib
 import hmac
 import secrets
@@ -71,9 +74,49 @@ def classify(*, secure, bogus, rcode, havedata, count):
     return 'insecure_unclassified'
 
 
+# Deployment-owned settings only: never accept a forwarder from a payment,
+# DNS response, HTTP request or untrusted application configuration.
+DOT_CA_BUNDLE = '/etc/ssl/certs/ca-certificates.crt'
+DOT_PORT = 853
+
+
+def _dot_forward_address(address, hostname):
+    if not isinstance(address, str) or not isinstance(hostname, str):
+        raise ProbeError('DoT requires an IP address and TLS hostname')
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError as exc:
+        raise ProbeError('invalid DoT IP address') from exc
+    if getattr(ip, 'scope_id', None) is not None or ip.is_unspecified or ip.is_multicast:
+        raise ProbeError('invalid DoT IP address')
+    # Strict ASCII DNS name, no config syntax, escapes or IP-only TLS identity.
+    if (len(hostname) > 253 or '.' not in hostname or
+            any(not re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', label)
+                for label in hostname.split('.')) or
+            not re.search(r'[a-zA-Z]', hostname.rsplit('.', 1)[-1])):
+        raise ProbeError('invalid DoT TLS hostname')
+    return f'{ip}@{DOT_PORT}#{hostname.lower()}'
+
+
+def _resolver_for_deployment(anchor):
+    mode = os.environ.get('BOLT12_PAY_DNSSEC_TRANSPORT', 'recursive')
+    if mode == 'recursive':
+        return NativeResolver(anchor)
+    if mode == 'dot':
+        return NativeResolver(
+            anchor, mode='dot',
+            dot_address=os.environ.get('BOLT12_PAY_DNSSEC_DOT_ADDRESS'),
+            dot_hostname=os.environ.get('BOLT12_PAY_DNSSEC_DOT_HOSTNAME'),
+        )
+    raise ProbeError('unknown transport mode')
+
+
 class NativeResolver:
-    def __init__(self, anchor, mode='recursive', *, _test_forward=None):
+    def __init__(self, anchor, mode='recursive', *, dot_address=None, dot_hostname=None, _test_forward=None):
         self.ctx = None
+        if mode not in ('recursive', 'dot') or (_test_forward is not None and mode != 'recursive'):
+            raise ProbeError('invalid transport mode')
+        forward = _dot_forward_address(dot_address, dot_hostname) if mode == 'dot' else None
         path = Path(anchor)
         self.anchors = load_root_anchors(path)
         name = ctypes.util.find_library('unbound')
@@ -109,11 +152,32 @@ class NativeResolver:
             if _test_forward is not None:
                 self._option('do-not-query-localhost:', 'no')
                 self._check(self.lib.ub_ctx_set_fwd(self.ctx, _test_forward.encode()), 'test forwarder')
-            elif mode != 'recursive':
-                raise ProbeError('unknown transport mode')
+            elif mode == 'dot':
+                self._configure_dot(forward)
         except BaseException:
             self.close()
             raise
+
+    def _configure_dot(self, forward):
+        # Do not use the platform resolver or a plaintext fallback. The TLS
+        # name is mandatory, in addition to the system CA trust bundle.
+        ca = Path(DOT_CA_BUNDLE)
+        if not ca.is_file() or not ca.stat().st_size:
+            raise ProbeError('DoT CA bundle missing or empty')
+        configure = self.lib.ub_ctx_config
+        configure.argtypes = [C.c_void_p, C.c_char_p]
+        configure.restype = C.c_int
+        # Only the validated numeric address and DNS hostname are interpolated.
+        config = (
+            f'server:\n    tls-cert-bundle: "{DOT_CA_BUNDLE}"\n'
+            'forward-zone:\n    name: "."\n'
+            '    forward-tls-upstream: yes\n    forward-first: no\n'
+            f'    forward-addr: {forward}\n'
+        )
+        with tempfile.TemporaryDirectory(prefix='bolt12-dnssec-') as tmp:
+            path = Path(tmp) / 'unbound.conf'
+            path.write_text(config, encoding='ascii')
+            self._check(configure(self.ctx, str(path).encode()), 'DoT configuration')
 
     @staticmethod
     def _check(code, label):
@@ -695,7 +759,7 @@ def _worker(address, allow_unsigned=False):
     try:
         names = payment_names(address)
         domain = dns.name.from_text(address.lower().split('@')[1] + '.') if allow_unsigned else None
-        with NativeResolver(ROOT_ANCHOR) as resolver:
+        with _resolver_for_deployment(ROOT_ANCHOR) as resolver:
             candidate = resolve_candidate_with(resolver, names, unsigned_domain=domain)
             result = {'status': candidate.status, 'offer': candidate.offer}
     except ResolutionError as exc:

@@ -22,6 +22,7 @@ const window={__t:key=>key};
 const setupRepairRecordModal=node(),setupDeleteRecordModal=node();
 const aliasDnsRepairModal=node(),aliasDnsRepairItems=node(),aliasDnsRepairLaterBtn=node(),
  aliasDnsRepairNowBtn=node(),aliasDnsRepairFeedback=node(),aliasDnsRepairManualHint=node();
+const aliasDnsRepairTitle=node(),aliasDnsRepairText=node(),aliasDnsRepairHint=node();
 const aliasDnsReplaceHint=node(),repairAliasDnsBtn=node(),
  aliasDnsVerificationResult=node(),verifyAliasDnsBtn=node();
 let aliasDnsRepairPlan=null,aliasDnsRepairBusy=false,aliasDnsRepairPreviousFocus=null;
@@ -65,7 +66,7 @@ const clean={status:'completed',revision:'c'.repeat(64),items:[{...item,status:'
  assert.equal(posts.length,1);
  assert.equal(posts[0].url,'/api/bip353/repair-aliases');
  assert.equal(posts[0].options.headers['X-CSRF-Token'],'csrf-test');
- assert.deepEqual(JSON.parse(posts[0].options.body),{revision:plan.revision,aliases:['alice'],replace_records:{}});
+ assert.deepEqual(JSON.parse(posts[0].options.body),{revision:plan.revision,aliases:['alice'],replace_records:{},confirm_only:[]});
  assert.equal(reloads,1);assert.equal(aliasDnsRepairBusy,false);
  assert.equal(aliasDnsRepairModal.classList.contains('show'),false);
  assert.equal(statuses.at(-1)[0],'alias.dns_repair.done');
@@ -86,6 +87,23 @@ const clean={status:'completed',revision:'c'.repeat(64),items:[{...item,status:'
  await aliasDnsRepairNowBtn.handlers.click();
  const replacement=requests.filter(r=>r.options.method==='POST').at(-1);
  assert.deepEqual(JSON.parse(replacement.options.body).replace_records,{alice:'b'.repeat(64)});
+ const adoption={...item,status:'present'};
+ showAliasDnsWarning({...plan,items:[adoption]},true);
+ assert.equal(aliasDnsRepairTitle.textContent,'alias.dns_confirm.title');
+ assert.equal(aliasDnsRepairText.textContent,'alias.dns_confirm.text');
+ assert.equal(aliasDnsRepairHint.textContent,'alias.dns_confirm.hint');
+ assert.equal(aliasDnsRepairNowBtn.textContent,'alias.dns_confirm.confirm');
+ assert.equal(aliasDnsRepairItems.children[0].children[3].textContent,'alias.dns_confirm.pending');
+ responses.push({ok:true,data:{ok:true,repaired:1,failed:0}},{ok:true,data:clean});
+ await repairAliasDnsFromWarning();
+ assert.deepEqual(JSON.parse(requests.filter(r=>r.options.method==='POST').at(-1).options.body).confirm_only,['alice']);
+ assert.equal(statuses.at(-1)[0],'alias.dns_confirm.done');
+ showAliasDnsWarning({...plan,items:[adoption,{...item,name:'bob'}]},true);
+ assert.equal(aliasDnsRepairTitle.textContent,'alias.dns_repair.title');
+ assert.equal(aliasDnsRepairNowBtn.textContent,'alias.dns_repair.repair');
+ responses.push({ok:true,data:{ok:true,repaired:2,failed:0}},{ok:true,data:clean});
+ await repairAliasDnsFromWarning();
+ assert.deepEqual(JSON.parse(requests.filter(r=>r.options.method==='POST').at(-1).options.body).confirm_only,['alice']);
  renderAliasDnsVerification(plan);
  const beforeOutage=requests.length,beforeOutageReloads=reloads;
  responses.push({ok:false,data:{detail:'Receiving wallet offline'}});

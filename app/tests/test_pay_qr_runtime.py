@@ -42,6 +42,7 @@ class PayQrRuntimeTests(unittest.TestCase):
             "getActiveValue",
             "setCurrentOffer",
             "renderOfferQr",
+            "copyCurrentOfferQr",
         ]
         default = re.search(r'^      let DEFAULT_ADDRESS = .*?;', html, re.MULTILINE)
         refresh = re.search(
@@ -50,15 +51,21 @@ class PayQrRuntimeTests(unittest.TestCase):
             html,
             re.MULTILINE | re.DOTALL,
         )
+        copy_binding = re.search(
+            r'^      offerQrBox\.addEventListener\("click", copyCurrentOfferQr\);\n'
+            r'      offerQrBox\.addEventListener\("keydown", async event => \{.*?^      \}\);',
+            html,
+            re.MULTILINE | re.DOTALL,
+        )
         bootstrap = re.search(
             r"<script>\s*(loadDefaultAddressFromConfig\(\);)\s*</script>", html
         )
-        if not all((default, refresh, bootstrap)):
+        if not all((default, refresh, copy_binding, bootstrap)):
             raise AssertionError("QR default, refresh binding or page bootstrap is missing")
         cls.production = "\n".join(
             [default.group(0)]
             + [function_source(name) for name in functions]
-            + [refresh.group(0)]
+            + [refresh.group(0), copy_binding.group(0)]
         )
         cls.bootstrap = bootstrap.group(1)
 
@@ -68,6 +75,8 @@ const assert = require('node:assert/strict');
 const drawn = [];
 const requests = [];
 const statuses = [];
+const copied = [];
+const copyText = async (value, message) => copied.push({value, message});
 const timers = [];
 const elements = new Map();
 function element(id) {
@@ -121,6 +130,38 @@ let QRCode = FakeQRCode;
             [self.node, "-"], input=script, text=True, capture_output=True, timeout=10
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_current_offer_qr_copies_rendered_value_without_zoom(self):
+        self.run_js("""
+await offerQrBox.handlers.click();
+assert.deepEqual(copied, [], 'An unrendered QR must not copy anything');
+await boot();
+await offerQrBox.handlers.click();
+setCurrentOffer('lno1activeoffer');
+element('makeOfferQrBtn').handlers.click();
+await offerQrBox.handlers.click();
+setCurrentOffer('');
+element('makeOfferQrBtn').handlers.click();
+await offerQrBox.handlers.click();
+assert.deepEqual(copied, [
+  {value: 'configured@merchant.test', message: 'toast.active_content_copied'},
+  {value: 'lno1activeoffer', message: 'toast.active_content_copied'},
+  {value: 'configured@merchant.test', message: 'toast.active_content_copied'},
+]);
+""")
+
+    def test_current_offer_qr_keyboard_copies_only_on_enter_or_space(self):
+        self.run_js("""
+await boot();
+let prevented = 0;
+for (const key of ['Tab', 'Enter', ' ']) {
+  await offerQrBox.handlers.keydown({key, preventDefault() { prevented++; }});
+}
+assert.equal(prevented, 2);
+assert.deepEqual(copied.map(item => item.value), [
+  'configured@merchant.test', 'configured@merchant.test',
+]);
+""")
 
     def test_initial_page_load_draws_configured_bolt12_address(self):
         self.run_js("""

@@ -12,6 +12,7 @@ import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from backend import app as owner, config, lightning_backends
 
@@ -29,7 +30,7 @@ class AddressPrivacyUpgradeTests(unittest.TestCase):
         defaults = Path(__file__).resolve().parents[1] / "defaults/config.default.json"
         self.enterContext(patch.object(config, "CONFIG_PATH", str(path)))
         self.enterContext(patch.object(owner, "LNURL_ALIAS_MODE", "open"))
-        private_defaults = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": False}
+        private_defaults = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": True}
         self.assertEqual(owner._address_privacy(config.load_config()), {**private_defaults, **HOMEPAGE_DEFAULTS})
         config.initialize_backend_lifecycle(str(defaults))
         self.assertEqual(json.loads(path.read_text())["address_privacy"], private_defaults)
@@ -43,6 +44,17 @@ class AddressPrivacyUpgradeTests(unittest.TestCase):
         self.assertEqual(owner._address_privacy(config.load_config()),
                          {"public_listing": True, "lnurl_wildcard": True, "show_standard_receiving_qr": False, **HOMEPAGE_DEFAULTS})
 
+    def test_existing_explicit_hidden_receiving_qr_survives_initialization(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "config.json"
+        self.enterContext(patch.object(config, "CONFIG_PATH", str(path)))
+        existing = {"address_privacy": {"show_standard_receiving_qr": False}}
+        path.write_text(json.dumps(existing))
+        before = path.read_bytes()
+        config.initialize_backend_lifecycle("")
+        self.assertFalse(owner._address_privacy(config.load_config())["show_standard_receiving_qr"])
+        self.assertEqual(path.read_bytes(), before)
+
     def test_direct_start_relay_initialization_keeps_new_privacy_defaults(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = root / "config.json"
@@ -53,8 +65,43 @@ class AddressPrivacyUpgradeTests(unittest.TestCase):
             self.assertEqual(settings["address_privacy"], config.NEW_ADDRESS_PRIVACY)
 
 
+    def test_startup_nostr_migrations_preserve_other_configuration(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / 'config.json'
+        original = {'ui_password_hash': 'synthetic-reset', 'custom': {'preserve': True},
+                    'nostr': {'default_relays': owner.OLD_DEFAULT_NOSTR_RELAYS,
+                              'zap_poll_interval': 15, 'name_map': {'name': 'npub-fixture'}}}
+        path.write_text(json.dumps(original))
+        with patch.object(config, 'CONFIG_PATH', str(path)), patch.object(owner, 'CONFIG_JSON_PATH', path), patch.dict('os.environ', {'NOSTR_ZAP_POLL_INTERVAL': ''}):
+            owner._migrate_default_nostr_relays()
+            owner._migrate_legacy_nostr_zap_poll_interval()
+            expected = copy.deepcopy(original)
+            expected['nostr'].update(default_relays=owner.TARGET_DEFAULT_NOSTR_RELAYS, zap_poll_interval=1)
+            self.assertEqual(json.loads(path.read_text()), expected)
+            before = path.read_bytes()
+            owner._migrate_default_nostr_relays()
+            owner._migrate_legacy_nostr_zap_poll_interval()
+            self.assertEqual(path.read_bytes(), before)
+            path.write_bytes(b'{broken')
+            owner._migrate_default_nostr_relays()
+            owner._migrate_legacy_nostr_zap_poll_interval()
+            self.assertEqual(path.read_bytes(), b'{broken')
+
+    def test_startup_nostr_migrations_respect_custom_settings_and_env(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / 'config.json'
+        original = {'nostr': {'default_relays': ['wss://custom.example'], 'zap_poll_interval': 15}}
+        path.write_text(json.dumps(original))
+        before = path.read_bytes()
+        with patch.object(config, 'CONFIG_PATH', str(path)), patch.object(owner, 'CONFIG_JSON_PATH', path), patch.dict('os.environ', {'NOSTR_ZAP_POLL_INTERVAL': '5'}):
+            owner._migrate_default_nostr_relays()
+            owner._migrate_legacy_nostr_zap_poll_interval()
+        self.assertEqual(path.read_bytes(), before)
+
+
 class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.object(owner, "_PUBLIC_ALIAS_INVOICE_RATE_LIMITS", {}))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(owner, "APP_DATA_DIR", root))
         self.enterContext(patch.object(owner, "DB_PATH", root / "wp1.db"))
@@ -77,7 +124,9 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
             },
         }
 
-        def save(value):
+        def save(value, *, expected_config=None):
+            if expected_config is not None:
+                value = config._merge_setup_changes(self.cfg, value, expected_config)
             self.cfg.clear()
             self.cfg.update(copy.deepcopy(value))
 
@@ -226,7 +275,8 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
                 metadata = owner.lnurl_pay_metadata(name)
                 self.assertIn(["text/identifier", f"{name}@ln.example"], json.loads(metadata.metadata))
                 callback = await owner.lnurl_callback(
-                    name, amount=21000, comment=None, nostr=None, lnurl=None
+                    name, amount=21000, comment=None, nostr=None, lnurl=None,
+                    request=Request({"type": "http", "headers": [], "client": ("192.0.2.1", 12345)})
                 )
                 self.assertEqual(callback["pr"], "lnbc1wp1")
                 self.assertEqual(invoice.await_args.args[0], backend_id)
@@ -589,6 +639,48 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
                 self.cfg[key] = config.DEFAULT_CONFIG[key]
             self.assertNotIn('id="landingReceiveTitle"', (await self.client.get("/")).text)
             resolve.assert_not_called()
+
+    async def test_homepage_overlapping_bip353_alias_requires_exact_publication_and_owner(self):
+        offer = "lno1" + "q" * 80
+        name = "standard.user._bitcoin-payment.bip.example"
+        alias = {"published": True, "last_offer": offer, "dns_name": name,
+                 "dns_content": owner.build_bip353_txt_value(offer), "dns_zone_id": "zone",
+                 "backend_id": lightning_backends.LND_ID, "payment_page_enabled": True}
+        self.cfg.update(dns_mode="cloudflare",
+                        cloudflare={"enabled": True, "zone_name": "bip.example", "zone_id": "zone", "api_token": "synthetic"},
+                        address_privacy={"public_listing": False, "show_standard_receiving_qr": True},
+                        aliases={"standard": alias})
+        with patch.object(owner, "_resolve_bip353_address", return_value=offer) as resolve:
+            page = (await self.client.get("/")).text
+            self.assertIn('href="lightning:standard@bip.example"', page)
+            self.assertNotIn(offer, page)  # No automatic direct-offer publication.
+            for change in ({"dns_name": "wrong.user._bitcoin-payment.bip.example"},
+                           {"dns_zone_id": "foreign"}, {"dns_content": "wrong"},
+                           {"last_offer": "lno1zzzzzzz"}, {"backend_id": PHOENIX},
+                           {"payment_page_enabled": False}, {"published": False}):
+                with self.subTest(change=change):
+                    self.cfg["aliases"]["standard"] = {**alias, **change}
+                    page = (await self.client.get("/")).text
+                    self.assertNotIn('data-copy-address="standard@bip.example"', page)
+                    self.assertNotIn(offer, page)
+            self.cfg["aliases"]["standard"] = alias
+            resolve.return_value = "lno1zzzzzzz"
+            self.assertNotIn('data-copy-address="standard@bip.example"', (await self.client.get("/")).text)
+            resolve.return_value = offer
+            self.cfg["bip353_publications"] = [{"dns_name": name, "zone_id": "zone", "offer": "lno1zzzzzzz", "backend_id": PHOENIX}]
+            self.assertNotIn('data-copy-address="standard@bip.example"', (await self.client.get("/")).text)
+            self.cfg["bip353_publications"] = [{"dns_name": name, "zone_id": "zone", "offer": offer, "backend_id": lightning_backends.LND_ID}]
+            page = (await self.client.get("/")).text
+            self.assertIn(f'href="lightning:{offer}"', page)
+            self.cfg["public_standard_offer"] = None
+            page = (await self.client.get("/")).text
+            self.assertNotIn(offer, page)
+            self.assertIn('href="lightning:standard@bip.example"', page)
+            self.cfg["lightning_backend"]["lnd"]["enabled"] = False
+            self.assertNotIn('data-copy-address="standard@bip.example"', (await self.client.get("/")).text)
+        self.dns_upsert.assert_not_awaited()
+        self.dns_delete.assert_not_awaited()
+        self.offer.assert_not_awaited()
 
     async def test_homepage_falls_back_to_lnurl_if_the_payment_record_is_ambiguous(self):
         self.cfg["address_privacy"] = {

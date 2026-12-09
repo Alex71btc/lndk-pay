@@ -7,17 +7,17 @@
   <meta name="theme-color" content="#0f172a" />
   <link rel="manifest" href="/pay.webmanifest" />
   <script src="/assets/qr-dialog.js?rev=1"></script>
-  <script src="/assets/csrf-fetch.js?v=0.4.2"></script>
-  <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.2&amp;rev=21"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=63"></script>
+  <script src="/assets/csrf-fetch.js?v=0.4.3"></script>
+  <script src="/assets/i18n/runtime.js?v=0.4.3&amp;rev=2"></script>
+  <script src="/assets/i18n/console.js?v=0.4.3&amp;rev=23"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.3&amp;rev=64"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
   <script src="/assets/shared-tools.js?rev=2"></script>
-  <script src="/assets/shared-offer-tools.js?rev=3"></script>
+  <script src="/assets/shared-offer-tools.js?rev=4"></script>
   <script defer src="/assets/dnssec-notice.js?rev=1"></script>
   <script
-    src="/pwa-install.js?v=0.4.2"
+    src="/pwa-install.js?v=0.4.3"
     data-manifest="/pay.webmanifest"
     data-label-ready="console.btn.install"
     data-label-checking="console.btn.install_checking"
@@ -720,10 +720,10 @@
       }
     </style>
     <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=15" />
-    <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp5a3-icons2" />
+    <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons" />
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
-<script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
-  <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=22" defer></script>
+<script defer src="/assets/payment-notifications.js?v=0.4.3-7"></script>
+  <script src="/assets/lightning-backend.js?v=0.4.3&amp;rev=22" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
@@ -861,7 +861,7 @@ protocol.custom-init=39</pre>
       </div>
 
       <form id="setupPrivacyForm" class="setupPrivacy setupAddressSettings" hidden>
-        <details>
+        <details open>
           <summary id="setupAddressSettingsTitle" data-i18n="privacy.section_title"></summary>
         <fieldset aria-labelledby="setupAddressSettingsTitle">
           <p class="hint" data-i18n="privacy.section_hint"></p>
@@ -1099,7 +1099,7 @@ protocol.custom-init=39</pre>
       <h2 id="aliasDnsRepairTitle" class="setupConfirmTitle" data-i18n="alias.dns_repair.title"></h2>
       <p id="aliasDnsRepairText" class="setupConfirmText" data-i18n="alias.dns_repair.text"></p>
       <ul id="aliasDnsRepairItems" class="mono" style="max-height:32vh;overflow:auto;overflow-wrap:anywhere;padding-left:20px;"></ul>
-      <p class="setupConfirmText" data-i18n="alias.dns_repair.hint"></p>
+      <p id="aliasDnsRepairHint" class="setupConfirmText" data-i18n="alias.dns_repair.hint"></p>
       <p id="aliasDnsRepairManualHint" class="setupConfirmText" hidden data-i18n="alias.dns_repair.manual"></p>
       <p id="aliasDnsReplaceHint" class="setupConfirmText" hidden data-i18n="alias.dns_repair.replace_hint"></p>
       <div id="aliasDnsRepairFeedback" class="hint" role="status"></div>
@@ -1439,6 +1439,9 @@ function getCookie(name) {
     const aliasDnsReplaceHint = document.getElementById('aliasDnsReplaceHint');
     const aliasDnsRepairModal = document.getElementById('aliasDnsRepairModal');
     const aliasDnsRepairItems = document.getElementById('aliasDnsRepairItems');
+    const aliasDnsRepairTitle = document.getElementById('aliasDnsRepairTitle');
+    const aliasDnsRepairText = document.getElementById('aliasDnsRepairText');
+    const aliasDnsRepairHint = document.getElementById('aliasDnsRepairHint');
     const aliasDnsRepairLaterBtn = document.getElementById('aliasDnsRepairLaterBtn');
     const aliasDnsRepairNowBtn = document.getElementById('aliasDnsRepairNowBtn');
     const aliasDnsRepairFeedback = document.getElementById('aliasDnsRepairFeedback');
@@ -2655,7 +2658,8 @@ function renderAliasList(items) {
       try {
         if (!force && sessionStorage.getItem('alias_dns_warning_dismissed') === fingerprint) return;
       } catch (_) {}
-      aliasDnsRepairPlan = {revision: data.revision, items, fingerprint};
+      const confirmationOnly = items.every(item => item.status === 'present' && item.repairable && !item.replaceable);
+      aliasDnsRepairPlan = {revision: data.revision, items, fingerprint, confirmationOnly};
       showPendingAliasDnsWarning();
     }
 
@@ -2663,6 +2667,10 @@ function renderAliasList(items) {
       if (!aliasDnsRepairPlan || aliasDnsRepairBusy ||
           setupRepairRecordModal.classList.contains('show') ||
           setupDeleteRecordModal.classList.contains('show')) return;
+      const confirmationOnly = aliasDnsRepairPlan.confirmationOnly;
+      setLabel(aliasDnsRepairTitle, confirmationOnly ? 'alias.dns_confirm.title' : 'alias.dns_repair.title');
+      setLabel(aliasDnsRepairText, confirmationOnly ? 'alias.dns_confirm.text' : 'alias.dns_repair.text');
+      setLabel(aliasDnsRepairHint, confirmationOnly ? 'alias.dns_confirm.hint' : 'alias.dns_repair.hint');
       aliasDnsRepairItems.replaceChildren();
       for (const item of aliasDnsRepairPlan.items) {
         const row = document.createElement('li');
@@ -2674,6 +2682,11 @@ function renderAliasList(items) {
         const status = document.createElement('span');
         setLabel(status, verificationStatusPresentation(item.status).key);
         row.append(address, target, status);
+        if (item.status === 'present' && item.repairable && !item.replaceable) {
+          const note = document.createElement('div');
+          setLabel(note, 'alias.dns_confirm.pending');
+          row.appendChild(note);
+        }
         aliasDnsRepairItems.appendChild(row);
       }
       const replaceable = aliasDnsRepairPlan.items.some(item => item.replaceable);
@@ -2681,7 +2694,8 @@ function renderAliasList(items) {
       aliasDnsReplaceHint.hidden = !replaceable;
       aliasDnsRepairNowBtn.hidden = !repairable && !replaceable;
       aliasDnsRepairNowBtn.disabled = !repairable && !replaceable;
-      setLabel(aliasDnsRepairNowBtn, replaceable ? 'alias.dns_repair.replace' : 'alias.dns_repair.repair');
+      setLabel(aliasDnsRepairNowBtn, confirmationOnly ? 'alias.dns_confirm.confirm' :
+        replaceable ? 'alias.dns_repair.replace' : 'alias.dns_repair.repair');
       aliasDnsRepairManualHint.hidden = aliasDnsRepairPlan.items.every(item => item.repairable || item.replaceable);
       if (!aliasDnsRepairModal.classList.contains('show')) {
         aliasDnsRepairPreviousFocus = document.activeElement;
@@ -2726,29 +2740,33 @@ function renderAliasList(items) {
       if (aliasDnsRepairBusy || !aliasDnsRepairPlan) return;
       const selected = aliasDnsRepairPlan.items.filter(item => item.repairable || item.replaceable);
       const aliases = selected.map(item => item.name);
+      const confirmationOnly = aliasDnsRepairPlan.confirmationOnly;
+      const confirmOnly = selected.filter(item => item.status === 'present' && !item.replaceable)
+        .map(item => item.name);
       if (!aliases.length) return;
       const replaceRecords = Object.fromEntries(selected.filter(item => item.replaceable)
         .map(item => [item.name, item.dns_revision]));
       aliasDnsRepairBusy = true;
       aliasDnsRepairNowBtn.disabled = true;
       aliasDnsRepairLaterBtn.disabled = true;
-      setLabel(aliasDnsRepairNowBtn, 'alias.dns_repair.repairing');
+      setLabel(aliasDnsRepairNowBtn, confirmationOnly ? 'alias.dns_confirm.confirming' : 'alias.dns_repair.repairing');
       try {
         const response = await fetch('/api/bip353/repair-aliases', {
           method: 'POST', credentials: 'same-origin',
           headers: {'Content-Type': 'application/json', 'X-CSRF-Token': getCookie('csrf_token') || ''},
-          body: JSON.stringify({revision: aliasDnsRepairPlan.revision, aliases, replace_records: replaceRecords})
+          body: JSON.stringify({revision: aliasDnsRepairPlan.revision, aliases, replace_records: replaceRecords, confirm_only: confirmOnly})
         });
         const data = await readJsonOrThrow(response);
         if (!response.ok) throw new Error(data.detail || window.__t('bip353.verify.failed'));
         closeAliasDnsWarning(false);
         await loadAliases();
         await checkAliasDnsAfterUpdate(false, false);
-        setStatus(data.failed ? 'alias.dns_repair.partial' : 'alias.dns_repair.done',
+        setStatus(data.failed ? 'alias.dns_repair.partial' :
+          confirmationOnly ? 'alias.dns_confirm.done' : 'alias.dns_repair.done',
           data.failed ? 'warn' : 'ok', true, {repaired: data.repaired, failed: data.failed});
         if (data.failed) await checkAliasDnsAfterUpdate(true);
       } catch (error) {
-        setLabel(aliasDnsRepairFeedback, 'alias.dns_repair.failed', {detail: errorDetail(error)});
+        setLabel(aliasDnsRepairFeedback, confirmationOnly ? 'alias.dns_confirm.failed' : 'alias.dns_repair.failed', {detail: errorDetail(error)});
       } finally {
         aliasDnsRepairBusy = false;
         aliasDnsRepairNowBtn.disabled = false;

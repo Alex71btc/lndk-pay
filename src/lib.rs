@@ -78,7 +78,7 @@ pub fn setup_logger(log_level: Option<String>, log_file: Option<PathBuf>) -> Res
                 return Err(());
             }
         },
-        None => LevelFilter::Trace,
+        None => LevelFilter::Info,
     };
 
     let log_file = log_file.unwrap_or_else(|| {

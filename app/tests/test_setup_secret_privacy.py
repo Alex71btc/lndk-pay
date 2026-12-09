@@ -102,3 +102,28 @@ class SetupSecretPrivacyTests(unittest.IsolatedAsyncioTestCase):
                 expected = cf.get('api_token') or self.secrets['cloudflare']
                 self.assertEqual(config.load_config()['cloudflare']['api_token'], expected)
         self.assertEqual((await self.client.post('/api/auth/login', json={'password':'synthetic-app-login'})).status_code, 200)
+
+    async def test_password_reset_during_setup_dns_await_blocks_stale_commit(self):
+        headers = await self.login()
+        reset_hash = config.hash_ui_password('synthetic-external-reset')
+        async def reset_during_lookup(*args, **kwargs):
+            latest = config.load_config()
+            latest['ui_password_hash'] = reset_hash
+            config.save_config(latest)
+            return [], 'lno1fixture'
+        payload = {'public_bolt12_address': 'test@example.com', 'bip353_base_domain': 'example.com',
+                   'public_lnurl_address': 'test@ln.example.com', 'dns_mode': 'cloudflare',
+                   'cloudflare': {'zone_name': 'example.com', 'zone_id': 'ab'*16},
+                   'password': 'synthetic-stale-replacement', 'current_password': 'synthetic-app-login'}
+        with (patch.object(backend, '_assert_no_pending_privacy_cleanup'),
+              patch.object(backend, '_load_standard_txt', AsyncMock(side_effect=reset_during_lookup)) as lookup,
+              patch.object(backend, '_offer_backend_candidates', return_value={'lnd-default'}),
+              patch.object(backend, '_publish_standard_txt', AsyncMock()) as publish):
+            response = await self.client.post('/api/setup/config', json=payload, headers=headers)
+            self.assertEqual(response.status_code, 409, response.text)
+            lookup.assert_awaited_once()
+            publish.assert_not_awaited()
+        self.assertEqual(config.load_config()['ui_password_hash'], reset_hash)
+        self.assertNotIn('bip353_publications', config.load_config())
+        self.assertEqual((await self.client.get('/api/setup/config')).status_code, 401)
+        self.assertEqual((await self.client.post('/api/auth/login', json={'password':'synthetic-external-reset'})).status_code, 200)

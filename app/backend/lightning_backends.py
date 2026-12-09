@@ -11,7 +11,8 @@ import json
 import time
 import uuid
 import re
-from contextlib import contextmanager
+import sqlite3
+from contextlib import closing, contextmanager, nullcontext
 from threading import Lock
 
 import httpx
@@ -25,6 +26,31 @@ PAYMENT_LOCK = asyncio.Lock()
 _LND_GATE = Lock()
 _lnd_operations = 0
 _lnd_maintenance = False
+_PHOENIX_SYNC_TASKS = {}
+_PHOENIX_SYNC_SLICE_SECONDS = 0.01
+_PHOENIX_SYNC_SLICE_ITEMS = 25
+
+
+class _HistoryWorkSlice:
+    """Cooperative budget; never move wallet writes or callbacks off-loop."""
+
+    def __init__(self, check):
+        self.check = check
+        self.reset()
+
+    def reset(self):
+        self.started = time.monotonic()
+        self.items = 0
+
+    async def step(self):
+        self.items += 1
+        if (self.items >= _PHOENIX_SYNC_SLICE_ITEMS or
+                time.monotonic() - self.started >= _PHOENIX_SYNC_SLICE_SECONDS):
+            await asyncio.sleep(0)
+            if self.check:
+                self.check()
+            self.reset()
+
 
 
 @contextmanager
@@ -480,35 +506,106 @@ class PhoenixBackend:
             return {**result, 'payment_hash': payment_hash, 'status': 'SUCCEEDED'}
 
     async def sync(self):
-        client, _ = await checked_client(self.instance)
-        changed = 0
-        for direction, listing in (("incoming", client.list_incoming), ("outgoing", client.list_outgoing)):
-            offset = 0
-            candidates = {}
-            while True:
-                if self.require_connected:
-                    self.require_connected()
-                rows = await listing(limit=100, offset=offset)
-                if not isinstance(rows, list):
-                    raise ValueError("Invalid Phoenixd history response")
-                for raw in rows:
-                    # Phoenixd also lists on-chain liquidity purchases. This milestone
-                    # imports only BOLT11 Lightning payments, never mislabeled on-chain rows.
-                    if not raw.get("paymentHash") or (not raw.get("invoice") and raw.get("subType") != "lightning"):
-                        continue
-                    item = history_item(raw, direction, self.instance["id"])
-                    previous = candidates.get(item["payment_hash"])
-                    # Like outgoingbyhash: success wins, then pending, then failed.
-                    # Older failed attempts must never overwrite a pending retry.
-                    priority = {"settled": 3, "pending": 2, "failed": 1, "expired": 1}
-                    rank = lambda entry: (priority[entry["status"]], int(entry["created_at"] or 0))
-                    if previous is None or rank(item) > rank(previous):
-                        candidates[item["payment_hash"]] = item
-                if len(rows) < 100:
-                    break
-                offset += len(rows)
+        # UI/background synchronization and NWC lookups can overlap. Share only
+        # an in-flight scan of the exact same connection, never a cached result.
+        if self.require_connected:
+            self.require_connected()
+        key = (asyncio.get_running_loop(), self.db_conn, self.instance["id"],
+               self.instance.get("revision"), self.instance.get("node_id"),
+               self.instance.get("url"), self.instance.get("password"))
+        entry = _PHOENIX_SYNC_TASKS.get(key)
+        if entry is None or entry[0].done() or entry[0].cancelling():
+            task = asyncio.create_task(self._sync_once())
+            entry = [task, 0]
+            _PHOENIX_SYNC_TASKS[key] = entry
+
+            def cleanup(done):
+                if _PHOENIX_SYNC_TASKS.get(key) is entry:
+                    _PHOENIX_SYNC_TASKS.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(cleanup)
+        task = entry[0]
+        entry[1] += 1
+        try:
+            # A disconnected caller must not cancel another caller's scan.
+            result = await asyncio.shield(task)
             if self.require_connected:
                 self.require_connected()
-            for item in candidates.values():
-                changed += int(self.store(item))
+            return result
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0 and not task.done():
+                task.cancel()
+
+    async def _sync_once(self):
+        client, _ = await checked_client(self.instance)
+        # Alternate/test transports can implement the two listing methods
+        # without an HTTP pool. Production PhoenixdClient owns a scoped pool.
+        session = client.history_session() if isinstance(client, PhoenixdClient) else nullcontext(client)
+        async with session as scan_client:
+            return await self._scan_history(scan_client)
+
+    async def _scan_history(self, client):
+        changed = 0
+        priority = {"settled": 3, "pending": 2, "failed": 1, "expired": 1}
+        work = _HistoryWorkSlice(self.require_connected)
+        for direction, listing in (("incoming", client.list_incoming), ("outgoing", client.list_outgoing)):
+            offset = 0
+            # SQLite manages the private temporary database and removes it on
+            # close, including after an error/cancellation. No permanent history
+            # schema or separate named application data file is created. Keep
+            # the page cache small; large scans may spill to temporary storage.
+            with closing(sqlite3.connect("")) as candidates:
+                candidates.execute("PRAGMA cache_size = -2048")
+                candidates.execute("PRAGMA journal_mode = MEMORY")
+                candidates.execute("""
+                    CREATE TABLE candidates (
+                        payment_hash TEXT NOT NULL UNIQUE,
+                        priority INTEGER NOT NULL,
+                        created INTEGER NOT NULL,
+                        payload TEXT NOT NULL
+                    )
+                """)
+                while True:
+                    if self.require_connected:
+                        self.require_connected()
+                    rows = await listing(limit=100, offset=offset)
+                    if not isinstance(rows, list) or len(rows) > 100:
+                        raise ValueError("Invalid Phoenixd history response")
+                    work.reset()
+                    with candidates:
+                        for raw in rows:
+                            await work.step()
+                            if not isinstance(raw, dict):
+                                raise ValueError("Invalid Phoenixd history item")
+                            # Phoenixd also lists on-chain liquidity purchases.
+                            if not raw.get("paymentHash") or (not raw.get("invoice") and raw.get("subType") != "lightning"):
+                                continue
+                            item = history_item(raw, direction, self.instance["id"])
+                            candidates.execute("""
+                                INSERT INTO candidates (payment_hash, priority, created, payload)
+                                VALUES (?, ?, ?, ?)
+                                ON CONFLICT(payment_hash) DO UPDATE SET
+                                    priority=excluded.priority, created=excluded.created,
+                                    payload=excluded.payload
+                                WHERE (excluded.priority, excluded.created) >
+                                      (candidates.priority, candidates.created)
+                            """, (item["payment_hash"], priority[item["status"]],
+                                  int(item["created_at"] or 0), json.dumps(item)))
+                    if len(rows) < 100:
+                        break
+                    offset += len(rows)
+                if self.require_connected:
+                    self.require_connected()
+                # Preserve insertion order and first-wins ties exactly as in the
+                # previous dictionary. Nothing is imported for this direction
+                # until its full scan succeeds.
+                work.reset()
+                for (payload,) in candidates.execute(
+                    "SELECT payload FROM candidates ORDER BY rowid"
+                ):
+                    await work.step()
+                    changed += int(self.store(json.loads(payload)))
         return changed

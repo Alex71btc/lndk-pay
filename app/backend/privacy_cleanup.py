@@ -155,6 +155,7 @@ import shutil
 import tempfile
 
 from backend.local_secret_key import _fsync_directory, load_key
+from backend.config import config_write_transaction
 
 UNASSIGNED = 'unassigned'
 JOB_VERSION = 1
@@ -338,24 +339,52 @@ def dns_cleanup_records(conn, cfg, backend_id):
     public = str(cfg.get('public_bolt12_address') or '').strip().lower()
     domain = (cfg.get('bip353_base_domain') or (public.split('@',1)[1] if '@' in public else '')
               or cfg.get('lnurl_base_domain') or zone)
+    unverified = set()
     for name, item in aliases.items():
         if _owner(item) == backend_id:
             expected = {item.get('last_offer')} - {None, ''}
-            add(item.get('dns_name'), expected)
-            for suffix in {domain, zone} - {None, ''}:
-                add(f'{name}.user._bitcoin-payment.{suffix}', expected)
-    for name, offer, owner in conn.execute('''SELECT b.dns_name, h.offer, COALESCE(o.backend_id,?)
+            if item.get('dns_zone_id'):
+                # New publications have exact zone evidence. Never infer an
+                # alternative name or reuse a recorded name in another zone.
+                if (item['dns_zone_id'] != cf.get('zone_id')
+                        or str(item.get('dns_content') or '').strip().strip('"')
+                           != 'bitcoin:?lno=' + str(item.get('last_offer') or '')):
+                    unverified.add(item.get('dns_name'))
+                    continue
+                add(item.get('dns_name'), expected)
+            else:
+                add(item.get('dns_name'), expected)
+                for suffix in {domain, zone} - {None, ''}:
+                    add(f'{name}.user._bitcoin-payment.{suffix}', expected)
+    # Older standalone/offline databases may not yet have been migrated.
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(history_bip353)')}
+    evidence = ('b.dns_zone_id, b.published_offer' if {'dns_zone_id','published_offer'} <= columns
+                else 'NULL, NULL')
+    for name, offer, owner, saved_zone, saved_offer in conn.execute(f'''SELECT b.dns_name, h.offer,
+        COALESCE(o.backend_id,?), {evidence}
         FROM history_bip353 b JOIN offer_history h ON h.id=b.history_id
         LEFT JOIN backend_objects o ON o.object_type='offer' AND o.identifier=h.offer''', (LND_ID,)):
         if owner == backend_id:
-            add(name, {offer})
+            if ((saved_zone or saved_offer)
+                    and (saved_zone != cf.get('zone_id') or saved_offer != offer)):
+                unverified.add(name)
+            else:
+                add(name, {offer})
     for item in publications:
         if _owner(item) == backend_id:
             # A changed zone must never make an old record deletable in a new zone.
-            add(item.get('dns_name'), {item.get('offer')} if item.get('zone_id') == cf.get('zone_id') else set())
+            if item.get('zone_id') != cf.get('zone_id'):
+                unverified.add(item.get('dns_name'))
+            else:
+                add(item.get('dns_name'), {item.get('offer')})
     if cfg.get('public_receiving_backend_id', LND_ID) == backend_id and '@' in public:
         user, suffix = public.split('@',1)
         add(f'{user}.user._bitcoin-payment.{suffix}', offers)
+    for name in unverified:
+        add(name, set())
+        normalized = str(name or '').strip().lower().rstrip('.')
+        if normalized in records:
+            records[normalized].clear()
     return records
 
 
@@ -491,27 +520,31 @@ class CleanupStore:
         _write_json(self.job,{**job,'dns_complete':True,'manual_dns_count':manual_count})
 
     def apply_at_startup(self):
-        if not self.begin_at_startup():
-            return
-        job = self.read_job()
-        backend_id = job['backend_id']
-        # From this point any failure keeps startup closed until a successful
-        # retry. Every write is idempotent and the journal persists across crashes.
-        cfg,nwc,names,_ = self._preflight(backend_id)
-        if cfg.get('dns_mode') == 'cloudflare' and not job.get('dns_complete'):
-            raise CleanupBlocked('Cloudflare cleanup must finish before local data deletion')
-        # Abandoned temporary files from this journal may contain metadata.
-        for folder in {self.config.parent,self.nwc.parent,self.job.parent}:
-            for temporary in folder.glob('.privacy-write-*'):
-                temporary.unlink()
-            if folder.exists():
-                _fsync_directory(folder)
-        _,_,all_names = _metadata_plan(cfg,nwc,backend_id,names)
-        key = load_key(self.alias_key,existing_store=bool(cfg.get('purged_payment_alias_digests'))) if all_names else None
-        cleaned,remaining,_ = _metadata_plan(cfg,nwc,backend_id,names,key)
-        _write_json(self.config,cleaned)
-        if self.nwc.exists():
-            _write_json(self.nwc,remaining)
+        # Serialize the configuration snapshot and local metadata replacement
+        # against all cooperating config writers, including password resets.
+        # Do not keep this lock during remote DNS work or the database VACUUM.
+        with config_write_transaction(self.config):
+            if not self.begin_at_startup():
+                return
+            job = self.read_job()
+            backend_id = job['backend_id']
+            # From this point any failure keeps startup closed until a successful
+            # retry. Every write is idempotent and the journal persists across crashes.
+            cfg,nwc,names,_ = self._preflight(backend_id)
+            if cfg.get('dns_mode') == 'cloudflare' and not job.get('dns_complete'):
+                raise CleanupBlocked('Cloudflare cleanup must finish before local data deletion')
+            # Abandoned temporary files from this journal may contain metadata.
+            for folder in {self.config.parent,self.nwc.parent,self.job.parent}:
+                for temporary in folder.glob('.privacy-write-*'):
+                    temporary.unlink()
+                if folder.exists():
+                    _fsync_directory(folder)
+            _,_,all_names = _metadata_plan(cfg,nwc,backend_id,names)
+            key = load_key(self.alias_key,existing_store=bool(cfg.get('purged_payment_alias_digests'))) if all_names else None
+            cleaned,remaining,_ = _metadata_plan(cfg,nwc,backend_id,names,key)
+            _write_json(self.config,cleaned)
+            if self.nwc.exists():
+                _write_json(self.nwc,remaining)
         with closing(sqlite3.connect(self.db)) as conn:
             purge_database(conn,backend_id)
             if conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:

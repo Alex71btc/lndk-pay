@@ -1,11 +1,17 @@
 import copy
+import fcntl
 import hashlib
 import json
 import os
+import stat
+import time
+from contextlib import contextmanager
 import tempfile
 from threading import RLock
 
 from fastapi import HTTPException
+
+from backend import ui_password
 
 CONFIG_PATH = os.getenv("APP_CONFIG_PATH", "/data/config.json")
 _CONFIG_WRITE_LOCK = RLock()
@@ -33,7 +39,7 @@ DEFAULT_CONFIG = {
 }
 
 BACKEND_LIFECYCLE_VERSION = 1
-NEW_ADDRESS_PRIVACY = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": False}
+NEW_ADDRESS_PRIVACY = {"public_listing": False, "lnurl_wildcard": False, "show_standard_receiving_qr": True}
 
 
 def _deep_merge(defaults, current):
@@ -59,23 +65,132 @@ def load_config():
     return _deep_merge(DEFAULT_CONFIG, current)
 
 
-def save_config(cfg, *, expected_lnd_revision=_UNCHANGED):
+@contextmanager
+def config_write_transaction(path=None):
+    """Cooperative cross-process lock; never hold across an await.
+
+    Use a stable sibling inode because config.json itself is atomically replaced.
+    All external writers must use this same contract. Do not remove the lock file.
+    """
+    path = os.path.abspath(os.fspath(CONFIG_PATH if path is None else path))
+    directory = os.path.dirname(path)
     with _CONFIG_WRITE_LOCK:
+        os.makedirs(directory, exist_ok=True)
+        lock_path = os.path.join(directory, "." + os.path.basename(path) + ".lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("Configuration lock must be a regular file")
+            os.fchmod(fd, 0o600)
+            deadline = time.monotonic() + 2.0
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise HTTPException(503, "Configuration is busy. Try again.") from None
+                    time.sleep(0.01)
+            yield
+        finally:
+            os.close(fd)
+
+
+def _merge_setup_changes(previous, cfg, expected_config):
+    """Compare the authorized snapshot and merge only fields the request changed."""
+    changed = {
+        key for key in cfg.keys() | expected_config.keys()
+        if cfg.get(key, _UNCHANGED) != expected_config.get(key, _UNCHANGED)
+    }
+    # These fields participate in password authorization or receiving ownership,
+    # even when this particular Setup request does not intend to edit them.
+    dependencies = changed | {
+        "ui_password_hash", "lightning_backend", "aliases",
+        "public_receiving_backend_id", "bip353_publications",
+        "public_bolt12_address", "public_lnurl_address", "bip353_base_domain",
+        "lnurl_base_domain", "lnurl_base_url", "dns_mode", "cloudflare",
+        "retired_payment_aliases", "public_standard_offer", "payment_mode",
+        "address_privacy",
+    }
+    for key in dependencies:
+        if previous.get(key, _UNCHANGED) != expected_config.get(key, _UNCHANGED):
+            raise HTTPException(409, "Configuration changed. Reload Setup before saving.")
+    merged = copy.deepcopy(previous)
+    for key in changed:
+        if key in cfg:
+            merged[key] = cfg[key]
+        else:
+            merged.pop(key, None)
+    return merged
+
+
+def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
+                preserve_ui_password=False):
+    with config_write_transaction():
         previous = load_config()
+        if expected_config is not None:
+            if expected_lnd_revision is not _UNCHANGED:
+                # Explicit LND lifecycle authorization additionally requires the
+                # original whole configuration, not just the LND revision.
+                changed = {key for key in cfg.keys() | expected_config.keys()
+                           if cfg.get(key, _UNCHANGED) != expected_config.get(key, _UNCHANGED)}
+                if changed - {"lightning_backend", "public_receiving_backend_id"}:
+                    raise ValueError("LND lifecycle cannot change unrelated fields")
+            cfg = _merge_setup_changes(previous, cfg, expected_config)
         old_lnd = (previous.get("lightning_backend") or {}).get("lnd") or {}
         new_lnd = (cfg.get("lightning_backend") or {}).get("lnd") or {}
         if expected_lnd_revision is not _UNCHANGED:
             if old_lnd.get("revision") != expected_lnd_revision:
                 raise HTTPException(409, "The LND settings changed. Reload before saving.")
-            # This write owns only lifecycle state and the legacy receiving pin.
-            previous["lightning_backend"] = cfg["lightning_backend"]
-            if not previous.get("public_receiving_backend_id") and cfg.get("public_receiving_backend_id"):
-                previous["public_receiving_backend_id"] = cfg["public_receiving_backend_id"]
-            cfg = previous
+            if expected_config is None:
+                raise ValueError("LND lifecycle requires an original configuration snapshot")
         elif old_lnd.get("revision") and old_lnd != new_lnd:
             raise HTTPException(409, "The LND settings changed. Reload before saving.")
+        if preserve_ui_password:
+            # A normal runtime writer does not own the credential. In particular,
+            # an old snapshot must not restore a superseded password.
+            cfg = {**cfg, "ui_password_hash": previous.get("ui_password_hash", "")}
+            # Dedicated field transactions own these fields. A generic save
+            # must not drop a newly queued zap or restore migrated plaintext.
+            for key in ("identity_map", "pending_zaps", "nostr_server_privkey", "nostr_notify_nsec"):
+                if key in previous:
+                    cfg[key] = previous[key]
+                else:
+                    cfg.pop(key, None)
+        cfg = _remember_initial_backend_setup(cfg)
         _write_config(cfg)
+        # Return the committed snapshot for a multi-step lifecycle operation.
+        # Do not rebase a later step on a concurrent writer's state.
+        return copy.deepcopy(cfg)
 
+
+def save_runtime_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None):
+    """Runtime saves can change credentials only with an authorized snapshot."""
+    return save_config(cfg, expected_lnd_revision=expected_lnd_revision,
+                       expected_config=expected_config, preserve_ui_password=expected_config is None)
+
+
+
+def mutate_runtime_config(mutate):
+    """Apply a synchronous field mutation to the current config under the lock.
+
+    This API is not authorized to change credentials or backend lifecycle state.
+    Callbacks must not perform I/O, await, or recursively acquire the config lock.
+    Return True to commit; False to leave the on-disk file untouched.
+    """
+    def guarded(current, existed):
+        if not existed:
+            current.update(copy.deepcopy(DEFAULT_CONFIG))
+            current["address_privacy"] = dict(NEW_ADDRESS_PRIVACY)
+        protected = {key: copy.deepcopy(current[key]) for key in
+                     ("ui_password_hash", "lightning_backend") if key in current}
+        if not mutate(current):
+            return False
+        for key in ("ui_password_hash", "lightning_backend"):
+            if (key in current) != (key in protected) or (key in protected and current[key] != protected[key]):
+                raise ValueError("Runtime mutation cannot change credentials or backend lifecycle")
+        return True
+    return update_raw_config(CONFIG_PATH, guarded)
 
 
 def initial_backend_setup_required(cfg):
@@ -115,19 +230,48 @@ def _remember_initial_backend_setup(cfg):
     return cfg
 
 
+def update_raw_config(path, mutate):
+    """Apply a synchronous field mutation to the latest on-disk JSON.
+
+    Unlike load_config(), this does not add defaults to an existing file.
+    The callback receives (config, existed), returning True only to commit.
+    Invalid JSON is never treated as an empty configuration.
+    """
+    path = os.path.abspath(os.fspath(path))
+    with config_write_transaction(path):
+        if os.path.islink(path):
+            raise ValueError("Configuration must not be a symlink")
+        existed = os.path.lexists(path)
+        if existed:
+            with open(path, encoding="utf-8") as handle:
+                current = json.load(handle)
+        else:
+            current = {}
+        if not isinstance(current, dict):
+            raise ValueError("Configuration must be a JSON object")
+        if not mutate(current, existed):
+            return False
+        _atomic_write_config(path, current)
+        return True
+
+
 def _write_config(cfg):
-    cfg = _remember_initial_backend_setup(cfg)
-    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+    _atomic_write_config(CONFIG_PATH, _remember_initial_backend_setup(cfg))
+
+
+def _atomic_write_config(path, cfg):
+    path = os.path.abspath(os.fspath(path))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
 
     # Atomic, owner-only file: configuration contains backend API credentials.
-    fd, temporary = tempfile.mkstemp(prefix=".config-", dir=os.path.dirname(CONFIG_PATH))
+    fd, temporary = tempfile.mkstemp(prefix=".config-", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(cfg, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temporary, CONFIG_PATH)
-        directory = os.open(os.path.dirname(CONFIG_PATH), os.O_RDONLY | os.O_DIRECTORY)
+        os.replace(temporary, path)
+        directory = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory)
         finally:
@@ -138,25 +282,48 @@ def _write_config(cfg):
 
 
 def hash_ui_password(password: str) -> str:
+    """Legacy deterministic hash for environment-only auth and compatibility.
+
+    Never use this helper for newly persisted credentials.
+    """
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
 
+def migrate_ui_password_hash(expected_hash: str, replacement: str) -> bool:
+    """CAS a verified persisted legacy credential; preserve all other fields.
+
+    The caller must have verified the password and derived its replacement
+    outside the config lock, through the shared runtime KDF admission gate.
+    """
+    if not ui_password.is_legacy_hash(expected_hash) or not ui_password.is_argon_hash(replacement):
+        raise ValueError("Invalid password migration profile")
+
+    def migrate(current, existed):
+        if not existed or str(current.get("ui_password_hash") or "").strip() != expected_hash:
+            return False
+        current["ui_password_hash"] = replacement
+        return True
+
+    return update_raw_config(CONFIG_PATH, migrate)
+
+
 def initialize_ui_password(password: str) -> None:
-    cfg = load_config()
-    if str(cfg.get("ui_password_hash") or "").strip():
-        return
+    with config_write_transaction():
+        cfg = load_config()
+        if str(cfg.get("ui_password_hash") or "").strip():
+            return
 
-    password = password.strip()
-    if not password:
-        raise ValueError("The initial BOLT12 Pay password is empty.")
+        password = password.strip()
+        if not password:
+            raise ValueError("The initial BOLT12 Pay password is empty.")
 
-    cfg["ui_password_hash"] = hash_ui_password(password)
-    save_config(cfg)
+        cfg["ui_password_hash"] = ui_password.create_ui_password_hash(password)
+        _write_config(cfg)
 
 
 def initialize_backend_lifecycle(defaults_path: str) -> None:
     """Seed a new install without rewriting any existing configuration."""
-    with _CONFIG_WRITE_LOCK:
+    with config_write_transaction():
         if os.path.lexists(CONFIG_PATH):
             return
         cfg = {}

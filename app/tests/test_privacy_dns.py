@@ -74,6 +74,27 @@ class PrivacyDnsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(records,{PUBLIC:{'lno1lnd'}, ALIAS:{'lno1lnd'}, HISTORY:{'lno1lnd'},
                                  'old-alias.user._bitcoin-payment.example':{'lno1lnd'}})
 
+    def test_recorded_alias_zone_mismatch_is_not_authorized_in_current_zone(self):
+        self.configure()
+        cfg = self.read(self.cfg)
+        cfg['aliases']['old-alias'].update(dns_zone_id='previous-zone',
+                                          dns_content=app.build_bip353_txt_value('lno1lnd'))
+        with closing(sqlite3.connect(self.db)) as conn:
+            records = cleanup.dns_cleanup_records(conn,cfg,LND)
+        self.assertEqual(records[ALIAS], set())
+        self.assertNotIn('old-alias.user._bitcoin-payment.example', records)
+
+    def test_recorded_history_zone_or_offer_mismatch_is_not_authorized(self):
+        self.configure()
+        cfg = self.read(self.cfg)
+        with closing(sqlite3.connect(self.db)) as conn:
+            for zone, offer in [('previous-zone','lno1lnd'), ('zone','lno1external')]:
+                conn.execute("UPDATE history_bip353 SET dns_zone_id=?, published_offer=? WHERE history_id='lnd'",
+                             (zone, offer))
+                self.assertEqual(cleanup.dns_cleanup_records(conn,cfg,LND)[HISTORY], set())
+            conn.execute("UPDATE history_bip353 SET dns_zone_id='zone', published_offer='lno1lnd' WHERE history_id='lnd'")
+            self.assertEqual(cleanup.dns_cleanup_records(conn,cfg,LND)[HISTORY], {'lno1lnd'})
+
     def test_conflicting_offer_ownership_never_authorizes_dns_deletion(self):
         self.configure()
         cfg = self.read(self.cfg)

@@ -81,6 +81,8 @@ class ZapRelaySecurityTests(unittest.IsolatedAsyncioTestCase):
                 server_hostname="relay.example",
                 open_timeout=5,
                 close_timeout=1,
+                max_size=64 * 1024,
+                max_queue=4,
             )
 
     def test_redirects_are_rejected(self):

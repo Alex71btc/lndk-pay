@@ -23,17 +23,10 @@ class CombinedActivityCacheTests(unittest.IsolatedAsyncioTestCase):
             combined_activity_cache={},
             activity=AsyncMock(side_effect=slow_activity),
         )
-        payment = {
-            "backend_id": "lnd-default",
-            "direction": "incoming",
-            "payment_hash": "known-lightning-payment",
-            "created_at": "1767225600",
-        }
         instance = {"id": "phoenixd-test", "revision": "one"}
 
         with (
             patch.object(app_module.app.state, "wallet_service", service),
-            patch.object(app_module, "_read_tx_history", return_value=[payment]),
             patch.object(app_module, "load_config", return_value={}),
             patch.object(
                 app_module.lightning_backends,
@@ -43,16 +36,16 @@ class CombinedActivityCacheTests(unittest.IsolatedAsyncioTestCase):
             patch.object(app_module, "_COMBINED_ACTIVITY_FAST_WAIT", 0.01),
         ):
             first = await asyncio.wait_for(
-                app_module._combined_activity_items(), timeout=0.2,
+                app_module._combined_activity_transfers(), timeout=0.2,
             )
             second = await asyncio.wait_for(
-                app_module._combined_activity_items(), timeout=0.2,
+                app_module._combined_activity_transfers(), timeout=0.2,
             )
 
-        self.assertEqual(first[0], [payment])
+        self.assertEqual(first[0], [])
         self.assertTrue(first[1])
         self.assertTrue(first[2])
-        self.assertEqual(second[0], [payment])
+        self.assertEqual(second[0], [])
         self.assertEqual(service.activity.await_count, 1)
 
         task = next(iter(service.combined_activity_cache.values()))["task"]

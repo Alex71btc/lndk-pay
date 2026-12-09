@@ -17,7 +17,7 @@ class ProxyRateLimitTests(unittest.TestCase):
             _CLOUDFLARE_RATE_LIMITS={}, _PUBLIC_ALIAS_INVOICE_RATE_LIMITS={},
             LOGIN_MAX_FAILED_ATTEMPTS=5, LOGIN_RATE_LIMIT_WINDOW_SECONDS=10,
             LOGIN_LOCKOUT_SECONDS=10, _LOGIN_MAX_KEYS=2, _CLOUDFLARE_MAX_KEYS=2,
-            _PUBLIC_ALIAS_MAX_KEYS=3, CLOUDFLARE_RATE_LIMIT_MAX_REQUESTS=2,
+            _PUBLIC_ALIAS_MAX_KEYS=6, CLOUDFLARE_RATE_LIMIT_MAX_REQUESTS=2,
             CLOUDFLARE_RATE_LIMIT_WINDOW_SECONDS=10, PUBLIC_ALIAS_INVOICE_RATE_LIMIT_MAX_REQUESTS=2,
             PUBLIC_ALIAS_INVOICE_GLOBAL_RATE_LIMIT_MAX_REQUESTS=3,
             PUBLIC_ALIAS_INVOICE_RATE_LIMIT_WINDOW_SECONDS=10,
@@ -74,11 +74,11 @@ class ProxyRateLimitTests(unittest.TestCase):
                     check()
                 self.assertEqual(exc.exception.status_code, 429)
         self.assertEqual(len(backend._CLOUDFLARE_RATE_LIMITS["192.0.2.1"]), 2)
-        self.assertEqual(len(backend._PUBLIC_ALIAS_INVOICE_RATE_LIMITS), 2)
+        self.assertEqual(len(backend._PUBLIC_ALIAS_INVOICE_RATE_LIMITS), 4)
         backend._check_public_alias_invoice_rate_limit(request("192.0.2.2"), "alice")
         with self.assertRaises(HTTPException):
             backend._check_public_alias_invoice_rate_limit(request("192.0.2.3"), "bob")
-        self.assertEqual(len(backend._PUBLIC_ALIAS_INVOICE_RATE_LIMITS), 3)
+        self.assertEqual(len(backend._PUBLIC_ALIAS_INVOICE_RATE_LIMITS), 6)
 
     def test_real_login_rejects_rotating_headers_after_five_failures(self):
         self.enterContext(patch.multiple(

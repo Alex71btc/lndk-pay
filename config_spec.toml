@@ -51,7 +51,7 @@ doc = "The path to the lndk log file. If not specified, defaults to `<data_dir>/
 name = "log_level"
 type = "String"
 optional = true
-doc = "The log verbosity level. This can be set to either 'error', 'warn', 'info', 'debug' or 'trace'."
+doc = "The log verbosity level. Defaults to 'info'. Can be set to 'error', 'warn', 'info', 'debug' or 'trace'."
 
 [[param]]
 name = "grpc_host"

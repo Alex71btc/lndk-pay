@@ -58,7 +58,12 @@ def _check_encoding(payment_request):
 
 
 def validate_invoice(payment_request, *, amount_msat, metadata, network):
-    """Validate the exact signed msat amount and original UTF-8 metadata."""
+    """Validate the signed invoice; verify the original metadata hash when present.
+
+    LUD-06 also permits BOLT11 invoices containing a signed text description.
+    Such invoices do not cryptographically bind the LNURL metadata. Never
+    treat a present but mismatching hash as this compatibility case.
+    """
     try:
         if not isinstance(payment_request, str):
             raise ValueError('Missing invoice')
@@ -80,8 +85,11 @@ def validate_invoice(payment_request, *, amount_msat, metadata, network):
         expected_hash = hashlib.sha256(metadata.encode('utf-8')).hexdigest()
     except (AttributeError, UnicodeError):
         reject('metadata')
-    if invoice.description_hash != expected_hash:
-        reject('metadata')
+    if invoice.description_hash is not None:
+        if invoice.description_hash != expected_hash:
+            reject('metadata')
+    elif not isinstance(invoice.description, str):
+        reject('invalid')
     # BOLT11 defaults to one hour when x is absent; x=0 must not use that default.
     expiry = invoice.expiry if invoice.expiry is not None else 3600
     if time.time() >= invoice.date + expiry:

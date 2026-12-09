@@ -20,6 +20,186 @@ from backend.bip353_dnssec import (prove_exact_unsigned_delegation, _strong_key,
                                      resolve_candidate_with, PaymentCandidate, resolve_candidate, UnsignedConfirmations)
 
 
+class DotTransportTests(unittest.TestCase):
+    def test_deployment_default_and_explicit_transport(self):
+        from backend import bip353_dnssec as d
+        with patch.object(d, 'NativeResolver') as native:
+            with patch.dict(os.environ, {}, clear=True):
+                d._resolver_for_deployment('anchor')
+                native.assert_called_once_with('anchor')
+            native.reset_mock()
+            with patch.dict(os.environ, {
+                'BOLT12_PAY_DNSSEC_TRANSPORT': 'dot',
+                'BOLT12_PAY_DNSSEC_DOT_ADDRESS': '9.9.9.9',
+                'BOLT12_PAY_DNSSEC_DOT_HOSTNAME': 'dns.quad9.net',
+            }, clear=True):
+                d._resolver_for_deployment('anchor')
+                native.assert_called_once_with('anchor', mode='dot',
+                    dot_address='9.9.9.9', dot_hostname='dns.quad9.net')
+            native.reset_mock()
+            with patch.dict(os.environ, {'BOLT12_PAY_DNSSEC_TRANSPORT': 'plain'}, clear=True):
+                with self.assertRaises(ProbeError):
+                    d._resolver_for_deployment('anchor')
+                native.assert_not_called()
+
+    def test_dot_endpoint_validation(self):
+        from backend.bip353_dnssec import _dot_forward_address
+        self.assertEqual(_dot_forward_address('1.1.1.1', 'Cloudflare-DNS.com'),
+                         '1.1.1.1@853#cloudflare-dns.com')
+        self.assertEqual(_dot_forward_address('2606:4700:4700::1111', 'cloudflare-dns.com'),
+                         '2606:4700:4700::1111@853#cloudflare-dns.com')
+        for address, hostname in [
+            (None, 'dns.example'), ('1.1.1.1', None), ('dns.example', 'dns.example'),
+            ('1.1.1.1@53', 'dns.example'), ('1.1.1.1\nforward-first: yes', 'dns.example'),
+            ('1.1.1.1', 'dns.example\nforward-first: yes'), ('1.1.1.1', 'dns.example#other'),
+            ('1.1.1.1', '1.1.1.1'), ('1.1.1.1', '*.example.com'),
+            ('0.0.0.0', 'dns.example'), ('ff02::1', 'dns.example'), ('fe80::1%eth0', 'dns.example'),
+        ]:
+            with self.subTest(address=address, hostname=hostname), self.assertRaises(ProbeError):
+                _dot_forward_address(address, hostname)
+
+    def test_dot_config_is_tls_only_and_has_mandatory_identity(self):
+        from backend import bip353_dnssec as d
+        resolver = object.__new__(NativeResolver)
+        resolver.ctx = 1
+        resolver.lib = Mock()
+        captured = []
+        def configure(ctx, path):
+            captured.append(Path(path.decode()).read_text())
+            return 0
+        resolver.lib.ub_ctx_config.side_effect = configure
+        with tempfile.TemporaryDirectory() as tmp:
+            ca = Path(tmp) / 'ca.pem'
+            ca.write_text('test CA')
+            with patch.object(d, 'DOT_CA_BUNDLE', str(ca)):
+                resolver._configure_dot('1.1.1.1@853#cloudflare-dns.com')
+                self.assertEqual(captured, [
+                    f'server:\n    tls-cert-bundle: "{ca}"\n'
+                    'forward-zone:\n    name: "."\n'
+                    '    forward-tls-upstream: yes\n    forward-first: no\n'
+                    '    forward-addr: 1.1.1.1@853#cloudflare-dns.com\n'
+                ])
+                resolver.lib.ub_ctx_config.side_effect = None
+                resolver.lib.ub_ctx_config.return_value = -1
+                with self.assertRaises(ProbeError):
+                    resolver._configure_dot('1.1.1.1@853#cloudflare-dns.com')
+            with patch.object(d, 'DOT_CA_BUNDLE', str(ca) + '.missing'):
+                with self.assertRaises(ProbeError):
+                    resolver._configure_dot('1.1.1.1@853#cloudflare-dns.com')
+
+    def test_worker_configuration_failure_is_closed(self):
+        import contextlib
+        import io
+        import json
+        from backend import bip353_dnssec as d
+        out = io.StringIO()
+        with patch.dict(os.environ, {'BOLT12_PAY_DNSSEC_TRANSPORT': 'dot'}, clear=True), \
+                contextlib.redirect_stdout(out):
+            d._worker('alice@example.com', allow_unsigned=True)
+        self.assertEqual(json.loads(out.getvalue()), {'status': 'unavailable'})
+
+
+    def test_native_dot_validates_tls_and_signed_dns(self):
+        # Entirely local signed synthetic root and TLS server; no public DNS.
+        if not ctypes.util.find_library('unbound'):
+            if os.environ.get('BOLT12_REQUIRE_NATIVE_DNSSEC_TESTS') == '1':
+                self.fail('libunbound required')
+            self.skipTest('libunbound not installed')
+        import datetime
+        import ssl
+        import struct
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.x509.oid import NameOID
+        from backend import bip353_dnssec as d
+        root = dns.name.root
+        private = ec.generate_private_key(ec.SECP256R1())
+        key = dns.dnssec.make_dnskey(private.public_key(), 13, flags=257)
+        keys = dns.rrset.from_rdata(root, 300, key)
+        owner = dns.name.from_text('test-payment.')
+        txt = dns.rrset.from_text(owner, 300, 'IN', 'TXT', '"bitcoin:?lno=lno1qqqq"')
+        changed = dns.rrset.from_text(owner, 300, 'IN', 'TXT', '"bitcoin:?lno=lno1pppp"')
+        def sign(rr):
+            return dns.rrset.from_rdata(rr.name, rr.ttl,
+                        dns.dnssec.sign(rr, private, root, key, lifetime=3600))
+        key_sig, txt_sig = sign(keys), sign(txt)
+        state = {'tampered': False, 'queries': 0}
+        tls_key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'dns.example')])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(tls_key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + datetime.timedelta(days=1))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                .add_extension(x509.SubjectAlternativeName([x509.DNSName('dns.example')]), critical=False)
+                .sign(tls_key, hashes.SHA256()))
+        with tempfile.TemporaryDirectory() as tmp:
+            anchor = Path(tmp) / 'root.key'
+            anchor.write_text(f'. IN DNSKEY {key}\n')
+            ca = Path(tmp) / 'cert.pem'
+            ca.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            pem = Path(tmp) / 'key.pem'
+            pem.write_bytes(tls_key.private_bytes(serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(str(ca), str(pem))
+            class Handler(socketserver.BaseRequestHandler):
+                def handle(self):
+                    try:
+                        self.request.settimeout(3)
+                        with context.wrap_socket(self.request, server_side=True) as conn, conn.makefile('rb') as stream:
+                            while True:
+                                header = stream.read(2)
+                                if len(header) != 2:
+                                    return
+                                packet = stream.read(struct.unpack('!H', header)[0])
+                                q = dns.message.from_wire(packet)
+                                r = dns.message.make_response(q)
+                                r.flags |= dns.flags.AA | dns.flags.RA | dns.flags.AD
+                                question = q.question[0]
+                                state['queries'] += 1
+                                if question.name == root and question.rdtype == dns.rdatatype.DNSKEY:
+                                    r.answer.extend([keys, key_sig])
+                                elif question.name == owner and question.rdtype == dns.rdatatype.TXT:
+                                    r.answer.extend([changed if state['tampered'] else txt, txt_sig])
+                                else:
+                                    r.set_rcode(dns.rcode.REFUSED)
+                                wire = r.to_wire()
+                                conn.sendall(struct.pack('!H', len(wire)) + wire)
+                    except (OSError, EOFError):
+                        pass
+            with socketserver.ThreadingTCPServer(('127.0.0.1', 0), Handler) as server:
+                server.daemon_threads = True
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with patch.object(d, 'DOT_CA_BUNDLE', str(ca)), \
+                            patch.object(d, 'DOT_PORT', server.server_address[1]):
+                        def resolver(hostname):
+                            r = NativeResolver(anchor, mode='dot', dot_address='127.0.0.1',
+                                               dot_hostname=hostname)
+                            r._option('do-not-query-localhost:', 'no')  # test-only
+                            return r
+                        with resolver('dns.example') as r:
+                            self.assertEqual(resolve_with(r, [owner]), 'lno1qqqq')
+                        state['tampered'] = True
+                        with resolver('dns.example') as r:
+                            with self.assertRaises(ResolutionError) as error:
+                                resolve_with(r, [owner])
+                            self.assertEqual(error.exception.status, 'bogus')
+                        state['tampered'] = False
+                        count = state['queries']
+                        with resolver('wrong.example') as r:
+                            with self.assertRaises(ResolutionError) as error:
+                                resolve_with(r, [owner])
+                            self.assertEqual(error.exception.status, 'unavailable')
+                        self.assertEqual(state['queries'], count)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+
 class ProbeTests(unittest.TestCase):
     def test_classification(self):
         cases = [((1, 0, 0, 1, 1), 'secure'), ((1, 0, 0, 0, 0), 'secure_absence'),

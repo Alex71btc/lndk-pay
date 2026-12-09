@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script src="/assets/csrf-fetch.js?v=0.4.2"></script>
+    <script src="/assets/csrf-fetch.js?v=0.4.3"></script>
     <script id="walletPrivacyBoot">
       (() => {
         try {
@@ -31,12 +31,12 @@
       })();
     </script>
     <meta name="theme-color" content="#0f172a" />
-    <script src="/assets/i18n/runtime.js?v=0.4.2&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.2&amp;rev=63"></script>
+    <script src="/assets/i18n/runtime.js?v=0.4.3&amp;rev=2"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.3&amp;rev=65"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
-      src="/pwa-install.js?v=0.4.2"
+      src="/pwa-install.js?v=0.4.3"
       data-manifest="/pay.webmanifest"
       data-label-ready="nav.install"
       data-label-checking="nav.install_checking"
@@ -63,7 +63,7 @@
     <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
     <script src="/assets/qr-dialog.js?rev=1"></script>
     <script src="/assets/shared-tools.js?rev=2"></script>
-    <script src="/assets/shared-offer-tools.js?rev=3"></script>
+    <script src="/assets/shared-offer-tools.js?rev=4"></script>
     <script defer src="/assets/dnssec-notice.js?rev=1"></script>
     <title data-i18n="title.app_wallet">Wallet Manager</title>
 
@@ -1358,13 +1358,13 @@
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <link rel="stylesheet" href="/assets/channel-liquidity.css?v=3">
 <script defer src="/assets/channel-liquidity.js?v=6"></script>
-<script defer src="/assets/payment-notifications.js?v=0.4.2-7"></script>
-    <script src="/assets/lightning-backend.js?v=0.4.2&amp;rev=22" defer></script>
+<script defer src="/assets/payment-notifications.js?v=0.4.3-7"></script>
+    <script src="/assets/lightning-backend.js?v=0.4.3&amp;rev=22" defer></script>
     <link rel="stylesheet" href="/assets/wallet.css?v=44">
     <script src="/assets/wallet.js?v=61" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
-<link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp5a3-icons2">
+<link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons">
 <script defer src="/assets/header-nav.js?v=1"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
   <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2">
@@ -1866,7 +1866,12 @@
               id="offerQrBox"
               class="qrBox"
               data-payment-type="payment_address"
-              data-i18n-title="receive.enlarge_qr"
+              role="button"
+              tabindex="0"
+              data-i18n-title="hint.tap_copy"
+              data-i18n-aria-label="hint.tap_copy"
+              title="Zum Kopieren antippen"
+              aria-label="Zum Kopieren antippen"
             ></div>
             <div class="hint">
               <span data-i18n="hint.no_offer_qr"
@@ -3735,18 +3740,10 @@
       );
 
 
-      function bindPayQr(trigger, getValue, toastKey) {
-        QrDialog.bindTrigger(trigger, window.__t("receive.enlarge_qr"), () => {
-          QrDialog.open({
-            image: trigger.querySelector("canvas, img"), value: getValue(), trigger,
-            copy: value => copyText(value, window.__t(toastKey)),
-            closeLabel: window.__t("wallet.close"), copyLabel: window.__t("wallet.copy"),
-          });
-        });
-        if (trigger) {
-          trigger.dataset.i18nAriaLabel = "receive.enlarge_qr";
-          trigger.dataset.i18nTitle = "receive.enlarge_qr";
-        }
+      async function copyCurrentOfferQr() {
+        const value = offerQrBox.dataset.qrValue;
+        if (!value) return;
+        await copyText(value, window.__t("toast.active_content_copied"));
       }
 
       clipboardPasteBtn?.addEventListener(
@@ -7334,6 +7331,9 @@
         if (data?.nostr_pubkey)
           metaParts.push(`Nostr: ${String(data.nostr_pubkey).slice(0, 16)}…`);
 
+        if (data?.lnurl_only_unavailable) {
+          metaParts.push(window.__t("pay.method.lnurl_unavailable_notice"));
+        }
         payPreviewMeta.textContent = metaParts.join(" • ");
 
         if (data?.image_data_url) {
@@ -7413,6 +7413,9 @@
                 min_sat: lnurl.min_sat || 0,
                 max_sat: lnurl.max_sat || 0,
                 show_bolt12_badge: bolt12Available,
+                address_target: normalizePaymentInput(rawInput),
+                lnurl_only_unavailable: !bolt12Available &&
+                  resolution?.bolt12?.error_code === "bip353_unavailable",
                 minimum_amount_msat: resolution?.bolt12?.minimum_amount_msat,
                 suggested_amount_sat: resolution?.bolt12?.suggested_amount_sat,
               });
@@ -7958,7 +7961,13 @@
         );
       });
 
-      bindPayQr(offerQrBox, () => offerQrBox.dataset.qrValue, "toast.active_content_copied");
+      offerQrBox.addEventListener("click", copyCurrentOfferQr);
+      offerQrBox.addEventListener("keydown", async event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          await copyCurrentOfferQr();
+        }
+      });
 
       function setUiText(element, key, values) {
         element.dataset.i18n = key;
@@ -8337,8 +8346,8 @@
         paymentMethodPreviousFocus = null;
       }
 
-      function choosePaymentMethod(target, lnurlOnly = false) {
-        if (!paymentMethodModal) return Promise.resolve(lnurlOnly ? "" : "bolt12");
+      function choosePaymentMethod(target) {
+        if (!paymentMethodModal) return Promise.resolve("");
 
         if (paymentMethodChoiceResolve) {
           closePaymentMethodModal("");
@@ -8346,20 +8355,19 @@
 
         paymentMethodPreviousFocus = document.activeElement;
         paymentMethodAddress.textContent = target;
-        chooseBolt12MethodBtn.disabled = lnurlOnly;
-        setUiText(document.getElementById("paymentMethodHint"),
-          lnurlOnly ? "pay.method.dnssec_lnurl" : "pay.method.hint");
+        chooseBolt12MethodBtn.disabled = false;
+        setUiText(document.getElementById("paymentMethodHint"), "pay.method.hint");
         paymentMethodModal.classList.add("show");
         paymentMethodModal.setAttribute("aria-hidden", "false");
 
-        requestAnimationFrame(() => (lnurlOnly ? chooseLnurlMethodBtn : chooseBolt12MethodBtn)?.focus());
+        requestAnimationFrame(() => chooseBolt12MethodBtn?.focus());
 
         return new Promise((resolve) => {
           paymentMethodChoiceResolve = resolve;
         });
       }
 
-      async function resolveAddressPaymentMethod(target, context = null) {
+      async function resolveAddressPaymentMethod(target, context = null, preview = null) {
         const response = await fetch("/api/resolve-pay-address", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -8390,8 +8398,23 @@
         }
         if (availableMethods.includes("lnurl")) {
           if (data?.bolt12?.requires_explicit_lnurl) {
-            setStatus(window.__t("pay.method.dnssec_lnurl"), "warn");
-            return choosePaymentMethod(target, true);
+            const code = data.bolt12.error_code;
+            // Pay is an explicit LNURL choice when the same address was already
+            // previewed as LNURL-only with a BIP353-unavailable notice. Do not
+            // silently switch after a changed/unknown preview or validation error.
+            if (code === "bip353_unavailable" &&
+                preview?.address_target === target &&
+                preview?.lnurl_only_unavailable === true) {
+              setStatus(window.__t("pay.method.lnurl_unavailable_notice"), "warn");
+              return "lnurl";
+            }
+            const details = {address: target, amount: context?.amount_sat};
+            const warning = code === "bip353_unavailable"
+              ? window.__t("pay.method.lnurl_unavailable_confirm", details)
+              : code === "bip353_insecure_unclassified"
+                ? window.__t("pay.method.dnssec_unsigned_lnurl", details)
+                : window.__t("pay.method.dnssec_lnurl", details);
+            if (!window.confirm(warning)) return "";
           }
           return "lnurl";
         }
@@ -8464,9 +8487,11 @@
         );
 
         try {
+          // Snapshot what was visible when Pay was pressed, before any async
+          // resolver response can update the preview.
           const choice = await resolveAddressPaymentMethod(target, {
             backend_id: backendId, amount_sat: Number(amountSat), payer_note: payerNote || null,
-          });
+          }, payPreviewData);
           const paymentMethod = typeof choice === "string" ? choice : choice?.method;
           if (!paymentMethod) {
             setStatus(window.__t("pay.method.cancelled"), "warn");

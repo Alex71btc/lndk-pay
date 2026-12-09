@@ -132,8 +132,7 @@ pub(crate) async fn send_payment(
         .map_err(|e| OfferError::RouteFailure(e.message().to_string()))?;
 
     trace!(
-        "Sent payment using preimage {} using attempt_id {} with status {}. {}",
-        hex::encode(resp.preimage),
+        "Sent payment using attempt_id {} with status {}. {}",
         resp.attempt_id,
         resp.status,
         resp.failure.map_or("".to_string(), |f| format!(
@@ -269,12 +268,12 @@ pub(super) async fn create_invoice_info_from_request(
         .await
         .map_err(|e| OfferError::AddInvoiceFailure(e.message().to_string()))?;
     let payment_request = invoice_response.payment_request;
-    log::trace!("Payment request: {:?}", payment_request);
+    log::trace!("Payment request created.");
     let payreq = creator
         .decode_payment_request(payment_request)
         .await
         .map_err(|e| OfferError::DecodePaymentRequestFailure(e.message().to_string()))?;
-    log::trace!("Decoded payment request: {:?}", payreq);
+    log::trace!("Payment request decoded.");
     let payment_hash =
         bitcoin::hashes::sha256::Hash::from_str(&payreq.payment_hash).map_err(|e| {
             error!("Could not parse payment hash. {e}");

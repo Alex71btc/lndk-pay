@@ -41,8 +41,8 @@ android {
         manifestPlaceholders["bolt12PayAppLabel"] = "BOLT12 Pay"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "1.2.1"
+        versionCode = 21
+        versionName = "1.2.2"
 
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
     }

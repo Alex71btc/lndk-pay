@@ -2,6 +2,60 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.3]
+
+### Important upgrade notice — BIP353 and DNSSEC
+
+Strict DNSSEC validation is now the default for outgoing BIP353
+payments. If a previously working BIP353 address stops working,
+check whether the recipient's domain supports DNSSEC.
+
+For eligible unsigned domains, open Setup, enable
+**Allow unsigned BIP353 addresses (not recommended)** and save.
+This compatibility option reduces security and requires explicit
+confirmation for each payment.
+
+Invalid or unavailable DNSSEC proofs remain blocked.
+Direct BOLT12 offers and ordinary LNURL payments remain supported.
+If BIP353 resolution is unavailable, an already displayed LNURL
+payment target can use the normal LNURL payment flow.
+Invalid DNSSEC proofs require explicit safety confirmation.
+
+### Added
+
+- Dedicated Lightning Address Manager and improved Wallet Manager.
+- Independent selection of the standard receiving backend.
+- Management of alternative BOLT12 offers and BIP353/LNURL addresses.
+- Configurable public homepage and standard receiving QR codes.
+- Channel liquidity overview for active LND integrations.
+- Shortcuts to additional wallet and address management tools.
+
+### Improved
+
+- Receiving address, offer and QR-code workflows.
+- Wallet-specific receiving targets and DNS publication verification.
+- Lightning and on-chain history performance.
+- Backend lifecycle management and payment status handling.
+- Payment security, authentication, privacy and resource management.
+- LNURL compatibility with valid BOLT11 text-description invoices,
+  while rejecting incorrect metadata hashes whenever a hash is present.
+- StartOS integration and authenticated DNS-over-TLS transport
+  for local DNSSEC validation.
+
+### Android Companion 1.2.2
+
+- Native QR scanner with zoom controls and pinch-to-zoom.
+- Torch and tap-to-focus.
+- Independent fiat currency settings.
+- Improved fiat values in payment notifications.
+- Preserve the configured public HTTPS address when re-pairing.
+
+### Upgrade compatibility
+
+Existing wallet connections, receiving addresses, transaction
+history, settings and Companion pairings are retained during
+normal upgrades.
+
 ## [0.4.2]
 
 ### Changed

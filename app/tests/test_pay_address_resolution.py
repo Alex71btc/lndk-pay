@@ -121,13 +121,18 @@ class PayAddressResolutionTests(unittest.IsolatedAsyncioTestCase):
                     invoice.assert_not_awaited()
 
     async def test_preview_requires_explicit_lnurl_on_validation_failure(self):
-        with (
-            patch.object(app_module, "_resolve_payment_bip353_address", side_effect=HTTPException(422, "DNSSEC failed")),
-            patch.object(app_module, "_fetch_lnurl_metadata_from_url", AsyncMock(return_value={"callback": "https://example.com/callback"})),
-        ):
-            result = await app_module._resolve_pay_address_methods("alice@example.com")
-        self.assertEqual(result["available_methods"], ["lnurl"])
-        self.assertTrue(result["bolt12"]["requires_explicit_lnurl"])
+        for reason in ("bogus", "insecure_unclassified", "unavailable"):
+            with (
+                self.subTest(reason=reason),
+                patch.object(app_module.bip353_dnssec, "resolve", side_effect=app_module.bip353_dnssec.ResolutionError(reason, reason)),
+                patch.object(app_module, "_fetch_lnurl_metadata_from_url", AsyncMock(return_value={"callback": "https://example.com/callback"})),
+            ):
+                result = await app_module._resolve_pay_address_methods("alice@example.com")
+                self.assertEqual(result["available_methods"], ["lnurl"])
+                self.assertTrue(result["bolt12"]["requires_explicit_lnurl"])
+                self.assertEqual(result["bolt12"]["error_code"], "bip353_" + reason)
+                self.assertFalse(result["bolt12"]["available"])
+                self.assertEqual(result["bolt12"]["resolved_offer"], "")
 
     async def test_unsigned_preview_requires_policy_and_payment_context(self):
         from backend.bip353_dnssec import PaymentCandidate, UnsignedConfirmations

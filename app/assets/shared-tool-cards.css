@@ -64,6 +64,12 @@ details.section.sharedTool[open] > summary { margin-bottom: 12px; }
 }
 .sharedTool .historyTitle { font-weight: 650; }
 .sharedTool .historyMeta { margin-top: 4px; color: var(--muted); font-size: .85rem; }
+.sharedTool .historyBackendIcon {
+  object-fit: contain;
+  vertical-align: middle;
+  margin-inline-end: 6px;
+}
+.sharedTool .historyBackendIcon[hidden] { display: none; }
 .sharedTool .historyActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .sharedTool .qrBox { width: fit-content; max-width: 100%; padding: 4px; background: white; }
 .sharedTool .qrBox :is(img, canvas) { max-width: 100%; height: auto; }

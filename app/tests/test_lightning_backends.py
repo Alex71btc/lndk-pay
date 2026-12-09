@@ -37,6 +37,7 @@ def request():
 
 class BackendTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.object(app_module, "_PUBLIC_ALIAS_INVOICE_RATE_LIMITS", {}))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -719,6 +720,48 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 400)
             self.assertEqual(self.http_requests, [])
 
+    async def test_backend_switch_rejects_reset_during_wallet_check(self):
+        previous = config.load_config()
+        replacement = config.hash_ui_password('synthetic-reset')
+
+        async def check(candidate):
+            latest = config.load_config()
+            latest['ui_password_hash'] = replacement
+            config.save_config(latest)
+            return None, NODE
+
+        with (patch.object(app_module, 'require_pay_auth'),
+              patch.object(backends, 'checked_client', side_effect=check),
+              patch.object(app_module.companion_push, 'phoenixd_push_start') as start):
+            with self.assertRaises(HTTPException) as error:
+                await app_module.save_lightning_backend({'active': 'phoenixd'}, request())
+        self.assertEqual(error.exception.status_code, 409)
+        start.assert_not_called()
+        self.assertEqual(config.load_config()['ui_password_hash'], replacement)
+        self.assertEqual(config.load_config()['lightning_backend'], previous['lightning_backend'])
+
+    async def test_phoenix_resume_rejects_receiving_change_during_wallet_check(self):
+        cfg = config.load_config()
+        cfg['lightning_backend']['phoenixd'].update(paused=True, revision='paused-fixture')
+        config.save_config(cfg)
+
+        async def check(candidate):
+            config.mutate_runtime_config(lambda current: current.update(aliases={'new': {}}) or True)
+            return None, NODE
+
+        with (patch.object(app_module, 'require_pay_auth'),
+              patch.object(backends, 'checked_client', side_effect=check),
+              patch.object(app_module.companion_push, 'stop_phoenixd_deliveries') as stop,
+              patch.object(app_module, '_start_wallet_workers') as workers):
+            with self.assertRaises(HTTPException) as error:
+                await app_module.manage_phoenix_connection(app_module.PhoenixConnectionAction(
+                    action='resume', backend_id=INSTANCE['id'], revision='paused-fixture'), request())
+        self.assertEqual(error.exception.status_code, 409)
+        stop.assert_not_called()
+        workers.assert_not_called()
+        self.assertTrue(config.load_config()['lightning_backend']['phoenixd']['paused'])
+        self.assertEqual(config.load_config()['aliases'], {'new': {}})
+
     async def test_pause_stops_background_sync_and_pushes_until_resumed(self):
         self.pair_companion()
         push = app_module.companion_push
@@ -1038,7 +1081,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(published['dns_name'], 'phoenix.user._bitcoin-payment.phoenixd-test.example.com')
         self.assertEqual(published['backend_id'], INSTANCE['id'])
         with patch.object(app_module, '_nostr_server_pubkey_hex', return_value=''), patch.object(app_module, '_create_bolt11_invoice', side_effect=AssertionError('LND accessed')):
-            result = await app_module.lnurl_callback('phoenix', 21000, None, None, None)
+            result = await app_module.lnurl_callback('phoenix', 21000, None, None, None, request=request())
         self.assertEqual(result['pr'], self.invoice)
         from urllib.parse import parse_qs
         fields = parse_qs(self.http_requests[-1].content.decode())
@@ -1091,7 +1134,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         cfg = config.load_config()
         cfg.update(public_bolt12_address='bolt12@wallet.example.com',
                    lnurl_base_domain='wallet.example.com', dns_mode='cloudflare')
-        cfg['cloudflare'] = {'zone_name': 'example.com', 'zone_id': 'parent-zone-id'}
+        cfg['cloudflare'] = {'zone_name': 'example.com', 'zone_id': 'parent-zone-id',
+                             'api_token': 'fixture-token'}
         cfg['aliases'] = {'alice': {'backend_id': INSTANCE['id'], 'published': True,
             'dns_name': 'alice.user._bitcoin-payment.example.com',
             'last_offer': 'lno1old', 'description': 'Alice'}}
@@ -1100,10 +1144,13 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         client.create_offer.return_value = 'lno1new'
         with (patch.object(app_module, 'require_pay_auth'),
               patch.object(backends, 'checked_client', AsyncMock(return_value=(client, NODE))),
+              patch.object(app_module, '_cloudflare_lookup_txt_records', AsyncMock(return_value=[])),
               patch.object(app_module, '_cloudflare_upsert_txt_record', AsyncMock(return_value={})) as publish):
             result = await app_module.refresh_alias_offer('alice', request())
         publish.assert_awaited_once_with(name='alice.user._bitcoin-payment.wallet.example.com',
-                                         content=app_module.build_bip353_txt_value('lno1new'))
+                                         content=app_module.build_bip353_txt_value('lno1new'),
+                                         cloudflare_config=app_module._saved_cloudflare_config(config.load_config()),
+                                         existing_records=[])
         self.assertFalse(result['dns_needs_republish'])
         self.assertEqual(config.load_config()['cloudflare']['zone_id'], 'parent-zone-id')
         self.assertEqual(config.load_config()['aliases']['alice']['dns_name'],

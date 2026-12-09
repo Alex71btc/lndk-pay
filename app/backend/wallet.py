@@ -1157,11 +1157,9 @@ def router(owner):
         if currency not in wallet_rates.FIAT or wallet not in {None, 'lnd', 'phoenixd'}:
             fail('currency_invalid', 400)
         if activity_order:
-            items = sorted(
-                owner._read_tx_history(search=q, wallet=wallet),
-                key=owner._activity_sort_key,
-                reverse=True,
-            )[offset:offset + limit]
+            items = await asyncio.to_thread(
+                owner.list_activity_payments, limit, offset, search=q, wallet=wallet
+            )
         else:
             items = owner.list_tx_history(
                 limit=limit, offset=offset, search=q, wallet=wallet

@@ -15,7 +15,7 @@ from bolt11.models.tags import Tags
 from coincurve import PrivateKey
 from fastapi import HTTPException
 
-from backend import app, lnurl_pay
+from backend import app, lnurl_pay, lnurl_egress
 
 NOW = int(time.time())
 KEY = '01' * 32
@@ -28,7 +28,8 @@ INSTANCE = {'id': 'phoenixd-test'}
 def invoice(amount=21000, *, metadata=METADATA, currency='bc', date=NOW,
             expiry=3600, description=False, extra_tags=None):
     fields = {'p': '11' * 32, 's': '22' * 32}
-    fields.update({'d': 'Test'} if description else {'h': hashlib.sha256(metadata.encode()).hexdigest()})
+    fields.update({'d': description if isinstance(description, str) else 'Test'}
+                  if description else {'h': hashlib.sha256(metadata.encode()).hexdigest()})
     if expiry is not None:
         fields['x'] = expiry
     tags = Tags.from_dict(fields)
@@ -77,9 +78,25 @@ class InvoiceValidationTests(unittest.TestCase):
     def test_amountless_is_rejected(self):
         self.assert_rejected(invoice(None), 'amount')
 
-    def test_wrong_and_missing_metadata_hash_are_rejected(self):
+    def test_wrong_metadata_hash_is_rejected(self):
         self.assert_rejected(invoice(metadata='[]'), 'metadata')
-        self.assert_rejected(invoice(description=True), 'metadata')
+
+    def test_signed_text_description_without_hash_is_accepted(self):
+        for description in ('Wallet of Satoshi: alice', 'payment comment ☕'):
+            with self.subTest(description=description):
+                decoded = self.validate(invoice(description=description))
+                self.assertIsNone(decoded.description_hash)
+                self.assertEqual(decoded.description, description)
+
+    def test_text_description_does_not_bypass_other_validation(self):
+        self.assert_rejected(invoice(20999, description=True), 'amount')
+        self.assert_rejected(invoice(None, description=True), 'amount')
+        self.assert_rejected(invoice(date=NOW-3601, description=True), 'expired')
+        self.assert_rejected(invoice(currency='tb', description=True), 'network')
+        self.assert_rejected(resign(invoice(description=True), signature=b'\x00'*65), 'invalid')
+        for raw in (None, '', [], {}, 23, '\ud800'):
+            with self.subTest(raw=raw):
+                self.assert_rejected(invoice(description=True), 'metadata', metadata=raw)
 
     def test_metadata_is_never_normalized_or_reserialized(self):
         compact = json.dumps(json.loads(METADATA), ensure_ascii=False, separators=(',', ':'))
@@ -140,6 +157,9 @@ class InvoiceValidationTests(unittest.TestCase):
                       [(TagChar.expire_time, 9000)],
                       [(TagChar.payment_hash, '33'*32)]):
             self.assert_rejected(invoice(extra_tags=extra), 'invalid')
+        for extra in ([(TagChar.description, 'other')],
+                      [(TagChar.description_hash, '33'*32)]):
+            self.assert_rejected(invoice(description=True, extra_tags=extra), 'invalid')
 
 
 class PaymentPathTests(unittest.IsolatedAsyncioTestCase):
@@ -165,11 +185,13 @@ class PaymentPathTests(unittest.IsolatedAsyncioTestCase):
         self.metadata = METADATA
         self.callback_payload = None
         self.callback_text = None
+        self.callback_url = CALLBACK
+        self.enterContext(patch.object(lnurl_egress, "_resolve", AsyncMock(return_value=["93.184.216.34"])))
         original = httpx.AsyncClient
         def respond(request):
             self.requests.append(request)
             if request.url.path == '/.well-known/lnurlp/alice':
-                return httpx.Response(200, json={'tag': 'payRequest', 'callback': CALLBACK,
+                return httpx.Response(200, json={'tag': 'payRequest', 'callback': self.callback_url,
                     'metadata': self.metadata, 'minSendable': 1000, 'maxSendable': 999999999,
                     'commentAllowed': 10})
             if request.url.path == '/callback':
@@ -192,7 +214,10 @@ class PaymentPathTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_invoices_never_reach_either_backend_in_any_lnurl_path(self):
         values = [invoice(500_000_000), invoice(20000), invoice(21001), invoice(20999),
-                  invoice(None), invoice(metadata='[]'), invoice(description=True),
+                  invoice(None), invoice(metadata='[]'),
+                  invoice(20000, description=True), invoice(None, description=True),
+                  invoice(date=NOW-3601, description=True), invoice(currency='tb', description=True),
+                  resign(invoice(description=True), suffix=payee_field(PrivateKey(b'\x02'*32))),
                   invoice(date=NOW-3601), invoice(date=NOW-3601, expiry=None),
                   invoice(currency='tb'), invoice(currency='bcrt'),
                   resign(invoice(), suffix=payee_field(PrivateKey(b'\x02'*32))), 'lnbc1invalid']
@@ -211,30 +236,32 @@ class PaymentPathTests(unittest.IsolatedAsyncioTestCase):
         self.offer.assert_not_awaited()
 
     async def test_valid_paths_preserve_invoice_wallet_method_comment_and_amount(self):
-        for backend in ('lnd', 'phoenix'):
-            for path, method in (('lnurl', 'lnurl'), ('address', 'lnurl'), ('address', 'auto')):
-                with self.subTest(backend=backend, path=path, method=method):
-                    self.requests.clear()
-                    self.lnd.reset_mock()
-                    self.phoenix.pay.reset_mock()
-                    self.lnd_info.reset_mock()
-                    self.checked.reset_mock()
-                    result = await self.pay(backend, path, method)
-                    self.assertEqual(json.loads(result.raw_output)['mode'], 'lnurl')
-                    self.assertEqual(len(self.requests), 2)
-                    self.assertEqual(self.requests[-1].url.params['amount'], '21000')
-                    self.assertEqual(self.requests[-1].url.params['comment'], 'test comme')
-                    target = app._encode_lnurl(URL) if path == 'lnurl' else 'alice@wallet.test'
-                    if backend == 'phoenix':
-                        self.phoenix.pay.assert_awaited_once_with(self.value, 21, method='lnurl', counterparty=target)
-                        self.lnd.assert_not_awaited()
-                        self.lnd_info.assert_not_awaited()
-                    else:
-                        self.lnd.assert_awaited_once_with(payment_request=self.value,
-                            method='lnurl' if path == 'lnurl' else 'lightning_address',
-                            counterparty=target, memo='test comment')
-                        self.phoenix.pay.assert_not_awaited()
-                        self.checked.assert_not_awaited()
+        for description in (False, 'Wallet of Satoshi: alice', 'test comme'):
+            self.value = invoice(description=description)
+            for backend in ('lnd', 'phoenix'):
+                for path, method in (('lnurl', 'lnurl'), ('address', 'lnurl'), ('address', 'auto')):
+                    with self.subTest(backend=backend, path=path, method=method):
+                        self.requests.clear()
+                        self.lnd.reset_mock()
+                        self.phoenix.pay.reset_mock()
+                        self.lnd_info.reset_mock()
+                        self.checked.reset_mock()
+                        result = await self.pay(backend, path, method)
+                        self.assertEqual(json.loads(result.raw_output)['mode'], 'lnurl')
+                        self.assertEqual(len(self.requests), 2)
+                        self.assertEqual(self.requests[-1].url.params['amount'], '21000')
+                        self.assertEqual(self.requests[-1].url.params['comment'], 'test comme')
+                        target = app._encode_lnurl(URL) if path == 'lnurl' else 'alice@wallet.test'
+                        if backend == 'phoenix':
+                            self.phoenix.pay.assert_awaited_once_with(self.value, 21, method='lnurl', counterparty=target)
+                            self.lnd.assert_not_awaited()
+                            self.lnd_info.assert_not_awaited()
+                        else:
+                            self.lnd.assert_awaited_once_with(payment_request=self.value,
+                                method='lnurl' if path == 'lnurl' else 'lightning_address',
+                                counterparty=target, memo='test comment')
+                            self.phoenix.pay.assert_not_awaited()
+                            self.checked.assert_not_awaited()
 
     async def test_unknown_or_mismatched_actual_backend_network_blocks_handoff(self):
         for backend in ('lnd', 'phoenix'):
@@ -291,6 +318,23 @@ class PaymentPathTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('private-token', str(caught.exception.detail))
         self.lnd.assert_not_awaited()
         self.phoenix.pay.assert_not_awaited()
+
+    async def test_rejected_lnurl_callback_never_reaches_either_payment_backend(self):
+        for backend in ('lnd', 'phoenix'):
+            for path, method in (('lnurl', 'lnurl'), ('address', 'lnurl'), ('address', 'auto')):
+                for callback in ('http://wallet.test/callback', 'https://user@wallet.test/callback',
+                                 'https://wallet.test/callback#fragment', 'https://internal.test/callback'):
+                    self.requests.clear()
+                    self.callback_url = callback
+                    with patch.object(lnurl_egress, '_resolve', AsyncMock(side_effect=lambda host, port:
+                            ['127.0.0.1'] if host == 'internal.test' else ['93.184.216.34'])):
+                        with self.subTest(backend=backend, path=path, callback=callback), self.assertRaises(HTTPException):
+                            await self.pay(backend, path, method)
+                    self.assertEqual(len(self.requests), 1)
+        self.lnd.assert_not_awaited()
+        self.phoenix.pay.assert_not_awaited()
+        self.offer.assert_not_awaited()
+        self.phoenix.pay_offer.assert_not_awaited()
 
     async def test_no_retry_or_fallback_after_lnurl_handoff_error_or_unknown_outcome(self):
         for backend in ('lnd', 'phoenix'):

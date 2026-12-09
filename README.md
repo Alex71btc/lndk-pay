@@ -7,16 +7,31 @@
 Self-hosted Bitcoin and Lightning payments, wallet management and Nostr identity
 with **LND + LNDK**, **Phoenixd**, or both.
 
-This guide covers **BOLT12 Pay v0.4.2** for Umbrel, StartOS and standalone Docker.
-See the [changelog](CHANGELOG.md#042) for release notes.
+This guide covers **BOLT12 Pay v0.4.3** for Umbrel, StartOS and standalone Docker.
+See the [changelog](CHANGELOG.md#043) for release notes.
+
+> **Important upgrade notice for v0.4.3 — BIP353 and DNSSEC**
+>
+> Strict DNSSEC validation is now the default for outgoing BIP353 payments.
+> If a previously working BIP353 address stops working after upgrading,
+> check whether the recipient's domain supports DNSSEC.
+> For eligible unsigned domains, open Setup, enable
+> **Allow unsigned BIP353 addresses (not recommended)** and save.
+> This compatibility option reduces security and requires explicit
+> confirmation for each payment. Invalid or unavailable DNSSEC proofs
+> remain blocked. Enable DNSSEC on your own domain to protect your
+> published BIP353 addresses.
+> Direct BOLT12 offers and ordinary LNURL payments remain available.
 
 ---
 
 ## ✨ Features
 
 - ⚡ Create and pay BOLT12 Offers, BOLT11 invoices and Lightning Addresses
-- 📇 BIP353 receiving addresses, LNURL-pay fallback, LNURL-auth and LNURL-withdraw
-- 👛 Lightning and on-chain wallet views with sats, BTC and fiat display
+- 📇 Dedicated Lightning Address Manager for wallet-bound BIP353 and LNURL addresses, alternative offers and public homepage settings
+- 🛡️ Local DNSSEC validation, LNURL invoice integrity and explicit unsigned-domain compatibility
+- 🔗 LNURL-pay fallback, LNURL-auth and LNURL-withdraw
+- 👛 Wallet Manager with Lightning and on-chain balances, channel liquidity for active LND integrations, sats, BTC and fiat display
 - 📥 Receive dialog for BOLT11, BOLT12/BIP353, LNURL and on-chain payments
 - 📊 Lightning History and On-chain History, wallet filters and CSV exports
 - 💬 Incoming BOLT12 payer notes and LNURL comments in Lightning History
@@ -77,6 +92,17 @@ The authenticated **Pay** page shows the selected wallet, its balances and
 matching **Pay** / **Receive** actions. Use sats, BTC or fiat, choose
 Kraken/Coinbase/CoinGecko rates, and hide balances with the eye button. Display
 and visibility preferences are remembered per browser.
+
+### Lightning Address Manager
+
+Manage standard receiving addresses, alternative aliases and public BOLT12
+offers independently of the active spending wallet. Choose the standard
+receiving backend, verify existing DNS publications and configure which
+payment targets appear on your public homepage.
+
+The Wallet Manager and Lightning Address Manager provide shortcuts to
+additional tools. Channel liquidity is displayed when the LND integration
+is active, including dual-backend operation with Phoenixd selected.
 
 ### Receive
 
@@ -180,13 +206,17 @@ On Android, the mobile BOLT12 Pay page offers the signed APK for download. The
 Companion is available in German, English, Spanish, French and Polish and keeps the configured server
 address during normal app updates.
 
+The Companion includes a native QR scanner with zoom controls, pinch-to-zoom,
+torch and tap-to-focus. Its fiat currency can be selected independently of the
+web application. Re-pairing preserves the configured public HTTPS address.
+
 [Download the latest Android Companion release](https://github.com/Alex71btc/lndk-pay/releases/latest/download/bolt12-pay-companion.apk)
 
-SHA256 checksum of signed Companion **1.2.1** (version code 20), bundled with
-BOLT12 Pay v0.4.2:
+SHA256 checksum of signed Companion **1.2.2** (version code 21), bundled with
+BOLT12 Pay v0.4.3:
 
 ```text
-c1d7439c15efef3644c81b9515f3a573d1a9864d6299ce5bb449d3b17518ee58  bolt12-pay-companion.apk
+22f13fd79799ca4c332cc4cb73734d53d801d171d105fb36d25e3cee3d2aa7a6  bolt12-pay-companion.apk
 ```
 
 Verify the downloaded file on Linux:
@@ -478,9 +508,11 @@ BOLT12 Pay can serve both BIP353 and LNURL from the same domain.
 
 When an address entered in the Pay console resolves through both BIP353/BOLT12
 and LNURL, its preview marks BOLT12 as available and the console asks which
-payment method to use before starting the payment. Addresses with only one
-available method can continue automatically, except that a DNSSEC validation
-failure requires an explicit LNURL selection if LNURL is available.
+payment method to use before starting the payment. Addresses with only one available method use that payment path.
+If BIP353 resolution is unavailable and the current preview already identifies
+the address as LNURL, no additional payment-method picker is required.
+Invalid DNSSEC proofs require an explicit safety confirmation before using
+LNURL. A failed BOLT12 payment is never automatically retried through LNURL.
 
 For most users this is the recommended configuration:
 

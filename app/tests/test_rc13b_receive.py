@@ -18,7 +18,9 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(owner, '_CLOUDFLARE_RATE_LIMITS', {}))
         self.enterContext(patch.object(owner, 'get_bip353_base_domain', return_value='example.com'))
         self.enterContext(patch.object(owner, 'get_lnurl_base_url', return_value='https://example.com'))
-        def save(cfg):
+        def save(cfg, *, expected_config=None):
+            if expected_config is not None:
+                cfg = config._merge_setup_changes(self.cfg, cfg, expected_config)
             self.cfg.clear()
             self.cfg.update(copy.deepcopy(cfg))
         self.save = self.enterContext(patch.object(owner, 'save_config', side_effect=save))

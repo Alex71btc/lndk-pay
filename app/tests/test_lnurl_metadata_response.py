@@ -1,7 +1,7 @@
 """LNURL previews and both payment inputs diagnose HTML before any callback."""
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import HTTPException
@@ -19,6 +19,7 @@ class LnurlMetadataResponseTests(unittest.IsolatedAsyncioTestCase):
 
         original = httpx.AsyncClient
         with (
+            patch.object(backend.lnurl_egress, "_resolve", AsyncMock(return_value=["93.184.216.34"])),
             patch.object(backend.httpx, 'AsyncClient', side_effect=lambda **kw:
                          original(transport=httpx.MockTransport(respond), **kw)),
             patch.object(backend, '_decode_lnurl_bech32', return_value='https://wallet.test/private-token'),

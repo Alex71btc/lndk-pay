@@ -374,10 +374,7 @@ impl OfferHandler {
             );
 
             if let Err(e) = send_payment(client.clone(), params).await {
-                error!(
-                    "Failed to send payment for payment_id {payment_id:?} through path {:?}",
-                    payment_path
-                );
+                error!("Failed to send payment for payment_id {payment_id:?}.");
                 last_error = Some(e);
                 continue;
             }
@@ -393,10 +390,7 @@ impl OfferHandler {
             let payment = match track_payment(client.clone(), payment_hash).await {
                 Ok(payment) => payment,
                 Err(e) => {
-                    error!(
-                        "Failed to track payment for payment_id {payment_id:?} through path {:?}",
-                        payment_path
-                    );
+                    error!("Failed to track payment for payment_id {payment_id:?}.");
                     last_error = Some(e);
                     continue;
                 }
@@ -523,8 +517,8 @@ impl OffersMessageHandler for OfferHandler {
                 let invoice_info =
                     match block_on(self.create_invoice(client, invoice_request_clone)) {
                         Ok(invoice) => invoice,
-                        Err(e) => {
-                            error!("Error creating invoice: {e}");
+                        Err(_) => {
+                            error!("Error creating invoice.");
                             return None;
                         }
                     };
@@ -535,8 +529,8 @@ impl OffersMessageHandler for OfferHandler {
                     invoice_info.payment_hash,
                 ) {
                     Ok(invoice_builder) => invoice_builder,
-                    Err(e) => {
-                        error!("Error building invoice: {:?}", e);
+                    Err(_) => {
+                        error!("Error building invoice.");
                         return None;
                     }
                 };
@@ -553,12 +547,10 @@ impl OffersMessageHandler for OfferHandler {
                             &self.incoming_payment_metadata_store,
                             invoice_info.payer_note,
                         ) {
-                            if let Err(error) =
-                                store.record(invoice_info.payment_hash.0, payer_note)
-                            {
+                            if store.record(invoice_info.payment_hash.0, payer_note).is_err() {
                                 // Do not return an invoice that can be paid before its note has
                                 // been durably correlated with the payment hash.
-                                log::error!("Error persisting incoming BOLT12 payer note: {error}");
+                                log::error!("Error persisting incoming BOLT12 payer note.");
                                 return None;
                             }
                         }
@@ -581,7 +573,7 @@ impl OffersMessageHandler for OfferHandler {
                         None
                     }
                     Err(error) => {
-                        log::error!("Error building invoice: {:?}", error);
+                        log::error!("Error building invoice.");
                         Some((OffersMessage::InvoiceError(error), responder.respond()))
                     }
                 }
@@ -629,8 +621,8 @@ impl OffersMessageHandler for OfferHandler {
                     }),
                 }
             }
-            OffersMessage::InvoiceError(error) => {
-                trace!("Received an invoice error: {error}.");
+            OffersMessage::InvoiceError(_) => {
+                trace!("Received an invoice error.");
                 if let Some(OffersContext::OutboundPayment {
                     payment_id,
                     nonce,

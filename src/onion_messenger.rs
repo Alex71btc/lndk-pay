@@ -1188,8 +1188,8 @@ async fn relay_outgoing_msg_event(
     ln_client: &mut dyn OnionMessageSender,
 ) {
     match ln_client.send_onion_message(peer, &msg).await {
-        Ok(_) => debug!("Sent outgoing onion message {msg:?} to {peer}."),
-        Err(e) => error!("Error sending onion message {e} to {peer}."),
+        Ok(_) => debug!("Sent outgoing onion message to {peer}."),
+        Err(_) => error!("Error sending onion message to {peer}."),
     }
 }
 

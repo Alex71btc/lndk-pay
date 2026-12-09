@@ -1018,10 +1018,20 @@ async def _handle_lookup_invoice_request(
     matched: dict[str, Any],
     params: dict[str, Any],
 ) -> None:
+    permissions = matched.get("permissions") or {}
+    if not bool(permissions.get("get_balance", False)):
+        await _send_nwc_error(ws, event, "RESTRICTED", "lookup_invoice not allowed")
+        return
+
     from .app import list_tx_history, sync_lnd_tx_history
 
     event_id = str(event.get("id") or "")
     backend_id = matched.get('backend_id', 'lnd-default')
+    payment_hash = str(params.get("payment_hash") or "").strip()
+    if not payment_hash:
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Missing payment_hash")
+        return
+
     if backend_id != 'lnd-default':
         from .app import _phoenix_backend, lightning_backends, load_config
         instance = lightning_backends.bound(load_config(), backend_id)
@@ -1029,15 +1039,25 @@ async def _handle_lookup_invoice_request(
     else:
         await sync_lnd_tx_history()
 
-    payment_hash = str(params.get("payment_hash") or "").strip()
+    # Synchronization awaits backend I/O. Honor revocation or a changed wallet
+    # binding while that operation was in flight, before reading any history.
+    current = _find_matching_connection(
+        str(event.get("pubkey") or ""),
+        _extract_first_p_tag(event.get("tags") or []),
+    )
+    if (
+        current is None
+        or current.get("id") != matched.get("id")
+        or current.get("backend_id", "lnd-default") != backend_id
+        or not bool((current.get("permissions") or {}).get("get_balance", False))
+    ):
+        await _send_nwc_error(ws, event, "RESTRICTED", "lookup_invoice not allowed")
+        return
 
     _log(
         f"request {_short_identifier(event_id)} invoice lookup: "
         f"payment_hash={_short_identifier(payment_hash)}"
     )
-    if not payment_hash:
-        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Missing payment_hash")
-        return
 
     tx = None
 

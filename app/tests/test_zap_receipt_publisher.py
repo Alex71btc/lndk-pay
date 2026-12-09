@@ -6,6 +6,8 @@ import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from starlette.requests import Request
+
 import backend.app as app_module
 
 
@@ -253,6 +255,9 @@ class ZapRelayPublishTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ZapCallbackBackendTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.object(app_module, "_PUBLIC_ALIAS_INVOICE_RATE_LIMITS", {}))
+
     async def _assert_zap_queued(self, backend_id, expected_key):
         recipient = "11" * 32
         payment_hash = "ab" * 32
@@ -276,9 +281,13 @@ class ZapCallbackBackendTests(unittest.IsolatedAsyncioTestCase):
         }
         store = {}
 
-        def save_config(config):
+        def mutate_config(mutate):
+            latest = copy.deepcopy(store)
+            if not mutate(latest):
+                return False
             store.clear()
-            store.update(copy.deepcopy(config))
+            store.update(copy.deepcopy(latest))
+            return True
 
         with (
             patch.object(app_module, "privacy_mode_enabled", return_value=False),
@@ -288,11 +297,12 @@ class ZapCallbackBackendTests(unittest.IsolatedAsyncioTestCase):
             patch.object(app_module, "_nostr_server_pubkey_hex", return_value="aa" * 32),
             patch.object(app_module, "_create_bound_invoice", new=AsyncMock(return_value=invoice)) as create,
             patch.object(app_module, "load_config", side_effect=lambda: copy.deepcopy(store)),
-            patch.object(app_module, "save_config", side_effect=save_config),
+            patch.object(app_module, "mutate_runtime_config", side_effect=mutate_config),
             patch.object(app_module, "NOSTR_ZAP_WAKE_EVENT") as wake,
         ):
             result = await app_module.lnurl_callback(
-                "zap", amount, None, raw_event, None
+                "zap", amount, None, raw_event, None,
+                request=Request({"type": "http", "headers": [], "client": ("192.0.2.1", 12345)})
             )
 
         self.assertEqual(result["pr"], invoice["payment_request"])
@@ -329,6 +339,9 @@ class ZapCallbackBackendTests(unittest.IsolatedAsyncioTestCase):
 class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         app_module.NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.clear()
+        # These tests cover the queue state machine with synthetic invoices,
+        # not database initialization. The real DB path has its own test.
+        self.enterContext(patch.object(app_module, "_upsert_invoice_history"))
 
     async def test_partial_relay_success_completes_receipt_and_preserves_new_zap(self):
         first_relay = "wss://one.example"
@@ -344,9 +357,13 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
         def load_config():
             return copy.deepcopy(store)
 
-        def save_config(config):
+        def mutate_config(mutate):
+            latest = copy.deepcopy(store)
+            if not mutate(latest):
+                return False
             store.clear()
-            store.update(copy.deepcopy(config))
+            store.update(copy.deepcopy(latest))
+            return True
 
         async def first_lookup(_payment_hash):
             store["pending_zaps"]["new-payment-hash"] = {
@@ -375,7 +392,7 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(app_module, "load_config", side_effect=load_config),
-            patch.object(app_module, "save_config", side_effect=save_config),
+            patch.object(app_module, "mutate_runtime_config", side_effect=mutate_config),
             patch.object(
                 app_module,
                 "_lookup_invoice",
@@ -411,9 +428,13 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
         def load_config():
             return copy.deepcopy(store)
 
-        def save_config(config):
+        def mutate_config(mutate):
+            latest = copy.deepcopy(store)
+            if not mutate(latest):
+                return False
             store.clear()
-            store.update(copy.deepcopy(config))
+            store.update(copy.deepcopy(latest))
+            return True
 
         def sign_event(event):
             return {
@@ -438,7 +459,7 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(app_module, "load_config", side_effect=load_config),
-            patch.object(app_module, "save_config", side_effect=save_config),
+            patch.object(app_module, "mutate_runtime_config", side_effect=mutate_config),
             patch.object(
                 app_module,
                 "_lookup_invoice",
@@ -483,9 +504,13 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
         def load_config():
             return copy.deepcopy(store)
 
-        def save_config(config):
+        def mutate_config(mutate):
+            latest = copy.deepcopy(store)
+            if not mutate(latest):
+                return False
             store.clear()
-            store.update(copy.deepcopy(config))
+            store.update(copy.deepcopy(latest))
+            return True
 
         async def lookup(payment_hash):
             if payment_hash == "broken-hash":
@@ -502,7 +527,7 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(app_module, "load_config", side_effect=load_config),
-            patch.object(app_module, "save_config", side_effect=save_config),
+            patch.object(app_module, "mutate_runtime_config", side_effect=mutate_config),
             patch.object(
                 app_module,
                 "_lookup_invoice",
@@ -524,7 +549,7 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("temporary LND error", store["pending_zaps"]["broken-hash"]["last_error"])
         self.assertTrue(store["pending_zaps"]["working-hash"]["receipt_published"])
 
-    async def test_expired_unpaid_zap_is_finished_without_querying_lnd(self):
+    async def test_expired_unpaid_zap_is_finished_only_after_querying_lnd(self):
         old_item = pending_zap(relays=["wss://relay.example"])
         old_item["created_at"] = int(time.time()) - 7200
         old_item["expires_at"] = int(time.time()) - 600
@@ -533,20 +558,25 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
         def load_config():
             return copy.deepcopy(store)
 
-        def save_config(config):
+        def mutate_config(mutate):
+            latest = copy.deepcopy(store)
+            if not mutate(latest):
+                return False
             store.clear()
-            store.update(copy.deepcopy(config))
+            store.update(copy.deepcopy(latest))
+            return True
 
-        lookup = AsyncMock()
+        lookup = AsyncMock(return_value={"settled": False, "state": "OPEN"})
         with (
             patch.object(app_module, "load_config", side_effect=load_config),
-            patch.object(app_module, "save_config", side_effect=save_config),
+            patch.object(app_module, "mutate_runtime_config", side_effect=mutate_config),
             patch.object(app_module, "_lookup_invoice", new=lookup),
         ):
             await app_module._process_pending_zaps_once()
 
-        lookup.assert_not_awaited()
+        lookup.assert_awaited_once_with("expired-hash")
         saved = store["pending_zaps"]["expired-hash"]
+        self.assertTrue(saved["terminal_verified"])
         self.assertTrue(saved["processing_finished"])
         self.assertEqual(saved["terminal_reason"], "invoice expired unpaid")
 
@@ -558,9 +588,13 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
         def load_config():
             return copy.deepcopy(store)
 
-        def save_config(config):
+        def mutate_config(mutate):
+            latest = copy.deepcopy(store)
+            if not mutate(latest):
+                return False
             store.clear()
-            store.update(copy.deepcopy(config))
+            store.update(copy.deepcopy(latest))
+            return True
 
         request = app_module.httpx.Request(
             "GET",
@@ -575,7 +609,7 @@ class ZapQueueTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(app_module, "load_config", side_effect=load_config),
-            patch.object(app_module, "save_config", side_effect=save_config),
+            patch.object(app_module, "mutate_runtime_config", side_effect=mutate_config),
             patch.object(
                 app_module,
                 "_lookup_invoice",

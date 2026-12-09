@@ -1,4 +1,6 @@
 """HTTP transport for Phoenixd invoices, offers and LNURL operations."""
+from contextlib import asynccontextmanager
+from copy import copy
 from urllib.parse import urlsplit
 
 import httpx
@@ -18,23 +20,44 @@ class PhoenixdClient:
         self._base_url = base_url.rstrip("/")
         self._auth = httpx.BasicAuth("", password)
 
-    async def _request(self, method: str, path: str, **kwargs):
-        async with httpx.AsyncClient(
+    def _http_client(self):
+        return httpx.AsyncClient(
             base_url=self._base_url, auth=self._auth, follow_redirects=False, trust_env=False,
             timeout=httpx.Timeout(90, connect=5),
-        ) as client:
-            response = await client.request(method, path, **kwargs)
-            response.raise_for_status()
-            if path in {'sendtoaddress','bumpfee'}:
-                # A hexadecimal TXID consisting only of digits is still text.
+        )
+
+    @asynccontextmanager
+    async def history_session(self):
+        # Scope the connection pool to one read-only scan. The original client
+        # remains independent, and cancellation closes the pool.
+        async with self._http_client() as http:
+            scoped = copy(self)
+            scoped._history_http = http
+            yield scoped
+
+    async def _request(self, method: str, path: str, **kwargs):
+        pooled = getattr(self, '_history_http', None)
+        if pooled is not None:
+            if method != 'GET' or path not in {'payments/incoming', 'payments/outgoing'}:
+                raise ValueError('History session only supports history reads')
+            return await self._request_with(pooled, method, path, **kwargs)
+        async with self._http_client() as client:
+            return await self._request_with(client, method, path, **kwargs)
+
+    @staticmethod
+    async def _request_with(client, method: str, path: str, **kwargs):
+        response = await client.request(method, path, **kwargs)
+        response.raise_for_status()
+        if path in {'sendtoaddress','bumpfee'}:
+            # A hexadecimal TXID consisting only of digits is still text.
+            return response.text.strip()
+        # Phoenixd returns these two successful endpoints as plain text.
+        if path in {'createoffer', 'getoffer', 'lnurlauth'}:
+            try:
+                return response.json()
+            except ValueError:
                 return response.text.strip()
-            # Phoenixd returns these two successful endpoints as plain text.
-            if path in {'createoffer', 'getoffer', 'lnurlauth'}:
-                try:
-                    return response.json()
-                except ValueError:
-                    return response.text.strip()
-            return response.json()
+        return response.json()
 
     async def create_invoice(self, amount_sat: int, description: str, *, expiry: int | None = None, description_hash: str | None = None) -> dict:
         data = {"amountSat": amount_sat}

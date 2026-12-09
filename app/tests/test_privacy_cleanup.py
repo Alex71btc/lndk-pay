@@ -34,6 +34,10 @@ def database():
     namespace = {}
     exec(compile(ast.Module(body=[migration], type_ignores=[]), "migration", "exec"), namespace)
     namespace["migrate_history"](conn)
+    evidence = next(node for node in ast.parse((APP / "backend/app.py").read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "_ensure_history_dns_evidence_columns")
+    exec(compile(ast.Module(body=[evidence], type_ignores=[]), "history-evidence", "exec"), namespace)
+    namespace["_ensure_history_dns_evidence_columns"](conn)
     conn.commit()
     return conn
 
@@ -45,7 +49,7 @@ def fill(conn, backend_id, suffix):
     conn.execute('INSERT INTO offer_history(id,offer) VALUES (?,?)', (suffix, 'offer-' + suffix))
     if backend_id != LND:
         conn.execute('INSERT INTO backend_objects VALUES (?,?,?)', ('offer', 'offer-' + suffix, backend_id))
-    conn.execute('INSERT INTO history_bip353 VALUES (?,?,?,?,?)', (suffix, suffix, suffix, suffix, 'now'))
+    conn.execute('INSERT INTO history_bip353(history_id,alias,address,dns_name,created_at) VALUES (?,?,?,?,?)', (suffix, suffix, suffix, suffix, 'now'))
     conn.execute('INSERT INTO wallet_notification_wallets(wallet_id,backend_id,node_id,network,started_at) VALUES (?,?,?,?,?)', (w,backend_id,'node-'+suffix,'mainnet',1))
     conn.execute('INSERT INTO wallet_notification_transactions VALUES (?,?,?)', (w,'tx-'+suffix,'{}'))
     conn.execute('INSERT INTO wallet_notification_events(id,wallet_id,backend_id,network,txid,stage,amount_sat,direction,created_at) VALUES (?,?,?,?,?,?,?,?,?)', (suffix,w,backend_id,'mainnet',suffix,'received',21,'incoming',1))
@@ -256,3 +260,42 @@ class OfflineCleanupTests(unittest.TestCase):
         self.store.apply_at_startup()
         self.assertEqual(self.store.status(),'complete')
         self.assertTrue(cleanup.purged_alias(self.read(self.cfg),'old-alias',self.store.alias_key))
+
+    def test_cleanup_config_write_holds_shared_lock_and_preserves_reset(self):
+        import fcntl
+        from backend import config
+        self.store.schedule(LND)
+        with config.config_write_transaction(self.cfg):
+            current = self.read(self.cfg)
+            current['ui_password_hash'] = 'synthetic-new-hash'
+            cleanup._write_json(self.cfg, current)
+        original = cleanup._write_json
+        observed = []
+        def check_locked(path, value):
+            if path == self.cfg:
+                with (self.root / '.config.json.lock').open('rb') as peer:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(peer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                observed.append(True)
+            return original(path, value)
+        with patch.object(cleanup, '_write_json', side_effect=check_locked):
+            self.store.apply_at_startup()
+        self.assertEqual(observed, [True])
+        self.assertEqual(self.read(self.cfg)['ui_password_hash'], 'synthetic-new-hash')
+        self.assertEqual(self.store.status(), 'complete')
+
+    def test_cleanup_busy_config_lock_leaves_pending_job_untouched(self):
+        import fcntl
+        from fastapi import HTTPException
+        self.store.schedule(LND)
+        before = (self.cfg.read_bytes(), self.nwc.read_bytes(), self.db.read_bytes(),
+                  self.store.job.read_bytes())
+        with (self.root / '.config.json.lock').open('a+b') as external:
+            fcntl.flock(external, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(HTTPException) as busy:
+                self.store.apply_at_startup()
+            self.assertEqual(busy.exception.status_code, 503)
+        self.assertEqual(before, (self.cfg.read_bytes(), self.nwc.read_bytes(),
+                                  self.db.read_bytes(), self.store.job.read_bytes()))
+        self.store.apply_at_startup()
+        self.assertEqual(self.store.status(), 'complete')

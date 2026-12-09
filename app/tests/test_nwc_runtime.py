@@ -384,5 +384,116 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class NwcLookupPermissionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.event = {"id": "ab" * 32, "pubkey": "11" * 32,
+                      "tags": [["p", "22" * 32]]}
+        self.connection = {"id": "lookup-fixture", "enabled": True,
+                           "client_pubkey": self.event["pubkey"],
+                           "wallet_service_pubkey": "22" * 32,
+                           "backend_id": "lnd-default",
+                           "permissions": {"get_balance": True}}
+        self.params = {"payment_hash": "33" * 32}
+        self.tx = {"payment_hash": self.params["payment_hash"],
+                   "amount_sat": 123, "direction": "incoming", "status": "settled",
+                   "memo": "synthetic private description", "raw_json": {"r_preimage": "44" * 32}}
+        self.connections = self.enterContext(patch.object(nwc_runtime, "load_connections",
+                                                          return_value=[self.connection]))
+        self.lnd_sync = self.enterContext(patch.object(backend, "sync_lnd_tx_history", new_callable=AsyncMock))
+        self.phoenix_sync = AsyncMock()
+        self.phoenix = self.enterContext(patch.object(backend, "_phoenix_backend",
+                                                     return_value=Mock(sync=self.phoenix_sync)))
+        self.bound = self.enterContext(patch.object(backend.lightning_backends, "bound", return_value=Mock()))
+        self.enterContext(patch.object(backend, "load_config", return_value={}))
+        self.history = self.enterContext(patch.object(backend, "list_tx_history", return_value=[self.tx]))
+        self.error = self.enterContext(patch.object(nwc_runtime, "_send_nwc_error", new_callable=AsyncMock))
+        self.success = self.enterContext(patch.object(nwc_runtime, "_send_nwc_success", new_callable=AsyncMock))
+
+    async def lookup(self, connection=None, params=None):
+        await nwc_runtime._handle_lookup_invoice_request(
+            None, self.event, self.connection if connection is None else connection,
+            self.params if params is None else params,
+        )
+
+    async def test_lookup_denied_before_any_sync_or_history_without_read_permission(self):
+        for backend_id in ("lnd-default", "phoenix-fixture"):
+            for permissions in (None, {}, *(
+                {"get_balance": False, "get_info": info, "pay_invoice": pay}
+                for info in (False, True) for pay in (False, True)
+            )):
+                with self.subTest(backend_id=backend_id, permissions=permissions):
+                    self.error.reset_mock()
+                    await self.lookup({**self.connection, "backend_id": backend_id,
+                                       "permissions": permissions})
+                    self.error.assert_awaited_once_with(None, self.event, "RESTRICTED", "lookup_invoice not allowed")
+        self.lnd_sync.assert_not_awaited()
+        self.phoenix_sync.assert_not_awaited()
+        self.bound.assert_not_called()
+        self.history.assert_not_called()
+        self.success.assert_not_awaited()
+
+    async def test_lookup_allowed_on_bound_wallet_only(self):
+        for backend_id in ("lnd-default", "phoenix-fixture"):
+            with self.subTest(backend_id=backend_id):
+                self.connection["backend_id"] = backend_id
+                self.connection["permissions"] = {"get_balance": True, "get_info": False, "pay_invoice": False}
+                self.history.reset_mock()
+                self.success.reset_mock()
+                await self.lookup()
+                self.history.assert_called_once_with(500, backend_id=backend_id)
+                self.success.assert_awaited_once()
+                args = self.success.await_args.args
+                self.assertEqual(args[:3], (None, self.event, "lookup_invoice"))
+                self.assertEqual(args[3]["payment_hash"], self.params["payment_hash"])
+                self.assertEqual(args[3]["preimage"], "44" * 32)
+        self.lnd_sync.assert_awaited_once()
+        self.phoenix_sync.assert_awaited_once()
+        self.error.assert_not_awaited()
+
+    async def test_lookup_unknown_hash_does_not_read_other_wallets(self):
+        await self.lookup(params={"payment_hash": "55" * 32})
+        self.history.assert_called_once_with(500, backend_id="lnd-default")
+        self.error.assert_awaited_once_with(None, self.event, "NOT_FOUND", "Invoice not found")
+        self.success.assert_not_awaited()
+
+    async def test_lookup_missing_hash_does_not_sync(self):
+        await self.lookup(params={})
+        self.error.assert_awaited_once_with(None, self.event, "INVALID_REQUEST", "Missing payment_hash")
+        self.lnd_sync.assert_not_awaited()
+        self.phoenix_sync.assert_not_awaited()
+        self.history.assert_not_called()
+
+    async def test_dispatch_uses_current_permission_not_stale_relay_snapshot(self):
+        current = {**self.connection, "permissions": {"get_balance": False}}
+        self.connections.return_value = [current]
+        payload = {"method": "lookup_invoice", "params": self.params}
+        with (
+            patch.object(nwc_runtime, "_get_server_privkey", return_value="fixture"),
+            patch.object(nwc_runtime, "_parse_request_payload", return_value=(payload, None)),
+        ):
+            await nwc_runtime._handle_request_event_once(None, self.connection, self.event)
+        self.error.assert_awaited_once_with(None, self.event, "RESTRICTED", "lookup_invoice not allowed")
+        self.lnd_sync.assert_not_awaited()
+        self.history.assert_not_called()
+        self.success.assert_not_awaited()
+
+    async def test_lookup_rechecks_permission_and_binding_after_async_sync(self):
+        for changes in ({"permissions": {"get_balance": False}}, {"enabled": False},
+                        {"backend_id": "other-wallet"}, {"id": "replacement"}, None):
+            with self.subTest(changes=changes):
+                self.connections.return_value = [self.connection]
+                self.error.reset_mock()
+
+                async def revoke():
+                    self.connections.return_value = ([] if changes is None else
+                                                     [{**self.connection, **changes}])
+
+                self.lnd_sync.side_effect = revoke
+                await self.lookup()
+                self.error.assert_awaited_once_with(None, self.event, "RESTRICTED", "lookup_invoice not allowed")
+        self.history.assert_not_called()
+        self.success.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

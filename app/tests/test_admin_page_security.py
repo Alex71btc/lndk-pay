@@ -111,7 +111,7 @@ class AdminPageCspTests(unittest.TestCase):
             for identifier in private_ids:
                 self.assertEqual(response.text.count(f'id="{identifier}"'), 1)
             self.assertEqual(response.text.count('/assets/shared-tools.js?rev=2'), 1)
-            self.assertEqual(response.text.count('/assets/shared-offer-tools.js?rev=3'), 1)
+            self.assertEqual(response.text.count('/assets/shared-offer-tools.js?rev=4'), 1)
 
     def test_pages_have_no_inline_event_handlers_or_javascript_urls(self):
         for page in ADMIN_PAGES:

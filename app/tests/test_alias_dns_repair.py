@@ -75,6 +75,51 @@ class AliasDnsRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verified['items'][0]['status'], 'present')
         self.assertFalse(verified['items'][0]['needs_update'])
 
+    async def test_existing_exact_record_requires_explicit_zone_binding_after_upgrade(self):
+        self.cfg['aliases']['alice']['dns_name'] = self.canonical
+        config.save_config(self.cfg)
+        self.records[self.canonical] = [{'content': 'bitcoin:?lno=lno1existing'}]
+        check = await backend._verify_published_bip353_records('aliases')
+        self.assertTrue(check['items'][0]['needs_update'])
+        self.assertTrue(check['items'][0]['repairable'])
+        self.assertNotIn('dns_zone_id', config.load_config()['aliases']['alice'])
+        result = await backend._repair_alias_dns_records(self.payload())
+        self.assertTrue(result['ok'])
+        self.upsert.assert_not_awaited()
+        self.assertEqual(config.load_config()['aliases']['alice']['dns_zone_id'], 'parent-zone')
+        check = await backend._verify_published_bip353_records('aliases')
+        self.assertFalse(check['items'][0]['needs_update'])
+
+    async def test_confirmation_only_adopts_exact_record_without_dns_write(self):
+        self.records[self.canonical] = [{'content': 'bitcoin:?lno=lno1existing'}]
+        payload = self.payload()
+        payload.confirm_only = ['alice']
+        result = await backend._repair_alias_dns_records(payload)
+        self.assertTrue(result['ok'])
+        self.upsert.assert_not_awaited()
+        self.assertEqual(config.load_config()['aliases']['alice']['dns_zone_id'], 'parent-zone')
+
+    async def test_confirmation_only_never_recreates_or_replaces_changed_dns(self):
+        payload = self.payload()
+        payload.confirm_only = ['alice']
+        for records in ([], [{'id': 'changed', 'content': 'bitcoin:?lno=lno1other'}]):
+            with self.subTest(records=records):
+                self.records[self.canonical] = records
+                result = await backend._repair_alias_dns_records(payload)
+                self.assertEqual(result['items'][0]['status'], 'conflict')
+                self.assertFalse(result['ok'])
+                self.upsert.assert_not_awaited()
+                self.assertEqual(config.load_config()['aliases'], self.cfg['aliases'])
+
+    async def test_extra_txt_payload_is_not_adopted_as_owned_publication(self):
+        self.records[self.canonical] = [{'id': 'external', 'content': 'bitcoin:?lno=lno1existing&lightning=lnbc1extra'}]
+        check = await backend._verify_published_bip353_records('aliases')
+        self.assertFalse(check['items'][0]['repairable'])
+        result = await backend._repair_alias_dns_records(self.payload())
+        self.assertFalse(result['ok'])
+        self.assertNotIn('dns_zone_id', config.load_config()['aliases']['alice'])
+        self.upsert.assert_not_awaited()
+
     async def test_different_record_is_never_overwritten(self):
         self.records[self.canonical] = [{'content': 'bitcoin:?lno=lno1someoneelse'}]
         result = await backend._repair_alias_dns_records(self.payload())
@@ -179,3 +224,32 @@ class AliasDnsRepairTests(unittest.IsolatedAsyncioTestCase):
                 await backend.repair_alias_dns_records(self.payload(), req)
             self.assertEqual(error.exception.status_code, 403)
         self.upsert.assert_not_awaited()
+
+    async def test_alias_deleted_during_dns_write_is_not_restored(self):
+        original_upsert = self.upsert.side_effect
+        async def delete_during_upsert(**kwargs):
+            result = await original_upsert(**kwargs)
+            config.mutate_runtime_config(lambda cfg: cfg.update(
+                aliases={}, retired_payment_aliases=['alice']) or True)
+            return result
+        self.upsert.side_effect = delete_during_upsert
+        result = await backend._repair_alias_dns_records(self.payload())
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['repaired'], 0)
+        saved = config.load_config()
+        self.assertEqual(saved['aliases'], {})
+        self.assertEqual(saved['retired_payment_aliases'], ['alice'])
+        self.upsert.assert_awaited_once()
+
+    async def test_dns_repair_preserves_unrelated_changes_during_provider_call(self):
+        original_upsert = self.upsert.side_effect
+        async def queue_during_upsert(**kwargs):
+            result = await original_upsert(**kwargs)
+            config.mutate_runtime_config(lambda cfg: cfg.update(pending_zaps={'new': {}}) or True)
+            return result
+        self.upsert.side_effect = queue_during_upsert
+        result = await backend._repair_alias_dns_records(self.payload())
+        self.assertTrue(result['ok'])
+        saved = config.load_config()
+        self.assertEqual(saved['pending_zaps'], {'new': {}})
+        self.assertEqual(saved['aliases']['alice']['dns_name'], self.canonical)

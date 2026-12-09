@@ -163,22 +163,26 @@
     );
     const cfResultOutput = document.getElementById("cfResultOutput");
 
-    async function deleteHistoryItem(id) {
-      await fetch(`/api/history/${id}`, {
+    async function deleteHistoryRequest(url) {
+      const send = (query = "") => fetch(url + query, {
         method: "DELETE",
-        headers: {
-          "X-CSRF-Token": getCookie("csrf_token"),
-        },
+        headers: { "X-CSRF-Token": getCookie("csrf_token") },
       });
-    }
-
-    async function clearHistoryApi() {
-      await fetch("/api/history", {
-        method: "DELETE",
-        headers: {
-          "X-CSRF-Token": getCookie("csrf_token"),
-        },
-      });
+      const detail = async response => response.status === 409
+        ? (await response.clone().json().catch(() => null))?.detail : null;
+      let response = await send();
+      let problem = await detail(response);
+      if (problem?.code === "history_dns_legacy_confirmation") {
+        if (!confirm(t("history.confirm_legacy_dns", {zone: problem.zone_name}))) return false;
+        response = await send("?confirm_legacy_dns=" + encodeURIComponent(problem.zone_id));
+        problem = await detail(response);
+      }
+      if (problem?.code === "history_dns_ownership") {
+        if (!confirm(t("history.confirm_local_only"))) return false;
+        response = await send("?delete_dns=false");
+      }
+      await readJsonOrThrow(response);
+      return true;
     }
 
     async function loadHistory() {
@@ -350,6 +354,14 @@
         meta.textContent = `${createdAt ? formatHistoryDate(createdAt) : item.timeText || ""} · ${amountText}${item.label ? " · " + item.label : ""}`;
         const backend = item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND';
         meta.textContent += ' · ' + t('history.original_backend', {backend});
+        const backendIcon = document.createElement("img");
+        backendIcon.className = "historyBackendIcon";
+        backendIcon.src = `/assets/backend-icons/${backend === 'Phoenixd' ? 'phoenixd' : 'lnd'}.svg?v=5`;
+        backendIcon.alt = "";
+        backendIcon.width = backend === 'Phoenixd' ? 18 : 28;
+        backendIcon.height = 16;
+        backendIcon.onerror = () => { backendIcon.hidden = true; };
+        meta.prepend(backendIcon);
         const offer = document.createElement("div");
         offer.className = "mono copyable";
         offer.title = t("hint.tap_copy");
@@ -396,17 +408,9 @@
               }
 
               try {
-                const response = await fetch(
+                if (!await deleteHistoryRequest(
                   `/api/history-bip353/${encodeURIComponent(alias.history_id)}/${encodeURIComponent(alias.alias)}`,
-                  {
-                    method: "DELETE",
-                    headers: {
-                      "X-CSRF-Token": getCookie("csrf_token"),
-                    },
-                  },
-                );
-
-                const data = await readJsonOrThrow(response);
+                )) return;
 
                 await renderHistory();
 
@@ -494,10 +498,13 @@
         delBtn.type = "button";
         delBtn.textContent = t("history.delete");
         delBtn.addEventListener("click", async () => {
-          await deleteHistoryItem(item.id);
-          await renderHistory();
-
-          setStatus(t("toast.history_deleted"));
+          try {
+            if (!await deleteHistoryRequest(`/api/history/${encodeURIComponent(item.id)}`)) return;
+            await renderHistory();
+            setStatus(t("toast.history_deleted"));
+          } catch (error) {
+            showErrorDetail(errorToMessage(error), error.liquidity);
+          }
         });
         actions.append(usePayBtn, useQrBtn, copyBtn, publishBtn, delBtn);
         wrap.append(meta, offer, bip353Box, actions);
@@ -508,9 +515,13 @@
     document
       .getElementById("clearHistoryBtn")
       ?.addEventListener("click", async () => {
-        await clearHistoryApi();
-        await renderHistory();
-        setStatus(t("toast.history_cleared"));
+        try {
+          if (!await deleteHistoryRequest("/api/history")) return;
+          await renderHistory();
+          setStatus(t("toast.history_cleared"));
+        } catch (error) {
+          showErrorDetail(errorToMessage(error), error.liquidity);
+        }
       });
 
     verifyHistoryDnsBtn?.addEventListener(

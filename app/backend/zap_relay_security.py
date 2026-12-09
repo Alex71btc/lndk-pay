@@ -58,6 +58,9 @@ async def connect_public_zap_relay(
         "port": uri.port,
         "open_timeout": open_timeout,
         "close_timeout": close_timeout,
+        # Only small ACK/NOTICE frames are required, not subscriptions.
+        "max_size": 64 * 1024,
+        "max_queue": 4,
     }
 
     if uri.secure:

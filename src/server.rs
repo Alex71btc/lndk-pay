@@ -62,7 +62,7 @@ impl Offers for LNDKServer {
         &self,
         request: Request<PayOfferRequest>,
     ) -> Result<Response<PayOfferResponse>, Status> {
-        log::info!("Received a request: {:?}", request.get_ref());
+        log::info!("Received PayOffer request.");
 
         let metadata = request.metadata();
         let macaroon = check_auth_metadata(metadata)?;
@@ -101,10 +101,7 @@ impl Offers for LNDKServer {
         };
 
         let payment = self.offer_handler.pay_offer(cfg).await?;
-        log::info!(
-            "Payment succeeded with preimage: {}",
-            payment.payment_preimage
-        );
+        log::info!("Offer payment succeeded.");
 
         let reply = PayOfferResponse {
             payment_preimage: payment.payment_preimage,
@@ -117,7 +114,7 @@ impl Offers for LNDKServer {
         &self,
         request: Request<DecodeInvoiceRequest>,
     ) -> Result<Response<Bolt12InvoiceContents>, Status> {
-        log::info!("Received a request: {:?}", request.get_ref());
+        log::info!("Received DecodeInvoice request.");
 
         let invoice_string: Bolt12InvoiceString = request.get_ref().invoice.clone().into();
         let invoice = Bolt12Invoice::try_from(invoice_string)?;
@@ -130,7 +127,7 @@ impl Offers for LNDKServer {
         &self,
         request: Request<GetInvoiceRequest>,
     ) -> Result<Response<GetInvoiceResponse>, Status> {
-        log::info!("Received a request: {:?}", request.get_ref());
+        log::info!("Received GetInvoice request.");
 
         let metadata = request.metadata();
         let macaroon = check_auth_metadata(metadata)?;
@@ -189,7 +186,7 @@ impl Offers for LNDKServer {
         &self,
         request: Request<PayInvoiceRequest>,
     ) -> Result<Response<PayInvoiceResponse>, Status> {
-        log::info!("Received a request: {:?}", request.get_ref());
+        log::info!("Received PayInvoice request.");
 
         let metadata = request.metadata();
         let macaroon = check_auth_metadata(metadata)?;
@@ -270,7 +267,7 @@ impl Offers for LNDKServer {
         &self,
         request: Request<CreateOfferRequest>,
     ) -> Result<Response<CreateOfferResponse>, Status> {
-        log::info!("Received a request: {:?}", request.get_ref());
+        log::info!("Received CreateOffer request.");
 
         let metadata = request.metadata();
         let macaroon = check_auth_metadata(metadata)?;

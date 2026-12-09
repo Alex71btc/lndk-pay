@@ -35,7 +35,10 @@ class LndkSupervisorTests(unittest.IsolatedAsyncioTestCase):
             start.assert_not_awaited()
             enabled.return_value = True
             await supervisor.reconcile()
-            start.assert_awaited_once_with("lndk")
+            start.assert_awaited_once_with(
+                "lndk", stdout=lndk_supervisor.asyncio.subprocess.DEVNULL,
+                stderr=lndk_supervisor.asyncio.subprocess.DEVNULL,
+            )
             enabled.return_value = False
             await supervisor.reconcile()
             process.terminate.assert_called_once()

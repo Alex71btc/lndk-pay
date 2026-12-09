@@ -4,14 +4,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from backend import app as backend
+from backend import app as backend, ui_password
 from test_cookie_policy import request, parse_cookies, NAMES
 
 
 class UiCookieSecurityTests(unittest.TestCase):
     def setUp(self):
         self.password = 'owner-test-password'
-        self.password_hash = backend._hash_password(self.password)
+        self.password_hash = ui_password.create_ui_password_hash(self.password)
         self.enterContext(patch.multiple(
             backend, PAY_UI_PASSWORD='', PAY_UI_COOKIE_SECURE=False,
             _TRUSTED_PROXIES=frozenset({'127.0.0.2'}), _TRUSTED_SCHEME_PROXIES=frozenset(),

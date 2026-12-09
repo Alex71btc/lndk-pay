@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import subprocess
@@ -10,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend import app as backend, config
+from backend import app as backend, config, ui_password
 
 APP = Path(__file__).resolve().parents[1]
 INITIAL_PASSWORD = "test-initial-password"
@@ -58,9 +57,9 @@ class InitialUiPasswordTests(unittest.TestCase):
         assert ready.exists()
         assert INITIAL_PASSWORD not in result.stdout + result.stderr
         assert INITIAL_PASSWORD not in config_path.read_text()
-        assert json.loads(config_path.read_text())["ui_password_hash"] == hashlib.sha256(
-            INITIAL_PASSWORD.encode()
-        ).hexdigest()
+        encoded = json.loads(config_path.read_text())["ui_password_hash"]
+        assert ui_password.is_argon_hash(encoded)
+        assert ui_password.verify_ui_password(INITIAL_PASSWORD, encoded)
 
         self.enterContext(patch.object(config, "CONFIG_PATH", str(config_path)))
         self.enterContext(patch.multiple(backend, PAY_UI_PASSWORD="", PAY_SESSIONS={}, NWC_SESSIONS={}))
@@ -210,7 +209,10 @@ class InitialUiPasswordTests(unittest.TestCase):
         result = self.run_entrypoint(BOLT12_PAY_INITIAL_PASSWORD=INITIAL_PASSWORD, PAY_UI_PASSWORD="legacy-password")
         assert result.returncode == 0, result.stderr
         assert ready.exists()
-        assert json.loads(config_path.read_text())["ui_password_hash"] == config.hash_ui_password("legacy-password")
+        encoded = json.loads(config_path.read_text())["ui_password_hash"]
+        assert ui_password.is_argon_hash(encoded)
+        assert ui_password.verify_ui_password("legacy-password", encoded)
+        assert not ui_password.verify_ui_password(INITIAL_PASSWORD, encoded)
 
     def test_explicit_empty_password_stops_startup(self):
         ready = self.ready

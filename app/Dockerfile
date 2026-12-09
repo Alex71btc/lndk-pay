@@ -1,11 +1,13 @@
-ARG LNDK_IMAGE=alex71btc/lndk:bolt12-pay-0.3.16-multiarch@sha256:8fee8bd094d7a3e59f596ce978097655ef820a88971aad52d6aac931c1894fb6
+ARG LNDK_IMAGE=alex71btc/lndk:bolt12-pay-0.4.3-multiarch@sha256:d6d032f646ed3296017b1456dba121017fbff61168c64e4ced2d894c1ed463aa
 FROM ${LNDK_IMAGE} AS lndkstage
 
 FROM python:3.12-slim
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update -o Acquire::Retries=2 -o APT::Update::Error-Mode=any && \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends \
     pkg-config \
     build-essential \
     libsecp256k1-dev \
@@ -16,6 +18,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libtool \
     && rm -rf /var/lib/apt/lists/*
 
+
+
+# Require the audited minimum glibc security revision or newer.
+RUN dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge '2.41-12+deb13u6'
 
 COPY --from=lndkstage /usr/local/bin/lndk /usr/local/bin/lndk
 COPY --from=lndkstage /usr/local/bin/lndk-cli /usr/local/bin/lndk-cli
