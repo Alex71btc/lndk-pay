@@ -849,6 +849,20 @@ def save_tx_history_item(item: dict):
                 item.get("backend_id", "lnd-default"),
             ),
         )
+    _retain_history_fiat(item)
+
+
+def _retain_history_fiat(item):
+    # Provider I/O is never part of recording a payment. An optional local
+    # quote write happens after the payment record has already committed.
+    if item.get('status') == 'settled':
+        from backend.wallet_fiat_history import capture_current
+        try:
+            with _db_conn() as conn:
+                capture_current(conn, item)
+        except sqlite3.Error:
+            pass
+
 
 def _log_tx(
     *,
@@ -1955,6 +1969,7 @@ class PayAddressRequest(BaseModel):
 
 
 class ResolvePayAddressRequest(BaseModel):
+    payment_method: Literal["auto", "bolt12", "lnurl"] = "auto"
     backend_id: Optional[str] = None
     amount_sat: Optional[int] = Field(default=None, ge=1)
     payer_note: Optional[str] = Field(default=None, max_length=300)
@@ -3629,7 +3644,7 @@ def _lnd_rpc_error(data):
 def _finish_lnd_submission(payment_hash, status, evidence, *, fee_sat=None, amount_sat=None):
     """Update only the pending outgoing LND row, preserving app metadata."""
     with _db_conn() as conn:
-        return conn.execute(
+        changed = conn.execute(
             """UPDATE tx_history SET status=?, raw_json=?, fee_sat=COALESCE(?, fee_sat),
                amount_sat=COALESCE(?, amount_sat), settled_at=?
                WHERE backend_id=? AND direction='outgoing' AND payment_hash=? AND status='pending'""",
@@ -3637,6 +3652,20 @@ def _finish_lnd_submission(payment_hash, status, evidence, *, fee_sat=None, amou
              str(int(time.time())) if status == "settled" else None,
              lightning_backends.LND_ID, payment_hash),
         ).rowcount
+
+    if changed and status == 'settled':
+        # Observe the existing lifecycle result for fiat only; its state update
+        # and return value are unchanged, and an enrichment failure is harmless.
+        try:
+            with _db_conn() as conn:
+                row = conn.execute("""SELECT * FROM tx_history WHERE backend_id=?
+                    AND direction='outgoing' AND payment_hash=?""",
+                    (lightning_backends.LND_ID, payment_hash)).fetchone()
+            if row:
+                _retain_history_fiat(_decode_history_row(row))
+        except sqlite3.Error:
+            pass
+    return changed
 
 
 def _lnd_amount_field(data, name):
@@ -3819,18 +3848,7 @@ async def _resolve_lnurl_invoice(
 
     invoice_resp = await lnurl_egress.get(callback, timeout=REQUEST_TIMEOUT, params=params)
 
-    try:
-        invoice_data = invoice_resp.json()
-    except Exception:
-        lnurl_pay.reject('invalid')
-
-    if invoice_resp.status_code >= 400:
-        raise HTTPException(status_code=502, detail="LNURL callback returned an HTTP error")
-
-    if not isinstance(invoice_data, dict):
-        lnurl_pay.reject('invalid')
-    if invoice_data.get("status") == "ERROR":
-        raise HTTPException(status_code=400, detail="LNURL service rejected the callback request")
+    invoice_data = lnurl_pay.callback_invoice_response(invoice_resp)
 
     payment_request = invoice_data.get("pr")
     if not payment_request:
@@ -3973,18 +3991,7 @@ async def _resolve_lnurl_bech32_invoice(
 
     invoice_resp = await lnurl_egress.get(callback, timeout=REQUEST_TIMEOUT, params=params)
 
-    try:
-        invoice_data = invoice_resp.json()
-    except Exception:
-        lnurl_pay.reject('invalid')
-
-    if invoice_resp.status_code >= 400:
-        raise HTTPException(status_code=502, detail="LNURL callback returned an HTTP error")
-
-    if not isinstance(invoice_data, dict):
-        lnurl_pay.reject('invalid')
-    if invoice_data.get("status") == "ERROR":
-        raise HTTPException(status_code=400, detail="LNURL service rejected the callback request")
+    invoice_data = lnurl_pay.callback_invoice_response(invoice_resp)
 
     payment_request = invoice_data.get("pr")
     if not payment_request:
@@ -7142,7 +7149,7 @@ def _payment_resolution_error(exc: Exception) -> str:
     return str(exc) or type(exc).__name__
 
 
-async def _resolve_pay_address_methods(target: str, *, allow_unsigned=False) -> dict[str, Any]:
+async def _resolve_pay_address_methods(target: str, *, allow_unsigned=False, payment_method="auto") -> dict[str, Any]:
     """Probe BIP353 and LNURL without creating an invoice or paying either path."""
     clean_target = target.strip()
 
@@ -7209,7 +7216,14 @@ async def _resolve_pay_address_methods(target: str, *, allow_unsigned=False) -> 
                 "error": _payment_resolution_error(exc),
             }
 
-    bolt12, lnurl = await asyncio.gather(probe_bolt12(), probe_lnurl())
+    if payment_method == "lnurl":
+        bolt12 = {"available": False, "resolved_offer": "", "error": "", "attempted": False}
+        lnurl = await probe_lnurl()
+    elif payment_method == "bolt12":
+        bolt12 = await probe_bolt12()
+        lnurl = {"available": False, "error": "", "attempted": False}
+    else:
+        bolt12, lnurl = await asyncio.gather(probe_bolt12(), probe_lnurl())
     available_methods = [
         method
         for method, result in (("bolt12", bolt12), ("lnurl", lnurl))
@@ -7234,7 +7248,8 @@ async def resolve_pay_address(
     if payload.amount_sat is not None:
         _require_csrf(request)
         lightning_backends.selected(cfg, payload.backend_id)
-    result = await _resolve_pay_address_methods(payload.target, allow_unsigned=_allow_unsigned_bip353(cfg))
+    result = await _resolve_pay_address_methods(payload.target, allow_unsigned=_allow_unsigned_bip353(cfg),
+                                                payment_method=payload.payment_method)
     bolt12 = result["bolt12"]
     if bolt12.get("requires_unsigned_confirmation") and payload.amount_sat is not None:
         fresh = load_config()
@@ -13052,12 +13067,17 @@ async def api_export_tx_history_http(
     since: int | None = Query(default=None, ge=0),
     before: int | None = Query(default=None, ge=0),
     include_transfers: bool = False,
+    currency: str | None = Query(default=None, pattern='^[a-z]{3}$'),
+    provider: str = Query(default='kraken', pattern='^(kraken|coinbase|coingecko|auto)$'),
 ):
     require_pay_auth(request)
+    from backend.wallet_rates import FIAT
+    if currency is not None and currency not in FIAT:
+        raise HTTPException(400, 'Unsupported fiat currency')
     if since is not None and before is not None and since >= before:
         raise HTTPException(422, "Invalid activity date range")
     if not include_transfers:
-        return await asyncio.to_thread(_export_history_response, wallet, since, before)
+        return await asyncio.to_thread(_export_history_response, wallet, since, before, currency=currency, provider=provider)
 
     transfers, partial, unavailable = await _combined_activity_transfers(
         wallet=wallet,
@@ -13066,7 +13086,7 @@ async def api_export_tx_history_http(
 
     return await asyncio.to_thread(
         _export_history_response, wallet, since, before, transfers=transfers,
-        include_transfers=True,
+        include_transfers=True, currency=currency, provider=provider,
         transfers_partial=partial,
         transfers_unavailable=unavailable,
     )
@@ -13096,6 +13116,7 @@ def _tx_history_csv_response(
     include_transfers=False,
     transfers_partial=False,
     transfers_unavailable=False,
+    currency=None, provider='kraken',
 ):
     csv_file = StringIO(newline="")
     writer = csv.writer(csv_file)
@@ -13109,6 +13130,13 @@ def _tx_history_csv_response(
             "entry_type", "onchain_txid", "amount_basis",
             "history_partial",
         ])
+    if currency:
+        columns.extend(['fiat_currency', 'fiat_day_utc', 'fiat_historical_value',
+            'fiat_historical_rate', 'fiat_historical_source', 'fiat_rate_basis',
+            'fiat_reference_at_utc', 'fiat_interval_seconds', 'fiat_time_basis',
+            'fiat_historical_status', 'fiat_upgraded_from_json', 'fiat_transaction_at_utc'])
+        from backend.wallet_fiat_history import HistoricalRates
+        history_rates = HistoricalRates(app.state.wallet_service.rates)
     writer.writerow(columns)
 
     for item in items:
@@ -13149,6 +13177,21 @@ def _tx_history_csv_response(
                 item.get("history_partial", "") if transfer else "",
             ])
 
+        if currency:
+            transfer = item.get('type') == 'transfer'
+            valued = dict(item.get('onchain') or {}) if transfer else dict(item)
+            if transfer:
+                valued.update(backend_id=backend_id, network=item.get('network'))
+            history_rates.annotate_cached(valued, currency, provider, onchain=transfer)
+            quote = valued['fiat']
+            ref = quote.get('reference_at')
+            row.extend([quote.get('currency'), quote.get('day'), quote.get('value'),
+                quote.get('rate'), quote.get('source'), quote.get('basis'),
+                datetime.fromtimestamp(ref, timezone.utc).isoformat() if ref else '',
+                quote.get('interval_seconds'), quote.get('time_basis'),
+                'available' if quote['value'] is not None else 'pending' if quote['pending'] else 'unavailable',
+                json.dumps(quote['upgraded_from'], separators=(',', ':')) if quote.get('upgraded_from') else '',
+                datetime.fromtimestamp(quote['transaction_at'], timezone.utc).isoformat() if quote.get('transaction_at') else ''])
         writer.writerow(row)
 
     return Response(

@@ -2,6 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.4]
+
+### Historical fiat accuracy
+
+- More accurate historical fiat valuations for Lightning and
+  on-chain transactions.
+- Preserve suitable cached spot prices close to transaction time.
+- Use historical minute and hourly references where available,
+  with transparent daily fallback.
+- Prefer actual payment settlement times over creation times.
+- Persist historical price references across restarts.
+- Simplified historical fiat display with expandable rate details.
+- Improved Lightning and on-chain CSV exports with historical
+  price references and provenance.
+- Missing historical rates remain unavailable rather than being
+  replaced with current prices.
+
+### Lightning address compatibility
+
+- Restore straightforward LNURL payments without unnecessary
+  BIP353 verification prompts.
+- Show the payment method selection dialog when both BOLT12
+  and LNURL are available.
+- Improve payment target discovery and prevent stale selections
+  from being submitted.
+- Fix LNURL connectivity with IPv4-mapped public IPv6 addresses.
+- Improve LNURL callback error reporting.
+- Fix LND payment hash encoding in NWC invoice responses,
+  improving interoperability with LaWallet and other NWC clients.
+
+### Security and compatibility
+
+- Preserve strict DNSSEC validation for BIP353 payments.
+- Preserve public-address validation, HTTPS protection and
+  BOLT11 invoice integrity checks.
+- No automatic fallback after a failed explicitly selected
+  BIP353 payment.
+- Existing wallet connections, addresses, settings and
+  transaction history remain compatible.
+- Android Companion remains at version 1.2.2.
+- Existing LNDK runtime remains unchanged.
+
 ## [0.4.3]
 
 ### Important upgrade notice — BIP353 and DNSSEC

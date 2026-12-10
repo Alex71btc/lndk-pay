@@ -23,6 +23,30 @@ def reject(reason):
     raise PaymentRejected(400, {'code': 'lnurl_invoice_' + reason, 'message': messages[reason]}) from None
 
 
+def callback_invoice_response(response):
+    """Keep remote callback errors distinct from local BOLT11 integrity errors."""
+    try:
+        data = response.json()
+    except (ValueError, TypeError):
+        data = None
+    failed = response.status_code >= 400 or (isinstance(data, dict) and
+        (str(data.get('status') or '').upper() == 'ERROR' or data.get('success') is False))
+    if failed:
+        error = data.get('error') if isinstance(data, dict) else None
+        message = error.get('message') if isinstance(error, dict) else None
+        inconsistent = message == 'Wallet returned inconsistent payment hashes'
+        raise PaymentRejected(502, {
+            'code': 'lnurl_service_invoice_hash' if inconsistent else 'lnurl_callback_http' if response.status_code >= 400 else 'lnurl_service_rejected',
+            'http_status': response.status_code,
+            'message': ('The receiving wallet returned inconsistent payment hashes. Payment was not sent.'
+                        if inconsistent else f'LNURL callback returned HTTP {response.status_code}. Payment was not sent.'
+                        if response.status_code >= 400 else 'LNURL service rejected the invoice request. Payment was not sent.'),
+        })
+    if not isinstance(data, dict) or not data.get('pr'):
+        reject('invalid')
+    return data
+
+
 def _check_encoding(payment_request):
     """Reject ambiguities/truncation hidden by bolt11 2.0.0's decoder."""
     hrp, words = bech32_decode(payment_request)

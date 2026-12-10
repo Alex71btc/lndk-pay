@@ -38,6 +38,8 @@ def init_db(conn):
         provider TEXT NOT NULL, currency TEXT NOT NULL, day TEXT NOT NULL,
         rate TEXT, fetched_at INTEGER NOT NULL, basis TEXT NOT NULL,
         PRIMARY KEY(provider, currency, day))''')
+    from backend.wallet_fiat_history import init_db as init_history_db
+    init_history_db(conn)
     # Attribute old quotes to their actual source; never relabel them as Kraken.
     conn.execute('''INSERT OR IGNORE INTO wallet_provider_rates
         SELECT 'coingecko',currency,day,rate,fetched_at,
@@ -164,7 +166,7 @@ class RateCache:
                 return {**result, 'requested_provider': provider, 'fallback': source != order[0]}
         return None
 
-    async def get_from(self, provider, currency, day):
+    async def get_from(self, provider, currency, day, *, _budget=None):
         async with LOCK:
             with self.db_conn() as conn:
                 row = conn.execute('SELECT * FROM wallet_provider_rates WHERE provider=? AND currency=? AND day=?', (provider, currency, day)).fetchone()
@@ -175,7 +177,14 @@ class RateCache:
             if cooldown and int(cooldown['value']) > time.time():
                 return None
             try:
-                prices, basis = await self.prices(provider, currency, day)
+                if _budget is None:
+                    prices, basis = await self.prices(provider, currency, day)
+                else:
+                    from backend.wallet_fiat_history import BudgetExhausted
+                    try:
+                        prices, basis = await _budget.request(lambda: self.prices(provider, currency, day))
+                    except BudgetExhausted:
+                        return self.public(row)
                 now = int(time.time())
                 # Historical responses contain all currencies: store them together.
                 values = []
@@ -205,38 +214,22 @@ class RateCache:
         return {**dict(row), 'source': PROVIDERS[row['provider']]} if row and row['rate'] is not None else None
 
     async def annotate(self, items, currency, provider='coingecko', *, fallback=False, onchain=False, budget=4):
-        order = provider_order(provider, fallback)
-        timestamp = lambda item: item.get('timestamp') if onchain else item.get('settled_at') or item.get('created_at')
-        eligible = lambda item: item.get('status') not in {'failed','conflicted','cancelled','replaced'} if onchain else item.get('status') == 'settled'
-        days = {utc_day(timestamp(item)) for item in items if eligible(item)} - {None}
-        rates, pending = {}, set()
-        for day in sorted(days, reverse=True):
-            with self.db_conn() as conn:
-                marks = ','.join('?' for _ in order)
-                cached = conn.execute('SELECT * FROM wallet_provider_rates WHERE provider IN (' + marks + ') AND currency=? AND day=?', (*order, currency, day)).fetchone()
-            if not cached and budget <= 0:
-                pending.add(day)
-                continue
-            if not cached:
-                budget -= 1
-            rates[day] = await self.get(currency, day, provider, fallback=fallback)
-        for item in items:
-            day = utc_day(timestamp(item))
-            rate = rates.get(day) if eligible(item) else None
-            item['fiat'] = {'currency': currency.upper(), 'day': day, 'value': None, 'pending': day in pending}
-            if rate:
-                value = Decimal(int(item.get('amount_sat') or 0)) * Decimal(rate['rate']) / Decimal(100_000_000)
-                item['fiat'].update(value=str(value.quantize(Decimal('.00000001'), rounding=ROUND_HALF_UP)),
-                    rate=rate['rate'], source=rate['source'], provider=rate['provider'], basis=rate['basis'], fallback=rate['fallback'])
-        return items
+        from backend.wallet_fiat_history import HistoricalRates
+        return await HistoricalRates(self).annotate(items, currency, provider, fallback, onchain, budget)
 
-    async def annotate_onchain(self, items, currency, provider='kraken', *, budget=4):
-        """Same daily references as Lightning; compare the unchanged reported sat amount.
+    async def annotate_onchain(self, items, currency, provider='kraken', *, budget=4, cached_only=False):
+        """Same time references as Lightning; compare the unchanged reported sat amount.
 
         LND reports net wallet change; Phoenixd may report recipient value. Keep
         those bases and fees explicit rather than inventing comparable gross values.
         """
-        await self.annotate(items, currency, provider, fallback=True, onchain=True, budget=budget)
+        if cached_only:
+            from backend.wallet_fiat_history import HistoricalRates
+            history = HistoricalRates(self)
+            for item in items:
+                history.annotate_cached(item, currency, provider, onchain=True)
+        else:
+            await self.annotate(items, currency, provider, fallback=True, onchain=True, budget=budget)
         current = await self.get(currency, provider=provider, fallback=True)
         for item in items:
             value = item['fiat']

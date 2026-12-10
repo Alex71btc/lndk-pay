@@ -20,7 +20,8 @@ def database():
     # Read the exact CREATE TABLE statements from current production sources.
     # This keeps the scope audit effective even when optional dependencies are absent.
     for name in ('app', 'wallet', 'wallet_acceleration', 'wallet_explorer',
-                 'wallet_notifications', 'wallet_tls', 'wallet_rates', 'companion_push', 'nwc_budget'):
+                 'wallet_notifications', 'wallet_tls', 'wallet_rates', 'wallet_fiat_history',
+                 'companion_push', 'nwc_budget'):
         source = ast.parse((APP / 'backend' / (name + '.py')).read_text())
         for node in ast.walk(source):
             if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
@@ -43,6 +44,12 @@ def database():
 
 
 def fill(conn, backend_id, suffix):
+    conn.execute('''INSERT OR IGNORE INTO wallet_historical_quotes
+        (id,provider,currency,reference_at,interval_seconds,rate,basis,fetched_at)
+        VALUES (1,'kraken','eur',1000,60,'45000','minute_close',1000)''')
+    conn.execute('''INSERT INTO wallet_fiat_references
+        (reference_key,quote_id,previous_quote_id,backend_id)
+        VALUES (?,1,NULL,?)''', ('fiat-' + suffix, backend_id))
     w = 'wallet-' + suffix
     conn.execute('INSERT INTO tx_history(payment_hash,direction,type,amount_sat,status,backend_id) VALUES (?,?,?,?,?,?)',
                  (suffix, 'outgoing', 'payment', 21, 'settled', backend_id))
@@ -107,6 +114,30 @@ class PrivacyCleanupTests(unittest.TestCase):
         cleanup.purge_database(self.conn,PHOENIX)
         self.assertFalse(any(cleanup.inspect_database(self.conn,PHOENIX).values()))
         self.assertEqual(before,self.scoped_snapshot(LND))
+
+    def test_historical_fiat_cleanup_preserves_shared_quotes(self):
+        for removed, retained in ((LND, PHOENIX), (PHOENIX, LND)):
+            with self.subTest(removed=removed):
+                with closing(database()) as conn:
+                    fill(conn, LND, 'lnd')
+                    fill(conn, PHOENIX, 'phoenix')
+                    counts = cleanup.purge_database(conn, removed)
+                    self.assertEqual(counts['wallet_fiat_references'], 1)
+                    self.assertEqual(conn.execute(
+                        'SELECT backend_id FROM wallet_fiat_references'
+                    ).fetchall(), [(retained,)])
+                    self.assertEqual(conn.execute(
+                        'SELECT count(*) FROM wallet_historical_quotes'
+                    ).fetchone()[0], 1)
+
+    def test_unknown_fiat_ownership_blocks_cleanup(self):
+        self.conn.execute(
+            "UPDATE wallet_fiat_references SET backend_id='unclassified'")
+        self.conn.commit()
+        before = self.snapshot()
+        with self.assertRaises(cleanup.CleanupBlocked):
+            cleanup.purge_database(self.conn, LND)
+        self.assertEqual(before, self.snapshot())
 
     def test_pending_payment_blocks_all_deletion(self):
         self.conn.execute("UPDATE tx_history SET status='pending' WHERE backend_id=?",(LND,))

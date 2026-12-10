@@ -1207,6 +1207,9 @@ class WalletRateTests(unittest.IsolatedAsyncioTestCase):
         self.conn=conn
         with conn() as connection: wallet_rates.init_db(connection)
         self.cache=wallet_rates.RateCache(conn)
+        # These contracts exercise legacy daily/spot providers. Intraday response
+        # parsing, selection and real request budgets have their own WP1 suite.
+        self.enterContext(patch('backend.wallet_fiat_history.HistoricalRates.window', new_callable=AsyncMock))
 
     async def test_current_and_historical_prices_are_separate_and_cache_by_currency_day(self):
         fetch=AsyncMock(side_effect=lambda path,params: {'bitcoin':{'eur':60000}} if path=='simple/price' else {'market_data':{'current_price':{'eur':30000,'usd':40000}}})

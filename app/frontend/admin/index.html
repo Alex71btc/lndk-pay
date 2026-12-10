@@ -3935,6 +3935,8 @@
         }
 
         updatePayUiForInput();
+        payOfferInput.dataset.bip353Target = entryButton.dataset.contactType === "bip353"
+          ? normalizePaymentInput(value) : "";
         closeContactsModal();
 
         payOfferInput.dispatchEvent(new Event("input", {
@@ -4491,6 +4493,7 @@
                         type="button"
                         class="secondary contactEntryBtn"
                         data-contact-value="${escapeContactHtml(entry.identifier)}"
+                        data-contact-type="${escapeContactHtml(type)}"
                         style="
                           width: 100%;
                           display: flex;
@@ -5726,6 +5729,10 @@
         const rawInput = payOfferInput.value.trim();
         const kind = detectPaymentType(rawInput);
 
+        if (payOfferInput.dataset.bip353Target !== normalizePaymentInput(rawInput)) {
+          delete payOfferInput.dataset.bip353Target;
+        }
+
         // Default-Zustand
         payAmountInput.disabled = false;
         setPlaceholder(payAmountInput, "ph.amount");
@@ -6951,6 +6958,11 @@
         button.disabled = true;
         try {
           params.set("include_transfers", "true");
+          const fiatSelection = window.Bolt12Wallet?.fiatSelection?.();
+          if (fiatSelection) {
+            params.set("currency", fiatSelection.currency);
+            params.set("provider", fiatSelection.provider);
+          }
           const response = await fetch("/api/tx-history/export.csv?" + params, {
             credentials: "same-origin",
             cache: "no-store",
@@ -7106,6 +7118,9 @@
               timeout: window.__t('payment_error.timeout'),
               incorrect_details: window.__t('payment_error.incorrect_details'),
               lnd_unavailable: window.__t('payment_error.lnd_unavailable'),
+              lnurl_callback_http: window.__t('payment_error.lnurl_callback_http', {status:data.detail.http_status}),
+              lnurl_service_invoice_hash: window.__t('payment_error.lnurl_service_invoice_hash'),
+              lnurl_service_rejected: window.__t('payment_error.lnurl_service_rejected'),
               lnurl_invoice_invalid: window.__t('payment_error.lnurl_invoice_invalid'),
               lnurl_invoice_amount: window.__t('payment_error.lnurl_invoice_amount'),
               lnurl_invoice_metadata: window.__t('payment_error.lnurl_invoice_metadata'),
@@ -7234,6 +7249,11 @@
           : "";
       }
 
+      function selectedAddressPaymentMethod() {
+        return payOfferInput.dataset?.bip353Target === normalizePaymentInput(payOfferInput.value)
+          ? "bolt12" : "auto";
+      }
+
       let payPreviewData = null;
 
       function resetPayUiState() {
@@ -7258,7 +7278,7 @@
       }
 
       function suggestPayAmount(data) {
-        if (payAmountInput.value.trim() || payAmountInput.disabled) return;
+        if (payAmountInput.value.trim() || payAmountInput.disabled || data?.discovery_pending) return;
         const offerAmount = Number(data?.suggested_amount_sat || 0);
         const lnurlFixed = Number(data?.min_sat) > 0 && Number(data.min_sat) === Number(data?.max_sat)
           ? Number(data.min_sat) : 0;
@@ -7349,10 +7369,12 @@
         const rawInput = payOfferInput.value.trim();
         const kind = detectPaymentType(rawInput);
         const requestId = ++payPreviewRequestId;
+        const addressMethod = selectedAddressPaymentMethod();
 
         const inputIsCurrent = () =>
           requestId === payPreviewRequestId &&
-          payOfferInput.value.trim() === rawInput;
+          payOfferInput.value.trim() === rawInput &&
+          (kind !== "ambiguous_address" || selectedAddressPaymentMethod() === addressMethod);
 
         resetPayUiState();
 
@@ -7391,46 +7413,50 @@
         }
 
         if (kind === "ambiguous_address") {
-          try {
-            const response = await fetch("/api/resolve-pay-address", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ target: rawInput }),
-            });
-
-            const resolution = await readJsonOrThrow(response);
+          // LNURL renders immediately. Optional BIP353 discovery only adds a
+          // real available route; its absence/error never becomes an LNURL warning.
+          const discovery = {bolt12:null, lnurl:null, pending:true, lnurlPending:addressMethod !== "bolt12"};
+          const renderAddress = () => {
             if (!inputIsCurrent()) return;
-            const bolt12Available = Boolean(resolution?.bolt12?.available);
-            const lnurl = resolution?.lnurl || {};
-
-            if (lnurl.available) {
-              renderLoadedPayPreview({
-                kind: "lightning_address",
-                titleKey: "history.lightning_address",
-                description: lnurl.description || "",
-                image_data_url: lnurl.image_data_url || "",
-                comment_allowed: lnurl.comment_allowed || 0,
-                min_sat: lnurl.min_sat || 0,
-                max_sat: lnurl.max_sat || 0,
-                show_bolt12_badge: bolt12Available,
-                address_target: normalizePaymentInput(rawInput),
-                lnurl_only_unavailable: !bolt12Available &&
-                  resolution?.bolt12?.error_code === "bip353_unavailable",
-                minimum_amount_msat: resolution?.bolt12?.minimum_amount_msat,
-                suggested_amount_sat: resolution?.bolt12?.suggested_amount_sat,
+            const bolt12 = discovery.bolt12;
+            const common = {address_target:normalizePaymentInput(rawInput),
+              address_discovery:discovery, discovery_pending:discovery.pending || discovery.lnurlPending,
+              minimum_amount_msat:bolt12?.available ? bolt12.minimum_amount_msat : undefined,
+              suggested_amount_sat:bolt12?.available ? bolt12.suggested_amount_sat : undefined};
+            if (discovery.lnurl) renderLoadedPayPreview({...discovery.lnurl, ...common,
+              show_bolt12_badge:bolt12?.available === true});
+            else if (bolt12?.available) renderLoadedPayPreview({...common,
+              kind:"bolt12", titleKey:"pay.preview.bolt12_address", description:"",
+              image_data_url:"", show_bolt12_badge:false});
+          };
+          const discoverBolt12 = async () => {
+            try {
+              const response = await fetch("/api/resolve-pay-address", {
+                method:"POST", headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({target:rawInput, payment_method:"bolt12"}),
               });
-            } else if (bolt12Available) {
-              renderLoadedPayPreview({
-                kind: "bolt12",
-                minimum_amount_msat: resolution?.bolt12?.minimum_amount_msat,
-                suggested_amount_sat: resolution?.bolt12?.suggested_amount_sat,
-                titleKey: "pay.preview.bolt12_address",
-                description: "",
-                image_data_url: "",
-                show_bolt12_badge: false,
-              });
+              const resolution = await readJsonOrThrow(response);
+              discovery.bolt12 = resolution?.bolt12 || null;
+            } catch {} finally {
+              discovery.pending = false;
+              renderAddress();
             }
-          } catch {}
+          };
+          if (addressMethod === "bolt12") {
+            await discoverBolt12();
+          } else {
+            void discoverBolt12();
+            try {
+              const response = await fetch("/api/preview-pay-target", {
+                method:"POST", headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({target:rawInput}),
+              });
+              discovery.lnurl = await readJsonOrThrow(response);
+            } catch {} finally {
+              discovery.lnurlPending = false;
+              renderAddress();
+            }
+          }
           return;
         }
 
@@ -8367,72 +8393,38 @@
         });
       }
 
-      async function resolveAddressPaymentMethod(target, context = null, preview = null) {
+      async function resolveAddressPaymentMethod(target, context = null, preview = null, method = "auto") {
+        if (method === "lnurl") return "lnurl";
+        if (method === "auto") {
+          const available = preview?.address_target === target &&
+            preview?.address_discovery?.bolt12?.available === true;
+          // No invented route and no wait for optional discovery on LNURL pay.
+          if (!available) return "lnurl";
+          method = preview.kind === "lightning_address"
+            ? await choosePaymentMethod(target) : "bolt12";
+          if (method !== "bolt12") return method;
+        }
+        if (method !== "bolt12") throw new Error(window.__t("pay.method.unavailable"));
         const response = await fetch("/api/resolve-pay-address", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target, ...(context || {}) }),
+          method: "POST", headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({target, ...(context || {}), payment_method:"bolt12"}),
         });
         const data = await readJsonOrThrow(response);
-        const availableMethods = Array.isArray(data?.available_methods)
-          ? data.available_methods
-          : [];
-
-        if (availableMethods.includes("bolt12")) {
-          let method = "bolt12";
-          if (availableMethods.includes("lnurl")) {
-            setStatus(window.__t("pay.method.choose"), "warn");
-            method = await choosePaymentMethod(target);
-          }
-          if (method !== "bolt12" || !data?.bolt12?.requires_unsigned_confirmation) return method;
-          const token = data.bolt12.unsigned_confirmation;
-          const offer = data.bolt12.resolved_offer;
-          if (!context || typeof token !== "string" || token.length !== 43 || typeof offer !== "string") {
-            throw new Error(window.__t("payment_error.bip353_confirmation_required"));
-          }
-          const warning = window.__t("pay.method.unsigned_confirm", {
-            address: target, amount: context.amount_sat, wallet: context.backend_id, offer,
-          });
-          if (!window.confirm(warning)) return "";
-          return {method: "bolt12", unsigned_confirmation: token};
+        if (!data?.bolt12?.available) {
+          const code = data?.bolt12?.error_code;
+          throw new Error(code ? window.__t("payment_error." + code) : data?.bolt12?.error || window.__t("pay.method.unavailable"));
         }
-        if (availableMethods.includes("lnurl")) {
-          if (data?.bolt12?.requires_explicit_lnurl) {
-            const code = data.bolt12.error_code;
-            // Pay is an explicit LNURL choice when the same address was already
-            // previewed as LNURL-only with a BIP353-unavailable notice. Do not
-            // silently switch after a changed/unknown preview or validation error.
-            if (code === "bip353_unavailable" &&
-                preview?.address_target === target &&
-                preview?.lnurl_only_unavailable === true) {
-              setStatus(window.__t("pay.method.lnurl_unavailable_notice"), "warn");
-              return "lnurl";
-            }
-            const details = {address: target, amount: context?.amount_sat};
-            const warning = code === "bip353_unavailable"
-              ? window.__t("pay.method.lnurl_unavailable_confirm", details)
-              : code === "bip353_insecure_unclassified"
-                ? window.__t("pay.method.dnssec_unsigned_lnurl", details)
-                : window.__t("pay.method.dnssec_lnurl", details);
-            if (!window.confirm(warning)) return "";
-          }
-          return "lnurl";
+        if (!data.bolt12.requires_unsigned_confirmation) return "bolt12";
+        const token = data.bolt12.unsigned_confirmation;
+        const offer = data.bolt12.resolved_offer;
+        if (!context || typeof token !== "string" || token.length !== 43 || typeof offer !== "string") {
+          throw new Error(window.__t("payment_error.bip353_confirmation_required"));
         }
-
-        const bolt12Error = ({
-              bip353_confirmation_required: window.__t('payment_error.bip353_confirmation_required'),
-              bip353_bogus: window.__t('payment_error.bip353_bogus'),
-              bip353_insecure_unclassified: window.__t('payment_error.bip353_insecure_unclassified'),
-              bip353_unavailable: window.__t('payment_error.bip353_unavailable'),
-              bip353_missing: window.__t('payment_error.bip353_missing'),
-              bip353_invalid: window.__t('payment_error.bip353_invalid'),
-              bip353_ambiguous: window.__t('payment_error.bip353_ambiguous'),
-              bip353_invalid_record: window.__t('payment_error.bip353_invalid_record'),
-        })[data?.bolt12?.error_code] || data?.bolt12?.error;
-        const errors = [bolt12Error, data?.lnurl?.error].filter(Boolean);
-        throw new Error(
-          errors.join(" | ") || window.__t("pay.method.unavailable"),
-        );
+        const warning = window.__t("pay.method.unsigned_confirm", {
+          address:target, amount:context.amount_sat, wallet:context.backend_id, offer,
+        });
+        if (!window.confirm(warning)) return "";
+        return {method:"bolt12", unsigned_confirmation:token};
       }
 
       chooseBolt12MethodBtn?.addEventListener("click", () => {
@@ -8487,17 +8479,18 @@
         );
 
         try {
+          const selectedMethod = selectedAddressPaymentMethod();
           // Snapshot what was visible when Pay was pressed, before any async
           // resolver response can update the preview.
           const choice = await resolveAddressPaymentMethod(target, {
             backend_id: backendId, amount_sat: Number(amountSat), payer_note: payerNote || null,
-          }, payPreviewData);
+          }, payPreviewData, selectedMethod);
           const paymentMethod = typeof choice === "string" ? choice : choice?.method;
           if (!paymentMethod) {
             setStatus(window.__t("pay.method.cancelled"), "warn");
             return;
           }
-          if (window.LightningBackend?.id !== backendId) {
+          if (window.LightningBackend?.id !== backendId || selectedAddressPaymentMethod() !== selectedMethod || normalizePaymentInput(payOfferInput.value) !== target || payAmountInput.value.trim() !== amountSat || payerNoteInput.value.trim() !== payerNote) {
             setStatus(window.__t("backend.lnd_error_stale"), "error");
             return;
           }

@@ -121,9 +121,12 @@ class DnssecNoticeTests(unittest.TestCase):
         form = manager.split('id="setupPrivacyForm"', 1)[1].split('</form>', 1)[0]
         self.assertIn('<details open>', form)
         admin = (ROOT / "app/frontend/admin/index.html").read_text()
-        self.assertIn('code === "bip353_insecure_unclassified"', admin)
-        self.assertIn('window.__t("pay.method.dnssec_unsigned_lnurl", details)', admin)
-        self.assertIn('window.__t("pay.method.lnurl_unavailable_notice")', admin)
+        self.assertNotIn('id="payAddressProtocol"', admin)
+        self.assertIn('id="paymentMethodModal"', admin)
+        self.assertIn('preview?.address_discovery?.bolt12?.available === true', admin)
+        self.assertIn('await choosePaymentMethod(target)', admin)
+        self.assertIn('if (method === "lnurl") return "lnurl";', admin)
+        self.assertIn('window.__t("pay.method.unsigned_confirm",', admin)
         for lang in build_i18n.LANGUAGES:
             catalog = build_i18n.read_catalog(ROOT / "app/i18n/pay" / f"{lang}.json")
             for key in ("pay.method.dnssec_unsigned_lnurl", "pay.method.dnssec_lnurl",

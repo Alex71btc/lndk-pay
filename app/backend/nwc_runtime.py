@@ -944,7 +944,7 @@ async def _handle_make_invoice_request(
     matched: dict[str, Any],
     params: dict[str, Any],
 ) -> None:
-    from .app import _create_bolt11_invoice
+    from .app import _create_bolt11_invoice, _normalize_payment_hash
 
     event_id = str(event.get("id") or "")
     permissions = matched.get("permissions") or {}
@@ -994,7 +994,7 @@ async def _handle_make_invoice_request(
     result = {
         "type": "incoming",
         "invoice": invoice["payment_request"],
-        "payment_hash": invoice.get("payment_hash") or "",
+        "payment_hash": _normalize_payment_hash(invoice.get("payment_hash")),
         "amount": amount_sat * 1000,
         "description": description,
         "description_hash": "",

@@ -83,6 +83,7 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
         self.client = original(transport=httpx.ASGITransport(app=owner.app), base_url='http://testserver')
         self.addAsyncCleanup(self.client.aclose)
         self.enterContext(patch('httpx.AsyncClient', side_effect=lambda **kw: original(transport=httpx.MockTransport(no_network), **kw)))
+        self.enterContext(patch('backend.wallet_fiat_history.HistoricalRates.window', new_callable=AsyncMock))
         self.prices = self.enterContext(patch.object(wallet_rates.RateCache, 'prices', new_callable=AsyncMock,
             side_effect=lambda provider, currency, day: ({currency: '50000' if day == 'current' else '40000'},
                                                         'spot' if day == 'current' else 'daily_open')))

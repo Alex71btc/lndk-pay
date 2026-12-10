@@ -281,6 +281,48 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
 (async()=>{
   el('walletOnchainActions').hidden=true;
   await documentEvents.get('DOMContentLoaded')();
+  if(process.argv[3]==='historical-retry-budget') {
+    const key=window.Bolt12Wallet.identity({backend_id:'lnd-default',direction:'incoming',payment_hash:'pending-fixture'});
+    const historic=new Element();historic.dataset.walletHistorical=key;historic.dataset.paymentStatus='settled';el('txHistoryList').appendChild(historic);
+    fiatHistory={items:[{backend_id:'lnd-default',direction:'incoming',payment_hash:'pending-fixture',fiat:{currency:'EUR',value:null,pending:true}}]};
+    const before=requests.filter(r=>r.url.includes('/fiat-history?')).length;
+    window.Bolt12Wallet.loadHistoryFiat(new URLSearchParams({limit:'47'}),[{}]);await tick();
+    for(const delay of [2000,4000]) {
+      const timer=timers.find(fn=>fn.delay===delay);
+      assert.ok(timer,`missing retry after ${delay} ms`);
+      timers.splice(timers.indexOf(timer),1);timer();await tick();
+    }
+    assert.equal(requests.filter(r=>r.url.includes('/fiat-history?')).length-before,3);
+    assert.ok(!timers.some(fn=>[2000,4000,6000].includes(fn.delay)),'retry budget is finite');
+    assert.ok(historic.textContent.includes('historical_pending'),historic.textContent);
+    completed=true;return;
+  }
+  if(process.argv[3]==='historical-intraday') {
+    const key=window.Bolt12Wallet.identity({backend_id:'lnd-default',direction:'incoming',payment_hash:'time-fixture'});
+    const historic=new Element();historic.dataset.walletHistorical=key;historic.dataset.paymentStatus='settled';el('txHistoryList').appendChild(historic);
+    const quote={currency:'EUR',day:'2026-12-10',value:'9.61',source:'Kraken',rate:'45761.90',basis:'minute_close',reference_at:1796903760,interval_seconds:60,time_basis:'settled',upgraded_from:{rate:'43540.30',basis:'daily_open'}};
+    fiatHistory={items:[{backend_id:'lnd-default',direction:'incoming',payment_hash:'time-fixture',fiat:quote}]};
+    window.Bolt12Wallet.loadHistoryFiat(new URLSearchParams({limit:'50'}),[{}]);await tick();
+    assert.ok(historic.textContent.includes('€9.61'),historic.textContent);
+    assert.ok(historic.textContent.includes('minute_close'));
+    assert.ok(historic.textContent.includes('UTC'));
+    assert.ok(!historic.textContent.includes('reference_upgrade'));
+    assert.ok(!historic.textContent.includes('43,540.30'),'Previous daily rate is retained in data, not presented as a second payment rate');
+    assert.equal(quote.upgraded_from.rate,'43540.30','Display does not delete prior provenance');
+    const rateDetails=historic.children.find(node=>node.tagName==='details');
+    assert.ok(rateDetails);assert.equal(rateDetails.open,false);
+    assert.ok(rateDetails.textContent.includes('minute_close'));
+    assert.ok(!historic.children.filter(node=>node.tagName!=='details').some(node=>node.textContent.includes('minute_close')),'Technical basis is collapsed behind rate details');
+    delete quote.upgraded_from;
+    quote.basis='cached_spot';quote.interval_seconds=300;
+    window.Bolt12Wallet.loadHistoryFiat(new URLSearchParams({limit:'49'}),[{}]);await tick();
+    assert.ok(historic.textContent.includes('cached_spot'));
+    assert.ok(!historic.textContent.includes('daily_open'));
+    assert.equal(window.Bolt12Wallet.fiatSelection().currency,'eur');
+    el('walletCurrency').value='usd';el('walletCurrency').onchange();await tick();
+    assert.equal(window.Bolt12Wallet.fiatSelection().currency,'usd');
+    completed=true;return;
+  }
   if(process.argv[3]==='pay-fiat-preview') {
     const input=el('payAmountInput'), preview=el('payFiatPreview');
     const enter=value=>{input.value=value;input.dispatchEvent({type:'input'});};

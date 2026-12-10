@@ -7,6 +7,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import sqlite3
 import re
 import secrets
 import time
@@ -480,6 +481,15 @@ class WalletService:
                         (ctx['backend_id'],ctx['fingerprint'],txid,stamp,source))
                     saved[txid] = (stamp,source)
                 item['timestamp'] = stamp
+                item['timestamp_source'] = source
+                item['backend_id'] = ctx['backend_id']
+                item['fingerprint'] = ctx['fingerprint']
+                item['network'] = ctx.get('network')
+                from backend.wallet_fiat_history import capture_current
+                try:
+                    capture_current(conn, item, onchain=True)
+                except sqlite3.Error:
+                    pass
 
     async def activity(self, backend_id, limit=50, *, refresh=False, focus_txid=None):
         ctx = await self.context(backend_id, active=False)
@@ -1348,6 +1358,9 @@ def router(owner):
             if result.get('backend_id') != backend_id:
                 fail('identity_changed', 409)
             items = [item for item in result['items'] if item['txid'] == txid]
+            for item in items:
+                item.setdefault('backend_id', backend_id)
+                item.setdefault('network', result['network'])
             await service.rates.annotate_onchain(items, currency, provider)
             backends.bound(owner.load_config(), backend_id)
             return response({'backend_id': backend_id, 'network': result['network'], 'items': items})
@@ -1406,6 +1419,8 @@ def router(owner):
             'fiat_historical_status', 'fiat_current_value', 'fiat_current_rate',
             'fiat_current_source', 'fiat_current_fetched_at',
             'fiat_difference', 'fiat_difference_percent',
+            'fiat_reference_at_utc', 'fiat_interval_seconds', 'fiat_time_basis',
+            'fiat_upgraded_from_json', 'fiat_transaction_at_utc',
         ]
 
         writer = csv.DictWriter(output, fieldnames=fields)
@@ -1436,9 +1451,12 @@ def router(owner):
 
             selected.append((item, stamp))
 
-        # A bounded lookup budget keeps large exports usable; absent values remain
-        # explicit and cached days do not consume the network budget.
-        await service.rates.annotate_onchain([item for item, _ in selected], currency, provider, budget=4)
+        for item, _ in selected:
+            item.setdefault('backend_id', backend_id)
+            item.setdefault('network', result['network'])
+        # Exports reuse displayed references without upgrading them or making
+        # historical provider calls. Missing references remain explicit.
+        await service.rates.annotate_onchain([item for item, _ in selected], currency, provider, cached_only=True)
         backends.bound(owner.load_config(), backend_id)
 
         for item, stamp in selected:
@@ -1468,6 +1486,13 @@ def router(owner):
                 'fiat_current_fetched_at', 'fiat_difference', 'fiat_difference_percent'),
                 (quote.get(key) for key in ('currency','day','value','rate','source','basis',
                  'current_value','current_rate','current_source','current_fetched_at','difference','difference_percent')))))
+            row['fiat_reference_at_utc'] = (datetime.fromtimestamp(quote['reference_at'], timezone.utc).isoformat()
+                if quote.get('reference_at') else '')
+            row['fiat_transaction_at_utc'] = (datetime.fromtimestamp(quote['transaction_at'], timezone.utc).isoformat()
+                if quote.get('transaction_at') else '')
+            row['fiat_interval_seconds'] = quote.get('interval_seconds')
+            row['fiat_time_basis'] = quote.get('time_basis')
+            row['fiat_upgraded_from_json'] = json.dumps(quote['upgraded_from'], separators=(',', ':')) if quote.get('upgraded_from') else ''
             row['fiat_historical_status'] = ('available' if quote['value'] is not None
                                              else 'pending' if quote['pending'] else 'unavailable')
 

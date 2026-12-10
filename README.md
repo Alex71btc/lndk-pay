@@ -7,10 +7,10 @@
 Self-hosted Bitcoin and Lightning payments, wallet management and Nostr identity
 with **LND + LNDK**, **Phoenixd**, or both.
 
-This guide covers **BOLT12 Pay v0.4.3** for Umbrel, StartOS and standalone Docker.
-See the [changelog](CHANGELOG.md#043) for release notes.
+This guide covers **BOLT12 Pay v0.4.4** for Umbrel, StartOS and standalone Docker.
+See the [changelog](CHANGELOG.md#044) for release notes.
 
-> **Important upgrade notice for v0.4.3 — BIP353 and DNSSEC**
+> **Important upgrade notice since v0.4.3 — BIP353 and DNSSEC**
 >
 > Strict DNSSEC validation is now the default for outgoing BIP353 payments.
 > If a previously working BIP353 address stops working after upgrading,
@@ -22,6 +22,10 @@ See the [changelog](CHANGELOG.md#043) for release notes.
 > remain blocked. Enable DNSSEC on your own domain to protect your
 > published BIP353 addresses.
 > Direct BOLT12 offers and ordinary LNURL payments remain available.
+> Since v0.4.4, ordinary LNURL payments no longer wait for optional
+> BIP353 discovery or require unnecessary DNSSEC confirmations.
+> The payment method dialog appears when both methods are available.
+> Explicitly selected BIP353 payments retain strict validation.
 
 ---
 
@@ -34,6 +38,7 @@ See the [changelog](CHANGELOG.md#043) for release notes.
 - 👛 Wallet Manager with Lightning and on-chain balances, channel liquidity for active LND integrations, sats, BTC and fiat display
 - 📥 Receive dialog for BOLT11, BOLT12/BIP353, LNURL and on-chain payments
 - 📊 Lightning History and On-chain History, wallet filters and CSV exports
+- 💱 Historical fiat valuations with cached spot, minute, hourly and daily price references, expandable rate details and persistent provenance
 - 💬 Incoming BOLT12 payer notes and LNURL comments in Lightning History
 - 🪪 Nostr identity, NIP-05 verification, Zaps and encrypted Zap notifications
 - 🔌 Nostr Wallet Connect (NWC) with per-connection permissions and spending budgets
@@ -213,7 +218,7 @@ web application. Re-pairing preserves the configured public HTTPS address.
 [Download the latest Android Companion release](https://github.com/Alex71btc/lndk-pay/releases/latest/download/bolt12-pay-companion.apk)
 
 SHA256 checksum of signed Companion **1.2.2** (version code 21), bundled with
-BOLT12 Pay v0.4.3:
+BOLT12 Pay v0.4.4:
 
 ```text
 22f13fd79799ca4c332cc4cb73734d53d801d171d105fb36d25e3cee3d2aa7a6  bolt12-pay-companion.apk

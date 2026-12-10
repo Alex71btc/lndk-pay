@@ -59,7 +59,16 @@ async def _resolve(host: str, port: int) -> list[str]:
 
 async def _request_hop(url: httpx.URL, *, timeout: float) -> httpx.Response:
     host = url.raw_host.decode('ascii')
-    addresses = await _resolve(host, url.port or 443)
+    resolved = await _resolve(host, url.port or 443)
+    # getaddrinfo may report a public IPv4 peer twice, including ::ffff:a.b.c.d.
+    # Validate the actual IPv4 endpoint, never permit a mapped private peer or
+    # other transition/NAT64 addresses. The pinned TCP target is canonical IPv4.
+    addresses = []
+    for value in resolved:
+        peer = ipaddress.ip_address(value)
+        canonical = str(peer.ipv4_mapped) if peer.version == 6 and peer.ipv4_mapped else str(peer)
+        if canonical not in addresses:
+            addresses.append(canonical)
     if not addresses or not all(_public_peer(address) for address in addresses):
         raise HTTPException(400, 'LNURL must resolve exclusively to public IP addresses')
     # Prefer IPv4 on installations without IPv6 connectivity. No automatic

@@ -8,6 +8,12 @@ APP = Path(__file__).resolve().parents[1]
 
 
 class WalletUiTests(unittest.TestCase):
+    def test_historical_pending_retries_have_a_finite_budget(self):
+        self.run_rc13_scenario('historical-retry-budget')
+
+    def test_historical_intraday_reference_and_upgrade_labels(self):
+        self.run_rc13_scenario('historical-intraday')
+
     def test_native_backend_status_invalidates_only_stale_balance_reads(self):
         self.run_rc13_scenario('status-recovery')
 

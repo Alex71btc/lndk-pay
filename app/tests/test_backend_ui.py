@@ -398,102 +398,104 @@ assert.equal(aliasLabel.children.filter(node=>node.dataset?.lightningBackendSwit
 current.phoenixd.paused=true;render();assert.equal(aliasLabel.hidden,true);
 ''')
 
-    def test_unavailable_preview_marks_only_the_current_lnurl_address(self):
-        source = (APP/'frontend/admin/index.html').read_text()
-        functions = source[source.index('      let payPreviewData = null;'):
-                           source.index('      function getLnurlSuccessActionText(')]
+    def test_address_preview_adds_only_available_bolt12_without_delaying_lnurl(self):
+        source=(APP/'frontend/admin/index.html').read_text()
+        functions=source[source.index('      function selectedAddressPaymentMethod()'):source.index('      function getLnurlSuccessActionText(')]
         run("""
-const assert = require('node:assert/strict');
+const assert=require('node:assert/strict');
 const element=()=>({style:{},textContent:'',src:''});
 const payLivePreview=element(),payPreviewTitle=element(),payPreviewDesc=element(),
   payPreviewBolt12Availability=element(),payPreviewMeta=element(),payPreviewImage=element();
-const payOfferInput={value:'alice@example.com'},payAmountInput={value:'21'},payerNoteInput={value:''};
+const payOfferInput={value:'alex71btc@strike.me',dataset:{}},payAmountInput={value:'21'},payerNoteInput={value:''};
 let payPreviewRequestId=0;
 const window={__t:key=>key};
 const detectPaymentType=()=> 'ambiguous_address';
 const normalizePaymentInput=raw=>raw;
-const setPlaceholder=()=>{};
-const formatSats=String;
-const readJsonOrThrow=async r=>r;
-let resolution={bolt12:{available:false,error_code:'bip353_unavailable'},lnurl:{available:true}};
-let fetch=async()=>resolution;
-""" + functions + """
+const setPlaceholder=()=>{};const formatSats=String;const readJsonOrThrow=async r=>r;
+const flush=()=>new Promise(setImmediate);
+let pending=[],requests=[];
+let fetch=async(path,options)=>{
+ requests.push([path,JSON.parse(options.body)]);
+ if(path==='/api/resolve-pay-address')return new Promise(resolve=>pending.push(resolve));
+ return {kind:'lightning_address',description:'test',comment_allowed:200};
+};
+"""+functions+"""
 (async()=>{
-  await loadPayPreview();
-  assert.equal(payLivePreview.style.display,'block');
-  assert.equal(payPreviewData.address_target,'alice@example.com');
-  assert.equal(payPreviewData.lnurl_only_unavailable,true);
+ for(const address of ['alex71btc@strike.me','alex71btc@getalby.com','sats@lawallet.alex71btc.com','sats@la.alex71btc.com']) {
+  payOfferInput.value=address;await loadPayPreview();
+  assert.equal(payPreviewData.kind,'lightning_address','LNURL renders while DNS is unresolved');
+  assert.equal(payPreviewData.address_target,address);
+  assert.equal(payPreviewData.discovery_pending,true);
   assert.equal(payPreviewBolt12Availability.style.display,'none');
-  assert.match(payPreviewMeta.textContent,/pay.method.lnurl_unavailable_notice/);
-  resolution.bolt12.error_code='bip353_bogus';
-  await loadPayPreview();
-  assert.equal(payPreviewData.lnurl_only_unavailable,false);
-  assert.doesNotMatch(payPreviewMeta.textContent,/pay.method.lnurl_unavailable_notice/);
-  resolution.bolt12.available=true;
-  await loadPayPreview();
-  assert.equal(payPreviewData.lnurl_only_unavailable,false);
-  assert.equal(payPreviewBolt12Availability.style.display,'flex');
-  let finish;
-  fetch=()=>new Promise(resolve=>{finish=resolve;});
-  const pending=loadPayPreview();
-  payOfferInput.value='bob@example.com';
-  finish({bolt12:{available:false,error_code:'bip353_unavailable'},lnurl:{available:true}});
-  await pending;
-  assert.equal(payPreviewData,null);
-  assert.equal(payLivePreview.style.display,'none');
+  assert.equal(requests.at(-2)[1].payment_method,'bolt12');
+  assert.equal(requests.at(-1)[0],'/api/preview-pay-target');
+  pending.shift()({bolt12:{available:false,error_code:'bip353_bogus'}});await flush();
+  assert.equal(payPreviewData.discovery_pending,false);
+  assert.equal(payPreviewBolt12Availability.style.display,'none');
+  assert.doesNotMatch(payPreviewMeta.textContent,/dnssec|bip353|lnurl_unavailable/);
+ }
+ await loadPayPreview();
+ pending.shift()({bolt12:{available:true,resolved_offer:'lno1test',suggested_amount_sat:23}});await flush();
+ assert.equal(payPreviewBolt12Availability.style.display,'flex');
+ assert.equal(payPreviewData.address_discovery.bolt12.available,true);
+ assert.equal(payPreviewData.description,'test','LNURL metadata is retained');
+ await loadPayPreview();const old=pending.shift();
+ payOfferInput.value='new@example.test';await loadPayPreview();
+ old({bolt12:{available:true,resolved_offer:'lno1old'}});await flush();
+ assert.equal(payPreviewData.address_target,'new@example.test');
+ assert.equal(payPreviewBolt12Availability.style.display,'none','Old DNS response cannot advertise a route for new target');
+ pending.shift()({bolt12:{available:false,error_code:'bip353_unavailable'}});await flush();
+ // The opposite response order must also retain both the LNURL details and BOLT12 badge.
+ let lnurlFinish;payAmountInput.value='';
+ fetch=async(path)=>path==='/api/resolve-pay-address'
+  ? {bolt12:{available:true,resolved_offer:'lno1test',suggested_amount_sat:23}}
+  : new Promise(resolve=>{lnurlFinish=resolve;});
+ const loading=loadPayPreview();await flush();
+ assert.equal(payPreviewData.kind,'bolt12');
+ assert.equal(payAmountInput.value,'','Do not guess an amount while the other route is unresolved');
+ lnurlFinish({kind:'lightning_address',description:'late LNURL',min_sat:21,max_sat:21});await loading;
+ assert.equal(payPreviewData.description,'late LNURL');
+ assert.equal(payPreviewBolt12Availability.style.display,'flex');
+ assert.equal(payAmountInput.value,'','Different fixed LNURL and BOLT12 amounts require user input');
+ fetch=async(path)=>path==='/api/resolve-pay-address'
+  ? {bolt12:{available:true,resolved_offer:'lno1test',suggested_amount_sat:23}} : Promise.reject(new Error('LNURL absent'));
+ await loadPayPreview();await flush();
+ assert.equal(payPreviewData.kind,'bolt12');assert.equal(payAmountInput.value,'23');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """)
 
-    def test_lnurl_only_uses_visible_preview_or_explicit_confirmation_not_method_picker(self):
-        source = (APP/'frontend/admin/index.html').read_text()
-        function = source[source.index('      async function resolveAddressPaymentMethod('):
-                          source.index('      chooseBolt12MethodBtn?.addEventListener(')]
+    def test_lnurl_needs_no_extra_confirmation_and_modal_requires_real_bolt12_route(self):
+        source=(APP/'frontend/admin/index.html').read_text()
+        function=source[source.index('      async function resolveAddressPaymentMethod('):source.index('      chooseBolt12MethodBtn?.addEventListener(')]
         run("""
-const assert = require('node:assert/strict');
-const target='alice@example.com', context={backend_id:'lnd-default',amount_sat:21};
-const preview={address_target:target,lnurl_only_unavailable:true};
-let response = {available_methods:['lnurl'], bolt12:{requires_explicit_lnurl:true,error_code:'bip353_unavailable'}};
-let confirmed=false, warnings=[], choices=[], statuses=[];
-const window={__t:(key,params)=>({key,params}),confirm:warning=>{warnings.push(warning);return confirmed;}};
-const fetch=async()=>response;
+const assert=require('node:assert/strict');
+const window={__t:key=>key,confirm:()=>assert.fail('No extra LNURL confirmation')};
+let requests=[],choices=[],choice='lnurl';
+let current={bolt12:{available:true,resolved_offer:'lno1current'}};
+const fetch=async(path,options)=>{requests.push([path,JSON.parse(options.body)]);return current;};
 const readJsonOrThrow=async r=>r;
-const setStatus=(...args)=>statuses.push(args);
-const choosePaymentMethod=async target=>{choices.push(target);return 'bolt12';};
-""" + function + """
+const choosePaymentMethod=async target=>{choices.push(target);return choice;};
+"""+function+"""
 (async()=>{
-  // Already displayed as LNURL-only: normal Pay click is sufficient.
-  assert.equal(await resolveAddressPaymentMethod(target,context,preview),'lnurl');
-  assert.equal(warnings.length,0);
-  assert.equal(statuses.at(-1)[0].key,'pay.method.lnurl_unavailable_notice');
-  // No matching visible preview, or BOLT12 was previously available: confirm.
-  for(const stale of [null,{...preview,address_target:'other@example.com'},
-                       {...preview,lnurl_only_unavailable:false,show_bolt12_badge:true}]) {
-    assert.equal(await resolveAddressPaymentMethod(target,context,stale),'');
-    assert.deepEqual(warnings.at(-1),{key:'pay.method.lnurl_unavailable_confirm',params:{address:target,amount:21}});
-  }
-  confirmed=true;
-  assert.equal(await resolveAddressPaymentMethod(target,context),'lnurl');
-  // A security failure cannot use the unavailability-preview shortcut.
-  confirmed=false;
-  for(const code of ['bip353_bogus','bip353_insecure_unclassified','bip353_ambiguous','']) {
-    response.bolt12.error_code=code;
-    assert.equal(await resolveAddressPaymentMethod(target,context,preview),'');
-    assert.equal(warnings.at(-1).key,code==='bip353_insecure_unclassified'?'pay.method.dnssec_unsigned_lnurl':'pay.method.dnssec_lnurl');
-  }
-  confirmed=true;
-  assert.equal(await resolveAddressPaymentMethod(target,context,preview),'lnurl');
-  // Authenticated absence requires no extra interaction.
-  const warningCount=warnings.length;
-  response.bolt12={requires_explicit_lnurl:false,error_code:'bip353_missing'};
-  assert.equal(await resolveAddressPaymentMethod(target,context),'lnurl');
-  assert.equal(warnings.length,warningCount);
-  assert.deepEqual(choices,[]);
-  // Only genuinely available alternatives invoke the method picker.
-  response.available_methods=['bolt12','lnurl'];response.bolt12={available:true};
-  assert.equal(await resolveAddressPaymentMethod(target,context),'bolt12');
-  assert.deepEqual(choices,[target]);
-  response.available_methods=[];
-  await assert.rejects(resolveAddressPaymentMethod(target,context));
+ const address='alex71btc@strike.me',context={amount_sat:21};
+ for(const error_code of ['bip353_missing','bip353_unavailable','bip353_insecure_unclassified','bip353_bogus']) {
+  const preview={kind:'lightning_address',address_target:address,address_discovery:{bolt12:{available:false,error_code}}};
+  assert.equal(await resolveAddressPaymentMethod(address,context,preview),'lnurl');
+ }
+ assert.equal(await resolveAddressPaymentMethod(address,context,null),'lnurl','Do not wait for pending optional DNS discovery');
+ assert.deepEqual(requests,[]);assert.deepEqual(choices,[]);
+ const dual={kind:'lightning_address',address_target:address,address_discovery:{bolt12:{available:true,resolved_offer:'lno1test'}}};
+ assert.equal(await resolveAddressPaymentMethod(address,context,dual),'lnurl');
+ assert.deepEqual(choices,[address]);assert.deepEqual(requests,[]);
+ choice='';assert.equal(await resolveAddressPaymentMethod(address,context,dual),'');
+ assert.deepEqual(requests,[],'Cancel never requests an invoice');
+ choice='bolt12';assert.equal(await resolveAddressPaymentMethod(address,context,dual),'bolt12');
+ assert.equal(requests.at(-1)[1].payment_method,'bolt12','Chosen BOLT12 is freshly validated');
+ current={bolt12:{available:false,error_code:'bip353_bogus'}};
+ await assert.rejects(resolveAddressPaymentMethod(address,context,dual),/bip353_bogus/);
+ const count=requests.length;
+ assert.equal(await resolveAddressPaymentMethod('different@example.test',context,dual),'lnurl');
+ assert.equal(requests.length,count,'Stale preview does not open a dialog or choose BOLT12');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """)
 
@@ -505,7 +507,7 @@ const choosePaymentMethod=async target=>{choices.push(target);return 'bolt12';};
 const assert = require('node:assert/strict');
 const context = {backend_id:'lnd-default',amount_sat:21,payer_note:'test'};
 const token = 'a'.repeat(43), offer = 'lno1qqqq';
-let response = {available_methods:['bolt12'],bolt12:{resolved_offer:offer,requires_unsigned_confirmation:true,unsigned_confirmation:token}};
+let response = {available_methods:['bolt12'],bolt12:{available:true,resolved_offer:offer,requires_unsigned_confirmation:true,unsigned_confirmation:token}};
 let confirmed = false, warnings = [], requests = [], choice='bolt12';
 const window = {__t:(key, params)=>({key,params}),confirm: warning=>{warnings.push(warning);return confirmed;}};
 const fetch = async (path, params) => {requests.push(JSON.parse(params.body));return response;};
@@ -514,20 +516,22 @@ const setStatus = ()=>{};
 const choosePaymentMethod = async ()=>choice;
 """ + function + """
 (async()=>{
-  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context),'');
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context,null,'bolt12'),'');
   assert.deepEqual(warnings[0],{key:'pay.method.unsigned_confirm',params:{address:'alice@example.com',amount:21,wallet:'lnd-default',offer}});
-  assert.deepEqual(requests[0],{target:'alice@example.com',...context});
+  assert.deepEqual(requests[0],{target:'alice@example.com',...context,payment_method:'bolt12'});
   confirmed=true;
-  assert.deepEqual(await resolveAddressPaymentMethod('alice@example.com',context),{method:'bolt12',unsigned_confirmation:token});
+  assert.deepEqual(await resolveAddressPaymentMethod('alice@example.com',context,null,'bolt12'),{method:'bolt12',unsigned_confirmation:token});
   delete response.bolt12.unsigned_confirmation;
-  await assert.rejects(resolveAddressPaymentMethod('alice@example.com',context));
+  await assert.rejects(resolveAddressPaymentMethod('alice@example.com',context,null,'bolt12'));
   response.bolt12.unsigned_confirmation=token;
   response.available_methods=['bolt12','lnurl'];choice='lnurl';
-  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context),'lnurl');
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context,null,'lnurl'),'lnurl');
   assert.equal(warnings.length,2);
   response.bolt12.requires_unsigned_confirmation=false;choice='bolt12';
-  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context),'bolt12');
+  assert.equal(await resolveAddressPaymentMethod('alice@example.com',context,null,'bolt12'),'bolt12');
   assert.equal(warnings.length,2);
+  response.bolt12={available:false,error_code:'bip353_bogus'};
+  await assert.rejects(resolveAddressPaymentMethod('alice@example.com',context,null,'bolt12'));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """)
 
@@ -541,6 +545,7 @@ const window = {LightningBackend:{id:null}, __t:key => key};
 const payOfferInput = {value:'alice@example.test'}, payAmountInput = {value:'21'};
 const payerNoteInput = {value:''}, payOfferBtn = {};
 const normalizePaymentInput = x => x;
+const selectedAddressPaymentMethod = () => 'lnurl';
 const setUiText = () => {};
 const messages = [];
 const setStatus = key => messages.push(key);
@@ -590,6 +595,13 @@ const formatSats = value => value;
   await unsigned;
   assert.equal(posts[1].unsigned_confirmation,'a'.repeat(43));
   assert.equal(posts[1].payment_method,'bolt12');
+  for(const field of [payOfferInput,payAmountInput,payerNoteInput]) {
+    const before=field.value, count=posts.length;
+    const changing=payAddressFlow();field.value=before+'changed';
+    resolveMethod('bolt12');await changing;
+    assert.equal(posts.length,count,'Changing target, amount or comment during selection prevents handoff');
+    field.value=before;
+  }
 })().catch(error => {console.error(error); process.exitCode=1;});
 ''')
 

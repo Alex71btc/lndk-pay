@@ -19,6 +19,7 @@ DIRECT_TABLES = (
     'wallet_notification_events', 'wallet_notification_wallets',
     'companion_phoenixd_push_start', 'backend_objects',
     'nwc_budget_accounts', 'nwc_budget_usage', 'nwc_budget_reservations',
+    'wallet_fiat_references',
 )
 WALLET_PARENTS = (
     'wallet_receive_addresses', 'wallet_explorer_settings',
@@ -33,6 +34,7 @@ SHARED_TABLES = frozenset({
     'companion_browser_actions', 'wallet_explorer_preferences',
     'wallet_explorer_certificates', 'wallet_rates', 'wallet_rate_meta',
     'wallet_provider_rates', 'nwc_request_claims', 'nwc_budget_meta',
+    'wallet_historical_quotes',
 })
 KNOWN_TABLES = frozenset(DIRECT_TABLES + WALLET_CHILDREN) | SHARED_TABLES | {
     'offer_history', 'history_bip353', 'companion_push_events', 'companion_push_deliveries',
@@ -52,6 +54,15 @@ def _validate_scope(conn, backend_id):
     required = KNOWN_TABLES - SHARED_TABLES
     if not required <= names or names - KNOWN_TABLES:
         raise CleanupBlocked('Database schema is not recognized for cleanup')
+    columns = {row[1] for row in conn.execute(
+        'PRAGMA table_info(wallet_fiat_references)')}
+    if 'backend_id' not in columns:
+        raise CleanupBlocked('Historical fiat ownership is unavailable')
+    for (owner,) in conn.execute(
+            'SELECT DISTINCT backend_id FROM wallet_fiat_references'):
+        if not isinstance(owner, str) or (
+                owner != LND_ID and not re.fullmatch(r'phoenixd-[0-9a-f]{32}', owner)):
+            raise CleanupBlocked('Unattributed historical fiat reference')
     # A wallet ID must never belong to two backends, even in different tables.
     ownership = ' UNION ALL '.join(
         f'SELECT wallet_id, backend_id FROM {table}' for table in WALLET_PARENTS
