@@ -11,7 +11,7 @@ Wallet funds and channels remain managed by your connected Lightning backends.
 
 **Released: v0.4.4** · [Release notes](CHANGELOG.md#044)
 
-Available on **StartOS (recommended)** and **Umbrel**.
+Available on **StartOS** and **Umbrel**.
 
 <p>
   <a href="https://marketplace.start9.com/?registry=https:%2F%2Fcommunity-registry.start9.com%2F&amp;id=bolt12-pay"><img src="https://img.shields.io/badge/StartOS-Community%20Registry-purple" alt="Available on StartOS — Community Registry" height="42"></a>
