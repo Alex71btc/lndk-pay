@@ -1,10 +1,6 @@
-# ⚡ BOLT12 Pay
+<a id="-bolt12-pay"></a>
 
-<p>
-  <a href="https://apps.umbrel.com/app/bolt12-pay"><img src="https://apps.umbrel.com/api/app/bolt12-pay/badge-dark.svg" alt="Available on the Umbrel App Store" height="42"></a>
-  &nbsp;&nbsp;
-  <a href="https://marketplace.start9.com/?registry=https:%2F%2Fcommunity-registry.start9.com%2F&amp;id=bolt12-pay"><img src="https://img.shields.io/badge/StartOS-Community%20Registry-purple" alt="Available on StartOS — Community Registry" height="42"></a>
-</p>
+# <img src="app/assets/icon-192.png" alt="" width="48" height="48" align="absmiddle">&nbsp;BOLT12 Pay
 
 **Self-hosted Lightning addresses, payments, wallet management and Nostr identity.**
 
@@ -13,7 +9,16 @@ or both, through one interface. Send and receive Lightning payments, manage thei
 funds, publish your own payment pages and connect Nostr applications to your server.
 Wallet funds and channels remain managed by your connected Lightning backends.
 
-**Released: v0.4.4** · [Release notes](CHANGELOG.md#044) ·
+**Released: v0.4.4** · [Release notes](CHANGELOG.md#044)
+
+Available on **StartOS (recommended)** and **Umbrel**.
+
+<p>
+  <a href="https://marketplace.start9.com/?registry=https:%2F%2Fcommunity-registry.start9.com%2F&amp;id=bolt12-pay"><img src="https://img.shields.io/badge/StartOS-Community%20Registry-purple" alt="Available on StartOS — Community Registry" height="42"></a>
+  &nbsp;&nbsp;
+  <a href="https://apps.umbrel.com/app/bolt12-pay"><img src="https://apps.umbrel.com/api/app/bolt12-pay/badge-dark.svg" alt="Available on the Umbrel App Store" height="42"></a>
+</p>
+
 [Install](#installation-and-quick-start) · [User guide](#configuration-and-user-guide) ·
 [Roadmap](#development-roadmap) · [Screenshots](#application-screenshots) ·
 [Security & privacy](#security-and-privacy)
@@ -82,6 +87,8 @@ assignments may evolve. It does not set release dates.
 
 The management and payment views show a local demo with synthetic example data.
 The Android capture shows the current Companion settings.
+On-chain and history examples are expanded below. Open the additional LND
+section for two more screenshots.
 
 **Lightning Address Manager**
 
@@ -91,7 +98,7 @@ Manage receiving addresses and their wallet assignments independently of the
 wallet selected for spending.
 
 <details>
-<summary>LND wallet and backend setup</summary>
+<summary>Show 2 more screenshots: LND wallet and backend setup</summary>
 
 **Wallet Manager with LND selected**
 
@@ -108,8 +115,8 @@ LND and Phoenixd integrations in the same demo installation.
 
 </details>
 
-<details>
-<summary>On-chain management and UTXO selection</summary>
+<details open>
+<summary>On-chain management and UTXO selection — 2 screenshots</summary>
 
 ![LND on-chain payment form with fee selection and a manually selected example UTXO](docs/images/onchain-management.png)
 
@@ -124,7 +131,7 @@ Review the amount, fee and selected inputs before confirming the transaction.
 
 </details>
 
-<details>
+<details open>
 <summary>Lightning History and historical fiat details</summary>
 
 ![Synthetic Lightning History with LND and Phoenixd BOLT12 payments, payer notes, a Zap and expanded historical fiat reference details](docs/images/lightning-history.png)
@@ -134,15 +141,12 @@ fiat reference, including its source, reference time and rate basis.
 
 </details>
 
-<details>
-<summary>Android Companion</summary>
+**Android Companion**
 
 <img src="docs/images/android-companion.png" alt="Current Android Companion with server connection, UnifiedPush notifications, payment-comment settings and USD fiat estimates" width="360">
 
 The existing Companion supports payment handoff, encrypted notifications and
 independent fiat settings. A fully native Wallet Manager is part of the roadmap.
-
-</details>
 
 ## Installation and quick start
 
