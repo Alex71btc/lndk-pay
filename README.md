@@ -4,7 +4,8 @@
 
 **Self-hosted Lightning addresses, payments, wallet management and Nostr identity.**
 
-BOLT12 Pay connects to your existing **LND node** via an **integrated LNDK sidecar**.
+BOLT12 Pay connects to your existing **LND node** and uses an integrated
+**[LNDK](https://github.com/lndk-org/lndk) module** for **BOLT12 offer creation and payments**.
 Alternatively, use an **external Phoenixd backend**, or connect both through one interface.
 Send and receive Lightning payments, manage your backends’ on-chain funds, publish your own
 payment pages and connect Nostr applications to your server.
