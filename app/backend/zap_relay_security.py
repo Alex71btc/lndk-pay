@@ -1,6 +1,7 @@
 """Restrict sender-selected Zap receipt relays to public endpoints."""
 
 import asyncio
+from ipaddress import IPv6Address
 import socket
 
 from websockets.exceptions import SecurityError
@@ -24,7 +25,17 @@ async def _resolve_relay_addresses(host, port):
         type=socket.SOCK_STREAM,
         proto=socket.IPPROTO_TCP,
     )
-    return list(dict.fromkeys(record[4][0] for record in records))
+    addresses = []
+    for family, _, _, _, sockaddr in records:
+        address = sockaddr[0]
+        if family == socket.AF_INET6:
+            ipv6 = IPv6Address(address)
+            if ipv6.scope_id is not None or sockaddr[3]:
+                raise SecurityError("Zap relay must resolve to public addresses")
+            # Some resolvers supply the same IPv4 endpoint in both families.
+            address = str(ipv6.ipv4_mapped or ipv6)
+        addresses.append(address)
+    return list(dict.fromkeys(addresses))
 
 
 async def connect_public_zap_relay(
@@ -34,6 +45,8 @@ async def connect_public_zap_relay(
 
     if uri.user_info is not None or "%" in uri.host:
         raise SecurityError("Invalid Zap relay address")
+    if ":" in uri.host and not _is_public_address(uri.host):
+        raise SecurityError("Zap relay must resolve to public addresses")
 
     addresses = await asyncio.wait_for(
         _resolve_relay_addresses(uri.host, uri.port),

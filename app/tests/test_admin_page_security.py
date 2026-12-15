@@ -110,7 +110,7 @@ class AdminPageCspTests(unittest.TestCase):
             self.assert_nonce_policy(response)
             for identifier in private_ids:
                 self.assertEqual(response.text.count(f'id="{identifier}"'), 1)
-            self.assertEqual(response.text.count('/assets/shared-tools.js?rev=2'), 1)
+            self.assertEqual(len(re.findall(r'src="/assets/shared-tools\.js\?rev=\d+"', response.text)), 1)
             self.assertEqual(response.text.count('/assets/shared-offer-tools.js?rev=4'), 1)
 
     def test_pages_have_no_inline_event_handlers_or_javascript_urls(self):

@@ -103,25 +103,28 @@ class SetupSecretPrivacyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(config.load_config()['cloudflare']['api_token'], expected)
         self.assertEqual((await self.client.post('/api/auth/login', json={'password':'synthetic-app-login'})).status_code, 200)
 
-    async def test_password_reset_during_setup_dns_await_blocks_stale_commit(self):
+    async def test_password_reset_during_password_derivation_blocks_stale_commit(self):
         headers = await self.login()
         reset_hash = config.hash_ui_password('synthetic-external-reset')
-        async def reset_during_lookup(*args, **kwargs):
+        revision = (await self.client.get('/api/setup/config')).json()['revision']
+        original = backend._await_password_worker
+
+        async def reset_during_derivation(result):
+            replacement = await original(result)
             latest = config.load_config()
             latest['ui_password_hash'] = reset_hash
             config.save_config(latest)
-            return [], 'lno1fixture'
-        payload = {'public_bolt12_address': 'test@example.com', 'bip353_base_domain': 'example.com',
-                   'public_lnurl_address': 'test@ln.example.com', 'dns_mode': 'cloudflare',
-                   'cloudflare': {'zone_name': 'example.com', 'zone_id': 'ab'*16},
-                   'password': 'synthetic-stale-replacement', 'current_password': 'synthetic-app-login'}
-        with (patch.object(backend, '_assert_no_pending_privacy_cleanup'),
-              patch.object(backend, '_load_standard_txt', AsyncMock(side_effect=reset_during_lookup)) as lookup,
-              patch.object(backend, '_offer_backend_candidates', return_value={'lnd-default'}),
+            return replacement
+
+        with (patch.object(backend, '_await_password_worker', reset_during_derivation),
+              patch.object(backend, '_load_standard_txt', AsyncMock()) as lookup,
               patch.object(backend, '_publish_standard_txt', AsyncMock()) as publish):
-            response = await self.client.post('/api/setup/config', json=payload, headers=headers)
+            response = await self.client.post('/api/setup/password', json={
+                'revision': revision, 'password': 'synthetic-stale-replacement',
+                'current_password': 'synthetic-app-login',
+            }, headers=headers)
             self.assertEqual(response.status_code, 409, response.text)
-            lookup.assert_awaited_once()
+            lookup.assert_not_awaited()
             publish.assert_not_awaited()
         self.assertEqual(config.load_config()['ui_password_hash'], reset_hash)
         self.assertNotIn('bip353_publications', config.load_config())

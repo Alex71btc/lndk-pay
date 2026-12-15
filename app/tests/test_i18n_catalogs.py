@@ -91,10 +91,22 @@ class DnssecNoticeTests(unittest.TestCase):
         self.assertLess(manager.index('id="aliasList"'), manager.rindex('class="hint dnssecNotice"'))
         self.assertLess(wallet.index('id="receiveBip353Create"'), wallet.index('class="small dnssecNotice"'))
         self.assertLess(manager.index('id="setupBolt12Address"'), manager.index('id="setupPrivacyForm"'))
-        self.assertLess(manager.index('id="setupPrivacyForm"'), manager.index('class="paymentModeLabel"'))
+        mode = manager.index('id="setupPaymentModeGroup" open hidden')
+        self.assertLess(manager.index('id="setupBackendGroup"'), mode)
+        self.assertLess(mode, manager.index('id="setupBaseDomain"'))
+        self.assertLess(mode, manager.index('id="setupPrivacyForm"'))
+        self.assertEqual(manager.count('name="paymentMode"'), 2)
+        self.assertIn('data-setup-dirty="mode"', manager[mode:manager.index('id="setupBaseDomain"')])
+        self.assertIn('href="/app?setup=1#setupPaymentModeTitle"', manager)
+        actions = manager.split('<div class="managerAdditionalActions">', 1)[1].split('</div>', 1)[0]
+        for control in ("createBip353DraftBtn", "refreshAliasBtn", "managerPrivacySettings"):
+            self.assertIn(f'id="{control}"', actions)
+        self.assertEqual(manager.count('id="managerPrivacySettings"'), 1)
+        self.assertIn('class="zapActivationOption"><input id="zapActivationZapOption"', manager)
+        self.assertIn('class="zapActivationOption"><input id="zapActivationNip05Option"', manager)
         self.assertLess(manager.index('</form>', manager.index('id="setupPrivacyForm"')), manager.index('id="saveSetupBtn"'))
-        self.assertIn('<button type="submit" data-i18n="privacy.save">', manager)
-        self.assertIn('data-i18n="privacy.separate_save_hint"', manager)
+        self.assertNotIn('<button type="submit" data-i18n="privacy.save">', manager)
+        self.assertNotIn('data-i18n="privacy.separate_save_hint"', manager)
         self.assertIn('data-i18n="privacy.section_title"', manager)
         self.assertIn('data-i18n="privacy.section_hint"', manager)
         for lang in build_i18n.LANGUAGES:
@@ -119,7 +131,8 @@ class DnssecNoticeTests(unittest.TestCase):
     def test_upgrade_compatibility_hint_and_expanded_address_settings(self):
         manager = (ROOT / "app/frontend/public/index.html").read_text()
         form = manager.split('id="setupPrivacyForm"', 1)[1].split('</form>', 1)[0]
-        self.assertIn('<details open>', form)
+        self.assertIn('<details>', form)
+        self.assertIn('data-setup-dirty="receive"', form)
         admin = (ROOT / "app/frontend/admin/index.html").read_text()
         self.assertNotIn('id="payAddressProtocol"', admin)
         self.assertIn('id="paymentMethodModal"', admin)

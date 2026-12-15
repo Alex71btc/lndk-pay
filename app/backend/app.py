@@ -37,10 +37,13 @@ import base64
 from bisect import bisect_left
 import bech32
 import sqlite3
+from contextlib import nullcontext
 from functools import wraps
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
 from fastapi import FastAPI, HTTPException, Query, Depends
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import FileResponse, Response, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -48,14 +51,21 @@ from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
-from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
+from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, nwc_history, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
-from backend import ui_password, lnurl_egress
+from backend.config import RELAY_OWN_RECEIPTS_KEY
+from backend import zap_notifications
+from backend import ui_password, lnurl_egress, setup_config
 from backend.bitcoin_wallet import MAX_MONEY
+from backend.local_nwc_relay import (
+    KHATRU_REVISION, RELAY_CLIENT_URL_KEY, RELAY_ENABLED_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY,
+    LocalNwcRelay, MAX_CONNECTIONS_PER_SUBSCRIPTION, prospective_public_url,
+)
 from backend.payment_outcomes import PaymentRejected
 from backend.offer_preview import amount_hint as offer_amount_hint
 from backend.nwc import (
     list_nwc_connections,
+    load_connection_metadata,
     create_nwc_connection,
     get_nwc_connection,
     build_nwc_uri,
@@ -95,6 +105,7 @@ LNDK_GRPC_HOST = os.environ.get("LNDK_GRPC_HOST", "").strip()
 LNDK_GRPC_PORT = os.environ.get("LNDK_GRPC_PORT", "7000").strip()
 LNDK_CERT_PATH = os.environ.get("LNDK_CERT_PATH", str(Path.home() / "lndk-tls-cert.pem"))
 LNDK_MACAROON_PATH = os.environ.get("LNDK_MACAROON_PATH", str(Path.home() / "admin.macaroon"))
+LNDK_OFFER_CERT_ERROR = "error.lndk_offer_certificate_unavailable"
 LNDK_INVOICE_TIMEOUT_SECONDS = max(
     1,
     int(os.environ.get("LNDK_INVOICE_TIMEOUT_SECONDS", "60")),
@@ -787,6 +798,7 @@ def init_db():
     except sqlite3.OperationalError:
         pass
     lightning_backends.migrate_history(conn)
+    nwc_history.init_history(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_created ON tx_history(created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_backend_created ON tx_history(backend_id, created_at DESC)")
     conn.execute("""
@@ -826,9 +838,11 @@ def save_tx_history_item(item: dict):
                 identifier,
                 created_at,
                 settled_at,
-                raw_json, backend_id
+                raw_json, backend_id, nwc_metadata_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    (SELECT nwc_metadata_json FROM tx_history
+                     WHERE backend_id = ? AND direction = ? AND payment_hash = ?))
             """,
             (
                 item["payment_hash"],
@@ -847,6 +861,9 @@ def save_tx_history_item(item: dict):
                 item.get("settled_at"),
                 json.dumps(item.get("raw_json", {})),
                 item.get("backend_id", "lnd-default"),
+                item.get("backend_id", "lnd-default"),
+                item["direction"],
+                item["payment_hash"],
             ),
         )
     _retain_history_fiat(item)
@@ -982,16 +999,7 @@ def _read_tx_history(
             params,
         ).fetchall()
 
-    items = []
-
-    for row in rows:
-        item = dict(row)
-
-        if item["raw_json"]:
-            item["raw_json"] = json.loads(item["raw_json"])
-
-        items.append(item)
-
+    items = [_decode_history_row(row) for row in rows]
     return _collapse_bolt12_outgoing_history(items)
 
 
@@ -1055,8 +1063,10 @@ def _history_match_table(conn, where_sql, params):
                              (item["history_id"], real_ids[real_hash]))
 
 
-def _decode_history_row(row):
+def _decode_history_row(row, *, include_nwc_metadata=False):
     item = dict(row)
+    if not include_nwc_metadata:
+        item.pop("nwc_metadata_json", None)
     if item["raw_json"]:
         item["raw_json"] = json.loads(item["raw_json"])
     return item
@@ -2075,14 +2085,9 @@ class AliasPrivacyUpdate(BaseModel):
     payment_page_enabled: StrictBool
 
 
-class AddressPrivacyUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class AddressPrivacyUpdate(setup_config.SetupAddressPrivacy):
     public_listing: StrictBool
     lnurl_wildcard: StrictBool
-    show_standard_receiving_qr: StrictBool = False
-    show_standard_offer: StrictBool = True
-    show_standard_bip353: StrictBool = True
-    show_standard_lnurl: StrictBool = True
 
 
 class CreateInvoiceRequest(BaseModel):
@@ -2135,6 +2140,7 @@ class NwcConnectionCreateRequest(BaseModel):
     backend_id: Optional[str] = None
     name: str = "NWC Connection"
     relay_url: str = "wss://relay.getalby.com/v1"
+    relay_source: Literal["external", "integrated"] = "external"
     allow_get_info: bool = True
     allow_get_balance: bool = True
     allow_pay_invoice: bool = True
@@ -2142,6 +2148,19 @@ class NwcConnectionCreateRequest(BaseModel):
     budget_period: Literal["none", "day", "week", "month"] = "day"
     budget_amount_sat: int = Field(default=0, ge=0, le=1000000000)
 
+
+
+class NwcConnectionEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    revision: int = Field(strict=True, ge=0)
+    allow_get_info: StrictBool
+    allow_get_balance: StrictBool
+    allow_pay_invoice: StrictBool
+    max_payment_sat: int = Field(strict=True, ge=0, le=100000000)
+    budget_period: Literal["none", "day", "week", "month"]
+    budget_amount_sat: int = Field(strict=True, ge=0, le=1000000000)
 
 
 # --- App -------------------------------------------------------------------
@@ -2385,21 +2404,27 @@ def _normalize_nostr_pubkey(value: str) -> str:
     return v.lower()
 
 
-def _get_identity_map() -> dict[str, dict]:
-    cfg = load_config()
+def _get_identity_map(cfg=None) -> dict[str, dict]:
+    cfg = load_config() if cfg is None else cfg
     identity_map = cfg.get("identity_map", {})
     return identity_map if isinstance(identity_map, dict) else {}
 
 
+def _put_identity_entry(cfg, alias, entry):
+    identities = cfg.setdefault("identity_map", {})
+    if not isinstance(identities, dict):
+        raise HTTPException(409, "Invalid identity configuration")
+    if alias not in identities and len(identities) >= IDENTITY_MAP_MAX_ENTRIES:
+        raise HTTPException(400, "too many identity entries")
+    identities[alias] = entry
+
+
 def _save_identity_entry(alias: str, entry: dict) -> None:
     def mutate(cfg):
-        identities = cfg.get("identity_map", {})
-        if not isinstance(identities, dict):
-            raise HTTPException(409, "Invalid identity configuration")
-        if alias not in identities and len(identities) >= IDENTITY_MAP_MAX_ENTRIES:
-            raise HTTPException(400, "too many identity entries")
-        identities[alias] = entry
-        cfg["identity_map"] = identities
+        previous = _get_identity_map(cfg).get(alias) or {}
+        updated = {**previous, **entry}
+        updated.pop("nip05_use_zap_identity", None)
+        _put_identity_entry(cfg, alias, updated)
         return True
     mutate_runtime_config(mutate)
 
@@ -2411,17 +2436,28 @@ def _get_identity_entry(alias: str) -> dict:
     return _get_identity_map().get(alias, {})
 
 
-def _get_nostr_identity_for_name(name: str) -> dict:
+def _identity_relays(identities, alias):
+    entry = identities.get(alias)
+    relays = entry.get("relays") if isinstance(entry, dict) else None
+    return _normalize_relays(relays or _effective_default_nostr_relays())
+
+
+def _get_nostr_identity_for_name(name: str, cfg=None) -> dict:
     username = (name or "").strip().lower()
     if not username:
         return {}
 
-    entry = _get_identity_entry(username)
+    identities = _get_identity_map(cfg)
+    entry = identities.get(username) or {}
     if entry:
+        source = username
+        pubkey = entry.get("nostr_pubkey", "")
+        if entry.get("zap_managed"):
+            source, pubkey = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, username)
         return {
             "alias": username,
-            "nostr_pubkey": str(entry.get("nostr_pubkey", "")).strip().lower(),
-            "relays": _normalize_relays(entry.get("relays") or _effective_default_nostr_relays()),
+            "nostr_pubkey": str(pubkey).strip().lower(),
+            "relays": _identity_relays(identities, source),
             "nip05_enabled": bool(entry.get("nip05_enabled", True)),
             "zap_enabled": bool(entry.get("zap_enabled", True)),
             "source": "config",
@@ -2494,15 +2530,15 @@ async def save_identity_config(payload: IdentityConfigPayload, request: Starlett
         "zap_enabled": bool(payload.zap_enabled),
     }
     _save_identity_entry(alias, entry)
+    await _refresh_nostr_identity_access()
 
-    return {
-        "alias": alias,
-        "nostr_pubkey": normalized_pubkey,
-        "relays": relays,
-        "nip05_enabled": bool(payload.nip05_enabled),
-        "zap_enabled": bool(payload.zap_enabled),
-        "saved": True,
-    }
+    return {"alias": alias, **entry, "saved": True}
+
+
+async def _refresh_nostr_identity_access():
+    if zap_notifications.policy(load_config())["mode"] in zap_notifications.LOCAL_MODES:
+        if relay := getattr(app.state, "local_nwc_relay", None):
+            await asyncio.shield(relay.refresh_access())
 
 # --- End Identity Config ---------------------------------------------------
 
@@ -3197,6 +3233,33 @@ def _receiving_lnurl_alias(username: str) -> dict[str, Any]:
     return {**alias, "backend_id": backend_id}
 
 
+def _zap_public_key(value) -> str:
+    try:
+        pubkey = _normalize_nostr_pubkey(value) if isinstance(value, str) else ""
+        if len(pubkey) == 64:
+            coincurve.PublicKeyXOnly(bytes.fromhex(pubkey))
+            return pubkey
+    except ValueError:
+        pass
+    return ""
+
+
+def _managed_zap_entry(cfg, username):
+    entry = _get_identity_map(cfg).get(username)
+    return entry if isinstance(entry, dict) and entry.get("zap_managed") is True else None
+
+
+def _lnurl_zap_keys(username, cfg):
+    managed = _managed_zap_entry(cfg, username)
+    if managed is None:
+        return _nostr_server_pubkey_hex(), _get_nostr_pubkey_hex_for_name(username)
+    if not managed.get("zap_enabled"):
+        return "", ""
+    _, pubkey = zap_notifications.identity_recipient(_get_identity_map(cfg), NOSTR_NAME_MAP, username)
+    recipient = _zap_public_key(pubkey)
+    return (_zap_activation_signer() if recipient else ""), recipient
+
+
 def _lnurl_callback_url(username: str) -> str:
     return f"{get_lnurl_base_url()}/api/lnurl/callback/{username}"
 
@@ -3294,14 +3357,13 @@ def _payment_target_discovery(username: str) -> dict[str, Any]:
         and lnurl_domain
         and lnurl_base_url.startswith("https://")
     )
-    identity = _get_nostr_identity_for_name(user) if lnurl_enabled else {}
-    nostr_pubkey = str(identity.get("nostr_pubkey") or "").strip()
-    zap_supported = bool(
-        lnurl_enabled
-        and identity.get("zap_enabled")
-        and nostr_pubkey
-        and _nostr_server_pubkey_hex()
-    )
+    if lnurl_enabled and _managed_zap_entry(cfg, user) is not None:
+        signer, nostr_pubkey = _lnurl_zap_keys(user, cfg)
+        zap_supported = bool(signer and nostr_pubkey)
+    else:
+        identity = _get_nostr_identity_for_name(user) if lnurl_enabled else {}
+        nostr_pubkey = str(identity.get("nostr_pubkey") or "").strip()
+        zap_supported = bool(identity.get("zap_enabled") and nostr_pubkey and _nostr_server_pubkey_hex())
     if lnurl_enabled:
         common_lnurl_capabilities = {
             "amount": {
@@ -3379,19 +3441,20 @@ def _read_macaroon_hex(path: str) -> str:
         raise HTTPException(status_code=500, detail=f"macaroon file not found: {path}") from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"failed to read macaroon file: {exc}") from exc
-def get_lnurl_base_domain():
-    cfg = load_config()
+def get_lnurl_base_domain(cfg=None):
+    cfg = load_config() if cfg is None else cfg
     return (cfg.get("lnurl_base_domain") or "").strip().lower() or LNURL_BASE_DOMAIN
 
 
-def get_lnurl_base_url():
-    cfg = load_config()
+def get_lnurl_base_url(cfg=None):
+    cfg = load_config() if cfg is None else cfg
     return (cfg.get("lnurl_base_url") or "").strip().rstrip("/") or LNURL_BASE_URL
 
 @_guard_lnd
 async def _create_bolt11_invoice(
     *,
     amount_sat: int,
+    amount_msat: int | None = None,
     memo: str = "",
     expiry: int = 3600,
     description_hash: Optional[str] = None,
@@ -3406,10 +3469,11 @@ async def _create_bolt11_invoice(
         "Content-Type": "application/json",
     }
 
-    payload: dict[str, Any] = {
-        "value": str(amount_sat),
-        "expiry": str(expiry),
-    }
+    payload: dict[str, Any] = {"expiry": str(expiry)}
+    if amount_msat is None:
+        payload["value"] = str(amount_sat)
+    else:
+        payload["value_msat"] = str(amount_msat)
 
     if memo:
         payload["memo"] = memo
@@ -3567,6 +3631,8 @@ async def _pay_bolt11_invoice(
         "memo": memo, "identifier": payment_request,
     }
 
+    if origin == "nwc":
+        attempt["invoice_amount_msat"] = int(invoice.amount_msat or 0)
     attempt["memo"] = memo or invoice.description or ""
     return await _send_lnd_payment(
         attempt, invoice.payee, headers, payload, legacy=True,
@@ -3725,6 +3791,11 @@ async def _send_lnd_payment(attempt, destination, headers, payload, *, legacy=Fa
         status == "SUCCEEDED" or legacy and not status
         and _lnd_preimage_matches(data.get("payment_preimage"), payment_hash)
     ):
+        if attempt.get("origin") == "nwc":
+            paid = _lnd_amount_field(data, "value_msat")
+            if (not _lnd_preimage_matches(data.get("payment_preimage"), payment_hash)
+                    or paid is not None and paid != attempt["invoice_amount_msat"]):
+                raise HTTPException(502, unknown)
         _finish_lnd_submission(payment_hash, "settled", data,
                                fee_sat=_lnd_amount_field(data, "fee_sat") or 0,
                                amount_sat=_lnd_amount_field(data, "value_sat"))
@@ -4005,8 +4076,8 @@ async def _resolve_lnurl_bech32_invoice(
         "invoice_data": invoice_data,
     }
 
-def get_bip353_base_domain():
-    cfg = load_config()
+def get_bip353_base_domain(cfg=None):
+    cfg = load_config() if cfg is None else cfg
 
     # 1. explizit gesetzt
     cfg_domain = str(cfg.get("bip353_base_domain", "")).strip().lower()
@@ -4073,15 +4144,8 @@ def _bip353_setup_address_domain(payload: dict[str, Any]) -> tuple[str, str]:
     # Older clients send only the address. Preserve that API while making the
     # shared domain explicit for the new Setup and every BIP353 alias.
     domain = str(payload.get('bip353_base_domain', address_domain) or '').strip().lower().rstrip('.')
-    try:
-        domain = domain.encode('idna').decode('ascii')
-        address_domain = address_domain.rstrip('.').encode('idna').decode('ascii')
-    except UnicodeError:
-        raise HTTPException(400, 'Invalid BIP353 domain') from None
-    if (len(domain) > 253 or '.' not in domain or
-        any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
-            for label in domain.split('.'))):
-        raise HTTPException(400, 'Enter a BIP353 domain without https://, a port or a path')
+    domain = setup_config.domain_name(domain)
+    address_domain = setup_config.domain_name(address_domain)
     if domain != address_domain:
         raise HTTPException(400, 'The public BOLT12 address must use the BIP353 domain')
     return f'{username}@{domain}', domain
@@ -4139,10 +4203,10 @@ def _assert_alias_name_available(cfg: dict[str, Any], name: str) -> None:
     _assert_bip353_name_available(cfg, name)
 
 
-def _lnurl_registration_configured() -> bool:
-    domain = get_lnurl_base_domain()
+def _lnurl_registration_configured(cfg=None) -> bool:
+    domain = get_lnurl_base_domain(cfg)
     try:
-        base_url = urlparse(get_lnurl_base_url())
+        base_url = urlparse(get_lnurl_base_url(cfg))
         return bool(
             _valid_lnurl_hostname(domain) and base_url.scheme == "https"
             and _valid_lnurl_hostname(base_url.hostname or "")
@@ -4258,6 +4322,10 @@ def _receiving_bip353_aliases(
     return result
 
 def _create_offer_internal(payload: OfferRequest) -> OfferResponse:
+    cert = Path(LNDK_CERT_PATH)
+    if not os.access(cert, os.R_OK) or not cert.is_file():
+        raise HTTPException(503, detail={"code": LNDK_OFFER_CERT_ERROR})
+
     args = _base_command() + ["create-offer", "--description", payload.description]
 
     if payload.amount is not None:
@@ -4613,11 +4681,16 @@ def _last_public_bip353_publication(cfg, name, cf):
 
 
 def _public_bip353_backend_id(cfg, name, cf):
-    if item := _last_public_bip353_publication(cfg, name, cf):
+    item = _last_public_bip353_publication(cfg, name, cf)
+    if not item and cfg.get("bip353_publications"):
+        item = cfg["bip353_publications"][-1]
+    if item:
         backend_id = _known_offer_backend_id(item.get("offer"), cfg)
         if backend_id and backend_id == item.get("backend_id"):
             return backend_id
         raise HTTPException(409, "The original BIP353 receiving wallet cannot be verified.")
+    if len(_available_receiving_backends(cfg)) > 1:
+        raise HTTPException(409, "Select the standard BIP353 receiving wallet explicitly.")
     return _public_receiving_backend_id(cfg)
 
 
@@ -4685,7 +4758,9 @@ async def _standard_offer_for_backend(cfg, address, backend_id, offer=""):
             offer = (await _create_bound_offer(
                 OfferRequest(description=address[:128]), backend_id, cfg,
             )).offer
-    except (HTTPException, httpx.HTTPError, OSError, ValueError):
+    except (HTTPException, httpx.HTTPError, OSError, ValueError) as error:
+        if isinstance(error, HTTPException) and error.detail == {"code": LNDK_OFFER_CERT_ERROR}:
+            raise
         raise HTTPException(502, detail={"code": "receive.standard_offer_failed"}) from None
     if not offer.startswith("lno1") or _offer_backend_candidates(offer, cfg) != {backend_id}:
         raise HTTPException(409, detail={"code": "receive.standard_offer_conflict"})
@@ -5343,7 +5418,7 @@ def lnurl_pay_metadata(username: str, response: Response = None) -> LnurlPayMeta
         min_sendable = fixed_msat
         max_sendable = fixed_msat
 
-    receipt_signer_pubkey = _nostr_server_pubkey_hex()
+    receipt_signer_pubkey, _ = _lnurl_zap_keys(alias["username"], load_config())
     return LnurlPayMetadataResponse(
         callback=_lnurl_callback_url(alias["username"]),
         minSendable=min_sendable,
@@ -5415,10 +5490,17 @@ async def lnurl_callback(
 
     memo = comment.strip() if comment else ""
     zap_request_event = None
-    recipient_nostr_hex = _get_nostr_pubkey_hex_for_name(username)
+    receipt_signer = ""
+    zap_config = load_config()
+    zap_alias = username.strip().lower()
+    managed_zap = _managed_zap_entry(zap_config, zap_alias)
+    available_signer, recipient_nostr_hex = _lnurl_zap_keys(zap_alias, zap_config)
 
     if nostr:
-        if not _nostr_server_pubkey_hex():
+        receipt_signer = available_signer
+        if not receipt_signer:
+            if managed_zap is not None and not recipient_nostr_hex:
+                raise HTTPException(403, "Zaps are disabled for this Lightning Address")
             raise HTTPException(
                 status_code=503,
                 detail="Nostr zap receipt signer is not available",
@@ -5479,8 +5561,19 @@ async def lnurl_callback(
                     "identifier": alias["identifier"],
                     "published": False,
                 }
+                if managed_zap is not None:
+                    pending_item["expected_receipt_signer"] = receipt_signer
+                relay_cfg = load_config()
+                if relay_cfg.get(RELAY_OWN_RECEIPTS_KEY) is True:
+                    pending_item["local_receipt_signer"] = receipt_signer
+                delivery = zap_notifications.policy(relay_cfg)
+                # External is the implicit plan of old jobs; all other modes,
+                # including disabled, must survive settlement and restart.
+                if delivery["mode"] != "external":
+                    pending_item["notification_delivery"] = delivery
 
                 _queue_pending_zap(pending_key, pending_item)
+                nwc_history.remember_incoming_zap(_db_conn, pending_item)
                 NOSTR_ZAP_WAKE_EVENT.set()
                 print(
                     f"[Zap] queued hash={payment_hash[-12:]} relays={len(relays)}",
@@ -5498,7 +5591,6 @@ async def lnurl_callback(
     if zap_request_event:
         success_message = f"Zap invoice for {alias['identifier']}"
 
-    receipt_signer_pubkey = _nostr_server_pubkey_hex()
     return {
         "pr": payment_request,
         "routes": [],
@@ -5507,8 +5599,8 @@ async def lnurl_callback(
             "message": success_message,
         },
         "disposable": False,
-        "allowsNostr": bool(receipt_signer_pubkey),
-        "nostrPubkey": receipt_signer_pubkey,
+        "allowsNostr": bool(available_signer),
+        "nostrPubkey": available_signer,
     }
 
 @app.get("/api/setup/status")
@@ -6522,18 +6614,21 @@ def get_setup_config(request: StarletteRequest, response: Response = None):
     result["cloudflare"] = {key: cf[key] for key in ("enabled", "zone_name", "zone_id")}
     result["cloudflare"]["api_token_set"] = bool(cf["api_token"])
     result['bip353_base_domain'] = get_bip353_base_domain()
-    result["receiving_addresses"] = _manager_receiving_addresses(cfg)
+    result["receiving_addresses"] = _manager_receiving_addresses(cfg, include_zaps=authenticated_setup)
     result["allow_unsigned_bip353"] = _allow_unsigned_bip353(cfg)
     if authenticated_setup:
         result["address_privacy"] = _address_privacy(cfg)
         result["public_standard_offer"] = _public_standard_offer_status(cfg)
+    result.update(_setup_public_fields(cfg, authenticated=authenticated_setup))
     result["lightning_backend"] = lightning_backends.public_state(cfg)
     return result
 
 
-def _manager_receiving_addresses(cfg: dict[str, Any]) -> dict[str, Any]:
+def _manager_receiving_addresses(cfg: dict[str, Any], *, include_zaps=False) -> dict[str, Any]:
     """Report the same owner the LNURL callback uses for the standard address."""
     lnurl, _ = _manager_standard_lnurl_binding(cfg, get_public_lnurl_address().strip())
+    if include_zaps and lnurl["available"] and _lnurl_registration_configured(cfg):
+        lnurl["zap_status"] = _zap_activation_status(cfg, _address_username(lnurl["address"]), _zap_activation_signer())
     return {"bip353_address": get_public_bolt12_address().strip(), "lnurl": lnurl}
 
 
@@ -6551,6 +6646,182 @@ def _manager_standard_lnurl_binding(cfg: dict[str, Any], address: str):
             lnurl["wallet"] = _receiving_wallet_name(owner)
             lnurl["available"] = not privacy_mode_enabled() and lightning_backends.can_issue_public_invoice(cfg, owner)
     return lnurl, owner
+
+
+def _zap_activation_signer():
+    try:
+        return _nostr_server_pubkey_hex()
+    except ValueError:
+        return ""
+
+
+def _zap_activation_status(cfg, alias, signer):
+    if not _zap_configured(cfg, alias):
+        return "off"
+    _, pubkey = zap_notifications.identity_recipient(_get_identity_map(cfg), NOSTR_NAME_MAP, alias)
+    if not signer or not _zap_public_key(pubkey):
+        return "waiting"
+    return "on" if _managed_zap_entry(cfg, alias) is not None else "legacy"
+
+
+def _zap_configured(cfg, alias):
+    identities = _get_identity_map(cfg)
+    entry = identities.get(alias, {})
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("zap_managed") is True:
+        return bool(entry.get("zap_enabled"))
+    _, pubkey = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    return bool(entry.get("zap_enabled", True) and _zap_public_key(pubkey))
+
+
+def _zap_activation_target(cfg, address):
+    address = address.strip().lower()
+    alias, _, domain = address.partition("@")
+    standard = (cfg.get("public_lnurl_address") or PUBLIC_LNURL_ADDRESS).strip().lower()
+    if (zap_notifications.private_mode(cfg) or not _lnurl_registration_configured(cfg)
+            or domain != get_lnurl_base_domain(cfg) or not LNURL_USERNAME_RE.fullmatch(alias)
+            or (alias not in (cfg.get("aliases") or {}) and address != standard)):
+        raise HTTPException(409, detail={"code": "zap.activation.unavailable"})
+    try:
+        target = _resolve_lnurl_alias(alias, cfg)
+    except HTTPException:
+        raise HTTPException(409, detail={"code": "zap.activation.unavailable"}) from None
+    owner = target.get("backend_id", _public_receiving_backend_id(cfg))
+    if not lightning_backends.can_issue_public_invoice(cfg, owner):
+        raise HTTPException(409, detail={"code": "zap.activation.unavailable"})
+    return address, alias, owner
+
+
+def _zap_activation_identities(cfg):
+    identities = _get_identity_map(cfg)
+    choices = {}
+    for alias in sorted(identities.keys() | NOSTR_NAME_MAP.keys()):
+        entry = identities.get(alias) or {}
+        if not LNURL_USERNAME_RE.fullmatch(alias) or not isinstance(entry, dict):
+            continue
+        pubkey = _zap_public_key(entry.get("nostr_pubkey") or NOSTR_NAME_MAP.get(alias))
+        if pubkey:
+            choices[alias] = {"npub": _hex_pubkey_to_npub(pubkey), "relays": _identity_relays(identities, alias)}
+    return choices
+
+
+def _zap_activation_view(cfg, target):
+    address, alias, owner = target
+    signer = _zap_activation_signer()
+    identities = _get_identity_map(cfg)
+    source, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    pubkey = _zap_public_key(key)
+    entry = identities.get(alias, {})
+    domain = cfg.get("nip05_domain") or ""
+    return JSONResponse({
+        "address": address,
+        "wallet": _receiving_wallet_name(owner),
+        "revision": _setup_revision(cfg),
+        "status": _zap_activation_status(cfg, alias, signer),
+        "zap_enabled": _zap_configured(cfg, alias),
+        "signer_ready": bool(signer),
+        "nip05_address": f"{alias}@{domain}" if domain else "",
+        "nip05_enabled": isinstance(entry, dict) and bool(entry.get("nip05_enabled")),
+        "identity": {"alias": source, "npub": _hex_pubkey_to_npub(pubkey),
+                     "relays": _identity_relays(identities, source)} if pubkey else None,
+        "identity_blocked": not isinstance(entry, dict) or (bool(key or entry.get("zap_identity_alias")) and not pubkey),
+        "choices": {} if pubkey else _zap_activation_identities(cfg),
+    }, headers=_no_store_headers())
+
+
+class ZapActivation(setup_config.SetupInput):
+    address: str = Field(max_length=320)
+    revision: str = Field(min_length=64, max_length=64)
+    action: Literal["enable", "save", "initialize_signer"]
+    confirmed: StrictBool
+    zap_enabled: StrictBool | None = None
+    nip05_enabled: StrictBool | None = None
+    identity_alias: str = Field(default="", max_length=64)
+    nostr_pubkey: str = Field(default="", max_length=128, repr=False)
+
+
+@app.get("/api/identity-config/zap")
+def get_zap_activation(request: StarletteRequest, address: str = Query(max_length=320)):
+    require_pay_auth(request)
+    cfg = load_config()
+    return _zap_activation_view(cfg, _zap_activation_target(cfg, address))
+
+
+@app.post("/api/identity-config/zap")
+async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    if not payload.confirmed:
+        raise HTTPException(422, detail={"code": "zap.activation.confirm_required"})
+    cfg = load_config()
+    if payload.revision != _setup_revision(cfg):
+        raise HTTPException(409, detail={"code": "zap.activation.conflict"})
+    target = _zap_activation_target(cfg, payload.address)
+    if payload.action == "initialize_signer":
+        try:
+            await _ensure_nostr_server_key_for_nwc(for_zaps=True)
+        except (HTTPException, OSError, RuntimeError, ValueError):
+            raise HTTPException(409, detail={"code": "zap.activation.signer_unavailable"}) from None
+        return _zap_activation_view(cfg, target)
+    zap_enabled = True if payload.action == "enable" else payload.zap_enabled
+    nip05_enabled = payload.nip05_enabled
+    if zap_enabled is None and nip05_enabled is None:
+        raise HTTPException(422, detail={"code": "zap.activation.confirm_required"})
+    if zap_enabled is True and not _zap_activation_signer():
+        raise HTTPException(409, detail={"code": "zap.activation.signer_unavailable"})
+    if nip05_enabled is True and not cfg.get("nip05_domain"):
+        raise HTTPException(409, detail={"code": "zap.activation.nip05_domain_required"})
+
+    _, alias, _ = target
+    identities = _get_identity_map(cfg)
+    stored = identities.get(alias, {})
+    if not isinstance(stored, dict):
+        raise HTTPException(409, detail={"code": "zap.activation.identity_preserved"})
+    entry = dict(stored)
+    _, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    if key or entry.get("zap_identity_alias"):
+        if ((zap_enabled is True or nip05_enabled is True) and not _zap_public_key(key)
+                or payload.identity_alias or payload.nostr_pubkey):
+            raise HTTPException(409, detail={"code": "zap.activation.identity_preserved"})
+    elif zap_enabled is True or nip05_enabled is True:
+        choices = _zap_activation_identities(cfg)
+        if payload.identity_alias:
+            if payload.nostr_pubkey or payload.identity_alias not in choices:
+                raise HTTPException(422, detail={"code": "zap.activation.invalid_identity"})
+            entry["zap_identity_alias"] = payload.identity_alias
+        else:
+            pubkey = _zap_public_key(payload.nostr_pubkey)
+            if not pubkey:
+                raise HTTPException(422, detail={"code": "zap.activation.invalid_identity"})
+            npub = _hex_pubkey_to_npub(pubkey)
+            if any(npub == choice["npub"] for choice in choices.values()):
+                raise HTTPException(409, detail={"code": "zap.activation.choose_existing"})
+            entry["nostr_pubkey"] = pubkey
+        # A newly associated public key must not implicitly opt in to legacy Zaps.
+        if zap_enabled is None:
+            zap_enabled = False
+    if zap_enabled is not None:
+        entry.update(zap_managed=True, zap_enabled=zap_enabled)
+    if nip05_enabled is not None:
+        entry["nip05_enabled"] = nip05_enabled
+        if nip05_enabled and not entry.get("nostr_pubkey"):
+            entry["nip05_use_zap_identity"] = True
+        else:
+            entry.pop("nip05_use_zap_identity", None)
+    else:
+        entry.setdefault("nip05_enabled", False)
+    updated = copy.deepcopy(cfg)
+    _put_identity_entry(updated, alias, entry)
+    try:
+        saved = save_config(updated, expected_config=cfg, strict_setup=True)
+    except HTTPException as error:
+        if error.status_code == 409:
+            raise HTTPException(409, detail={"code": "zap.activation.conflict"}) from None
+        raise
+    await _refresh_nostr_identity_access()
+    return _zap_activation_view(saved, target)
 
 
 _own_dnssec_status_cache = None
@@ -6656,235 +6927,467 @@ from fastapi.staticfiles import StaticFiles
 app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 
 
-async def _setup_standard_receiving_backend(cfg, previous_address, previous_mode, previous_cf):
-    """Keep the former BOLT12 wallet when renaming an already bound address."""
-    available = {choice["id"] for choice in _available_receiving_backends(cfg)}
-    if not previous_address or previous_address == "bolt12@pay.local":
-        default = _public_receiving_backend_id(cfg)
-        if default in available:
-            return default
-    elif previous_mode == "cloudflare":
+_SETUP_REVISION_KEY = secrets.token_bytes(32)
+
+
+def _setup_revision(cfg):
+    snapshot = {key: cfg[key] for key in backend_config.SETUP_CONFIG_FIELDS if key in cfg}
+    encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    return hmac.new(_SETUP_REVISION_KEY, encoded, hashlib.sha256).hexdigest()
+
+
+def _check_setup_revision(cfg, revision):
+    if revision is not None and revision != _setup_revision(cfg):
+        raise HTTPException(409, "Configuration changed. Reload Setup before saving.")
+
+
+def _previous_setup_dns_address(cfg):
+    cf = _saved_cloudflare_config(cfg)
+    if not _cloudflare_publication_available(cfg, cfg["public_bolt12_address"]):
+        return None
+    current = _public_bip353_dns_name(cfg["public_bolt12_address"], cf["zone_name"])
+    if not _last_public_bip353_publication(cfg, current, cf):
+        return None
+    for item in reversed(cfg.get("bip353_publications") or []):
+        name = item.get("dns_name", "")
+        if item.get("zone_id") == cf["zone_id"] and name != current:
+            user, marker, domain = name.partition(".user._bitcoin-payment.")
+            if marker and HRN_RE.fullmatch(f"{user}@{domain}") and (
+                domain == cf["zone_name"] or domain.endswith("." + cf["zone_name"])
+            ):
+                return f"{user}@{domain}"
+    return None
+
+
+def _setup_public_fields(cfg, *, authenticated=True):
+    policy = cfg.get("setup_domains") or {}
+    effective = _setup_domain_values(cfg)
+    cf = _saved_cloudflare_config(cfg)
+    fallbacks = {}
+    if authenticated:
         try:
-            name = _public_bip353_dns_name(previous_address, previous_cf["zone_name"])
-            publication = _last_public_bip353_publication(cfg, name, previous_cf)
-            if publication:
-                offer = publication["offer"]
-            else:
-                _, offer = await _load_standard_txt(name, previous_cf)
-            owners = _offer_backend_candidates(offer, cfg)
-            if len(owners) == 1:
-                backend_id = next(iter(owners))
-                return backend_id if backend_id in available else None
-            if owners:
-                return None
+            fallbacks["lnurl_base_domain"] = setup_config.domain_name(LNURL_BASE_DOMAIN)
         except HTTPException:
-            # Old DNS may have been removed or its credentials replaced.
-            # Without evidence, the next address can be assigned in Receive.
-            return None
-    return next(iter(available)) if len(available) == 1 else None
+            pass
+        try:
+            public_url = lnurl_egress.checked_url(LNURL_BASE_URL)
+            if not public_url.query:
+                fallbacks["lnurl_base_url"] = LNURL_BASE_URL
+        except HTTPException:
+            pass
+    return {
+        "revision": _setup_revision(cfg),
+        "base_domain": policy.get("base_domain"),
+        "domain_sources": {key: policy.get("sources", {}).get(key, "legacy") for key in setup_config.DOMAIN_FIELDS},
+        "effective_domains": effective,
+        **({
+            "domain_overrides": {
+                **{key: cfg.get(key, "") for key in setup_config.DOMAIN_FIELDS if key != "cloudflare_zone_name"},
+                "cloudflare_zone_name": cf["zone_name"],
+            },
+            "domain_fallbacks": fallbacks,
+            "effective_addresses": {
+                "public_bolt12_address": cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS,
+                "public_lnurl_address": cfg.get("public_lnurl_address") or PUBLIC_LNURL_ADDRESS,
+            },
+        } if authenticated else {}),
+        "guided_defaults": not policy and _setup_pristine(cfg, effective),
+        "cloudflare": {key: cf[key] for key in ("enabled", "zone_name", "zone_id")} | {"api_token_set": bool(cf["api_token"])},
+        "authenticated_setup": authenticated,
+        "allow_unsigned_bip353": _allow_unsigned_bip353(cfg),
+        "public_receiving_backend_id": cfg.get("public_receiving_backend_id", ""),
+        "public_wss_url": cfg.get(RELAY_PUBLIC_URL_KEY) if authenticated else None,
+        "previous_bip353_address": _previous_setup_dns_address(cfg) if authenticated else None,
+        "public_bolt12_address": cfg.get("public_bolt12_address", ""),
+        "public_lnurl_address": cfg.get("public_lnurl_address", ""),
+        "payment_mode": cfg.get("payment_mode", "compatibility"),
+        "dns_mode": cfg.get("dns_mode", "none"),
+        **({"address_privacy": _address_privacy(cfg)} if authenticated else {}),
+    }
+
+
+def _setup_domain_values(cfg):
+    return {
+        "bip353_base_domain": get_bip353_base_domain(cfg),
+        "lnurl_base_domain": get_lnurl_base_domain(cfg),
+        "lnurl_base_url": get_lnurl_base_url(cfg),
+        "cloudflare_zone_name": _saved_cloudflare_config(cfg)["zone_name"],
+        "nip05_domain": cfg.get("nip05_domain", ""),
+    }
+
+
+def _setup_pristine(cfg, values):
+    return (
+        not cfg.get("bip353_base_domain")
+        and values["bip353_base_domain"] in {"", "pay.local"}
+        and not any(values[key] for key in setup_config.DOMAIN_FIELDS[1:])
+        and not any(cfg.get(key) for key in ("aliases", "bip353_publications", "identity_map"))
+        and cfg.get("public_bolt12_address", "") in {"", "bolt12@pay.local"}
+        and cfg.get("public_lnurl_address", "") in {"", "lnurl@pay.local"}
+        and not (PUBLIC_BIP353_ADDRESS or PUBLIC_LNURL_ADDRESS or os.getenv("BIP353_BASE_DOMAIN"))
+    )
+
+
+def _setup_domains(cfg, changes, previous, *, legacy):
+    old_values = _setup_domain_values(previous)
+    policy = previous.get("setup_domains") or {}
+    base = changes.get("base_domain", policy.get("base_domain"))
+    if base is not None and "base_domain" in changes:
+        base = setup_config.domain_name(base, field="base_domain" if not legacy else None)
+    sources = dict(policy.get("sources", {}))
+    requested = changes.get("domain_sources", {})
+    if base and not policy.get("base_domain"):
+        # Keep every existing value unless inheritance was selected expressly.
+        # Only a setup with no public domain, aliases or environment defaults
+        # can take all the guided defaults automatically.
+        pristine = _setup_pristine(previous, old_values)
+        sources = {**dict.fromkeys(setup_config.DOMAIN_FIELDS, "inherited" if pristine else "custom"),
+                   **sources}
+    sources.update(requested)
+    explicit = {key: changes[key] for key in setup_config.DOMAIN_FIELDS if key in changes}
+    if "zone_name" in changes.get("cloudflare", {}):
+        explicit["cloudflare_zone_name"] = changes["cloudflare"]["zone_name"]
+
+    for key, value in explicit.items():
+        if sources.get(key) == "inherited" and key not in requested:
+            if (legacy and value != old_values[key]) or (not policy and not legacy):
+                sources[key] = "custom"
+            elif not legacy:
+                raise HTTPException(422, f"Select custom for {key} before setting a value.")
+    if not base and (requested or "base_domain" in changes) and "inherited" in sources.values():
+        raise HTTPException(422, "Inherited domain fields require a base domain.")
+    if base:
+        cfg["setup_domains"] = {"base_domain": base, "sources": sources}
+    elif requested or "base_domain" in changes:
+        if sources:
+            cfg["setup_domains"] = {"sources": sources}
+        else:
+            cfg.pop("setup_domains", None)
+
+    for key in setup_config.DOMAIN_FIELDS:
+        if sources.get(key) == "inherited":
+            if key in explicit and not legacy:
+                raise HTTPException(422, f"Remove the override for inherited field {key}.")
+            if key == "cloudflare_zone_name" and cfg["dns_mode"] != "cloudflare":
+                continue
+            value = (f"https://{get_lnurl_base_domain(cfg)}" if key == "lnurl_base_url" else base)
+            if key == "lnurl_base_url" and not get_lnurl_base_domain(cfg):
+                raise HTTPException(422, "An inherited LNURL URL requires an effective LNURL domain.")
+        elif key in explicit:
+            value = explicit[key].strip()
+            if key == "lnurl_base_url":
+                value = value.rstrip("/")
+                if value and value != old_values[key]:
+                    with setup_config.field_error("lnurl_base_url" if not legacy else None):
+                        lnurl_egress.checked_url(value)
+                    if urlsplit(value).query:
+                        raise setup_config.setup_error(400, "The LNURL base URL cannot contain a query.",
+                                                       "lnurl_base_url" if not legacy else None)
+            elif value:
+                value = setup_config.domain_name(value, field=key if not legacy else None)
+        else:
+            continue
+        if key == "cloudflare_zone_name":
+            cfg["cloudflare"]["zone_name"] = value
+        else:
+            cfg[key] = value
+
+
+def _apply_setup_changes(cfg, changes, previous, *, legacy=False):
+    for key in ("payment_mode", "dns_mode"):
+        if key in changes:
+            cfg[key] = changes[key]
+    if previous.get("dns_mode") == "cloudflare" and cfg["dns_mode"] != "cloudflare":
+        cfg["cloudflare"]["enabled"] = False
+    if "zone_id" in changes.get("cloudflare", {}):
+        zone_id = changes["cloudflare"]["zone_id"].strip()
+        if zone_id and not re.fullmatch(r"[a-zA-Z0-9_-]+", zone_id):
+            raise setup_config.setup_error(400, "Invalid Cloudflare zone ID", "cloudflare_zone_id" if not legacy else None)
+        cfg["cloudflare"]["zone_id"] = zone_id
+    if "address_privacy" in changes:
+        _apply_address_privacy(cfg, changes["address_privacy"])
+    _setup_domains(cfg, changes, previous, legacy=legacy)
+
+    for address_key, domain_key, domain_resolver, legacy_placeholder in (
+        ("public_bolt12_address", "bip353_base_domain", get_bip353_base_domain, "bolt12@pay.local"),
+        ("public_lnurl_address", "lnurl_base_domain", get_lnurl_base_domain, "lnurl@pay.local"),
+    ):
+        old_address = previous.get(address_key, "")
+        value = changes.get(address_key, old_address).strip()
+        before_domain, after_domain = domain_resolver(previous), domain_resolver(cfg)
+        # Keep unrelated legacy LNURL addresses. Move a standard address that
+        # belongs to an inherited domain only when that domain changes.
+        sources = (cfg.get("setup_domains") or {}).get("sources", {})
+        if (address_key not in changes and sources.get(domain_key) == "inherited"
+                and after_domain != before_domain and "@" in value
+                and (value == legacy_placeholder or value.rsplit("@", 1)[1].lower() == before_domain)):
+            value = f"{value.split('@', 1)[0]}@{after_domain}"
+        legacy_bip353_input = legacy and address_key == "public_bolt12_address" and address_key in changes
+        if value == old_address and before_domain == after_domain and not legacy_bip353_input:
+            continue
+        if address_key == "public_bolt12_address":
+            if value:
+                inputs = {"public_bolt12_address": value}
+                if (domain_key in changes or sources.get(domain_key) == "inherited"
+                        or (cfg.get(domain_key) and not legacy_bip353_input)):
+                    inputs[domain_key] = cfg[domain_key]
+                with setup_config.field_error(address_key if not legacy else None):
+                    value, cfg[domain_key] = _bip353_setup_address_domain(inputs)
+            elif (cfg.get(domain_key) or cfg["dns_mode"] != "none"
+                  or (legacy and old_address not in {"", legacy_placeholder})):
+                raise setup_config.setup_error(400, "A public BOLT12 address is required for this setup.",
+                                               address_key if not legacy else None)
+        elif value and value != old_address:
+            if not HRN_RE.fullmatch(value):
+                raise setup_config.setup_error(400, "Invalid public LNURL address", address_key if not legacy else None)
+            name, domain = value.rsplit("@", 1)
+            with setup_config.field_error(address_key if not legacy else None):
+                value = f"{_normalize_alias_name(name)}@{setup_config.domain_name(domain)}"
+        if value.lower() != old_address.lower() and _address_username(value) in (cfg.get("aliases") or {}):
+            detail = {"code": "receive.alias_conflict"}
+            if not legacy:
+                detail["field"] = address_key
+            raise HTTPException(409, detail=detail)
+        cfg[address_key] = value
+
+    old_values, new_values = _setup_domain_values(previous), _setup_domain_values(cfg)
+    if cfg.get("dns_mode") == "cloudflare" and (
+        previous.get("dns_mode") != "cloudflare"
+        or old_values["cloudflare_zone_name"] != new_values["cloudflare_zone_name"]
+        or cfg["public_bolt12_address"] != previous["public_bolt12_address"]
+        or cfg["bip353_base_domain"] != previous["bip353_base_domain"]
+    ):
+        with setup_config.field_error("cloudflare_zone_name" if not legacy else None):
+            _public_bip353_dns_name(
+                cfg["public_bolt12_address"] or PUBLIC_BIP353_ADDRESS, new_values["cloudflare_zone_name"],
+            )
+    if not legacy and not changes.get("confirm_public_address_change"):
+        moves_domain = any(
+            old_values[key] not in {"", "pay.local"} and old_values[key] != new_values[key]
+            for key in setup_config.DOMAIN_FIELDS if key != "cloudflare_zone_name"
+        )
+        moves_address = any(
+            previous[key] not in {"", "bolt12@pay.local", "lnurl@pay.local"} and previous[key] != cfg[key]
+            for key in ("public_bolt12_address", "public_lnurl_address")
+        )
+        if moves_domain or moves_address:
+            raise HTTPException(409, detail={"code": "setup.confirm_public_address_change"})
+
+
+async def _commit_setup(previous, cfg, *, authenticated=True):
+    relay = getattr(app.state, "local_nwc_relay", None)
+    wss_changed = cfg.get(RELAY_PUBLIC_URL_KEY) != previous.get(RELAY_PUBLIC_URL_KEY)
+    refresh_relay = relay and (wss_changed or cfg["payment_mode"] != previous["payment_mode"])
+    async with app.state.relay_control_lock if refresh_relay else nullcontext():
+        if wss_changed:
+            _validate_setup_relay_address(cfg, previous, relay)
+        saved = save_config(cfg, expected_config=previous, strict_setup=True)
+        if refresh_relay:
+            if wss_changed:
+                relay.public_wss_url = saved[RELAY_PUBLIC_URL_KEY]
+            if relay.enabled and relay.status()["state"] == "ready":
+                try:
+                    await asyncio.shield(relay.refresh_access())
+                except Exception:
+                    # Configuration is already durably committed.
+                    return _setup_saved_response(saved, authenticated=authenticated, relay_refresh_pending=True)
+    return _setup_saved_response(saved, authenticated=authenticated)
+
+
+def _setup_saved_response(cfg, *, authenticated=True, **status):
+    return JSONResponse({"ok": True, **_setup_public_fields(cfg, authenticated=authenticated), **status},
+                        headers=_no_store_headers())
+
+
+@app.exception_handler(RequestValidationError)
+async def _setup_validation_errors(request, exc):
+    if request.url.path in {"/api/setup/config", "/api/setup/password", "/api/setup/cloudflare-token", "/api/identity-config/zap",
+                             "/api/setup/previous-bip353-record/delete"}:
+        # FastAPI normally includes the invalid raw input in validation errors.
+        return JSONResponse({"detail": "Invalid setup settings"}, status_code=422, headers=_no_store_headers())
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.patch("/api/setup/config")
+@_serialize_offer_publication
+async def patch_setup_config(payload: setup_config.SetupPatch, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    previous = load_config()
+    if payload.revision != _setup_revision(previous):
+        raise HTTPException(409, detail={"code": "setup.revision_conflict"})
+    cfg = copy.deepcopy(previous)
+    changes = payload.model_dump(exclude_unset=True, exclude={"revision", "cloudflare_api_token"})
+    _apply_setup_changes(cfg, changes, previous)
+    token = payload.cloudflare_api_token.strip()
+    if token:
+        if cfg["dns_mode"] != "cloudflare":
+            raise HTTPException(422, "Select Cloudflare as the DNS mode before saving its token.")
+        cfg["cloudflare"]["api_token"] = token
+    if "public_wss_url" in changes:
+        with setup_config.field_error("public_wss_url"):
+            cfg[RELAY_PUBLIC_URL_KEY] = _normalize_setup_relay_address(changes["public_wss_url"])
+    try:
+        return await _commit_setup(previous, cfg)
+    except HTTPException as error:
+        if error.status_code == 409 and error.detail == "Configuration changed. Reload Setup before saving.":
+            raise HTTPException(409, detail={"code": "setup.revision_conflict"}) from None
+        if error.status_code == 422 and "public_wss_url" in changes:
+            raise setup_config.setup_error(422, error.detail, "public_wss_url") from None
+        raise
+
+
+async def _setup_password_hash(previous, password, current_password, request):
+    if not password or len(password) > 4096 or len(current_password) > 4096:
+        raise HTTPException(422, "Invalid password")
+    previous_hash = str(previous.get("ui_password_hash") or "").strip()
+    verified_hash = previous_hash or (_hash_password(PAY_UI_PASSWORD) if PAY_UI_PASSWORD else "")
+    if verified_hash:
+        require_pay_auth(request)
+        _require_csrf(request)
+    await _require_current_ui_password_async(request, current_password, current_hash=verified_hash)
+    new_hash = previous_hash if ui_password.is_argon_hash(previous_hash) and password == current_password else (
+        await _await_password_worker(_submit_password_creation(_client_ip(request), password))
+    )
+    if verified_hash != _get_effective_ui_password_hash():
+        raise HTTPException(409, "Password changed. Please sign in again.")
+    if verified_hash:
+        require_pay_auth(request)
+    return new_hash
+
+
+class PreviousSetupDnsRecord(setup_config.SetupInput):
+    address: str = Field(max_length=320)
+    revision: str = Field(min_length=64, max_length=64)
+
+
+@app.post("/api/setup/previous-bip353-record/delete")
+@_serialize_offer_publication
+async def delete_previous_setup_bip353(payload: PreviousSetupDnsRecord, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    _check_cloudflare_rate_limit(request)
+    cfg = load_config()
+    _check_setup_revision(cfg, payload.revision)
+    address = payload.address.strip().lower()
+    if address == (cfg["public_bolt12_address"] or PUBLIC_BIP353_ADDRESS).strip().lower():
+        raise HTTPException(409, "The current BIP353 address cannot be removed here.")
+    if address != _previous_setup_dns_address(cfg):
+        raise HTTPException(409, "Publish the new standard address before removing the previous record.")
+    cloudflare = _require_cloudflare_config(_saved_cloudflare_config(cfg))
+    dns_name = _public_bip353_dns_name(address, cloudflare["zone_name"])
+    publication = _last_public_bip353_publication(cfg, dns_name, cloudflare)
+    alias_dns_names = {item.get("dns_name") for item in (cfg.get("aliases") or {}).values()}
+    alias_dns_names.update(item.get("dns_name") for item in list_all_history_bip353())
+    if (dns_name in alias_dns_names or _address_username(address) in (cfg.get("aliases") or {})
+            or not publication or not publication.get("offer")
+            or _known_offer_backend_id(publication["offer"], cfg) != publication.get("backend_id")):
+        raise HTTPException(409, "Ownership of the previous DNS record could not be verified.")
+    current_name = _public_bip353_dns_name(cfg["public_bolt12_address"], cloudflare["zone_name"])
+    current = _last_public_bip353_publication(cfg, current_name, cloudflare)
+    _, current_offer = await _load_standard_txt(current_name, cloudflare)
+    if not current_offer or current_offer != current["offer"]:
+        raise HTTPException(409, "The new standard DNS record could not be verified.")
+    _check_setup_revision(load_config(), payload.revision)
+    require_pay_auth(request)
+    result = await _cloudflare_delete_txt_record(
+        name=dns_name, cloudflare_config=cloudflare, expected_offers={publication["offer"]}, recheck=True,
+    )
+    return {"ok": True, "deleted": bool(result.get("deleted_record_ids"))}
+
+
+@app.post("/api/setup/password")
+@_serialize_offer_publication
+async def set_setup_password(payload: setup_config.SetupPassword, request: StarletteRequest):
+    previous = load_config()
+    _check_setup_revision(previous, payload.revision)
+    new_hash = await _setup_password_hash(previous, payload.password.strip(), payload.current_password, request)
+    saved = save_config({**previous, "ui_password_hash": new_hash}, expected_config=previous, strict_setup=True)
+    if new_hash != previous["ui_password_hash"]:
+        _revoke_ui_sessions(new_hash, matching=False)
+    return JSONResponse({"ok": True, "revision": _setup_revision(saved)}, headers=_no_store_headers())
+
+
+@app.post("/api/setup/cloudflare-token")
+@_serialize_offer_publication
+async def set_setup_cloudflare_token(payload: setup_config.SetupCloudflareToken, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    previous = load_config()
+    _check_setup_revision(previous, payload.revision)
+    token = payload.api_token.strip() if payload.api_token is not None else ""
+    if payload.api_token is not None and not token:
+        raise HTTPException(422, "Enter a token or explicitly remove it.")
+    cfg = {**previous, "cloudflare": {**previous["cloudflare"], "api_token": token}}
+    return _setup_saved_response(save_config(cfg, expected_config=previous, strict_setup=True))
 
 
 @app.post("/api/setup/config")
 @_serialize_offer_publication
 async def set_setup_config(payload: dict, request: StarletteRequest):
-    cfg = load_config()
-    expected_config = copy.deepcopy(cfg)
-    previous_hash = str(cfg.get("ui_password_hash", "")).strip()
-    if _is_pay_ui_enabled():
+    """Compatibility adapter for the existing setup form and older clients."""
+    previous = load_config()
+    if previous.get("ui_password_hash") or PAY_UI_PASSWORD:
         require_pay_auth(request)
         _require_csrf(request)
-
-    safe_payload = dict(payload or {})
-    password = str(safe_payload.pop("password", "")).strip()
-    current_password = str(safe_payload.pop("current_password", "") or "")
-    if password:
-        # A session alone must not be enough to take over the account.
-        verified_hash = previous_hash or (_hash_password(PAY_UI_PASSWORD) if PAY_UI_PASSWORD else "")
-        await _require_current_ui_password_async(request, current_password, current_hash=verified_hash)
-        # An unchanged Argon2 credential keeps its salt and existing sessions.
-        # Derive a changed/new credential before any external DNS side effects.
-        if ui_password.is_argon_hash(previous_hash) and password == current_password:
-            new_password_hash = previous_hash
-        else:
-            new_password_hash = await _await_password_worker(
-                _submit_password_creation(_client_ip(request), password)
-            )
-        if verified_hash != _get_effective_ui_password_hash():
-            raise HTTPException(409, "Password changed. Please sign in again.")
-        if verified_hash:
-            require_pay_auth(request)
-
-    if "allow_unsigned_bip353" in safe_payload:
-        if type(safe_payload["allow_unsigned_bip353"]) is not bool:
-            raise HTTPException(422, "Invalid BIP353 DNSSEC policy")
-        cfg["allow_unsigned_bip353"] = safe_payload["allow_unsigned_bip353"]
-    assigning_public = cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED
-    if assigning_public:
-        if safe_payload.pop("reassign_public_receiving", False) is not True:
-            raise HTTPException(409, "Explicitly confirm the new public receiving addresses in Setup.")
-        new_owner = lightning_backends.state(cfg).get("active")
-        if not new_owner or not lightning_backends.can_issue_public_invoice(cfg, new_owner):
+    _assert_no_pending_privacy_cleanup()
+    cfg = copy.deepcopy(previous)
+    changes = dict(payload)
+    _check_setup_revision(previous, changes.pop("revision", None))
+    if changes.pop("delete_previous_bip353_record", False):
+        raise HTTPException(422, "Delete the old DNS record with the separate DNS action.")
+    reassign = changes.pop("reassign_public_receiving", False)
+    if reassign is True and cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+        require_pay_auth(request)
+        owner = lightning_backends.state(cfg).get("active")
+        if not owner or not lightning_backends.can_issue_public_invoice(cfg, owner):
             raise HTTPException(409, "Select an available receiving backend first.")
-        cfg["public_receiving_backend_id"] = new_owner
-    delete_previous_bip353_record = (
-        safe_payload.pop("delete_previous_bip353_record", False) is True
-    )
+        cfg["public_receiving_backend_id"] = owner
 
-    previous_public_bolt12_address = get_public_bolt12_address().strip().lower()
-    previous_public_lnurl_address = get_public_lnurl_address().strip().lower()
-    previous_dns_mode = str(cfg.get("dns_mode", "none")).strip().lower()
-    previous_cloudflare_config = _saved_cloudflare_config(cfg)
+    password = str(changes.pop("password", "") or "").strip()
+    current_password = str(changes.pop("current_password", "") or "")
+    if "allow_unsigned_bip353" in changes:
+        value = changes.pop("allow_unsigned_bip353")
+        if type(value) is not bool:
+            raise HTTPException(422, "Invalid BIP353 DNSSEC policy")
+        if value != _allow_unsigned_bip353(previous):
+            require_pay_auth(request)
+        cfg["allow_unsigned_bip353"] = value
+    if isinstance(changes.get("cloudflare"), dict):
+        cf = {**changes["cloudflare"]}
+        token = str(cf.pop("api_token", "") or "").strip()
+        if token:
+            if len(token) > 4096:
+                raise HTTPException(422, "Invalid Cloudflare token")
+            if not password or previous.get("ui_password_hash") or PAY_UI_PASSWORD:
+                require_pay_auth(request)
+            cfg["cloudflare"]["api_token"] = token
+        if "enabled" in cf:
+            cfg["cloudflare"]["enabled"] = bool(cf.pop("enabled"))
+        changes["cloudflare"] = cf
 
-    dns_mode = str(safe_payload.get("dns_mode", "none")).strip().lower()
-    lnurl_only_setup = (
-        dns_mode == "none"
-        and previous_public_bolt12_address in {"", "bolt12@pay.local"}
-        and not str(safe_payload.get("public_bolt12_address") or "").strip()
-        and not str(safe_payload.get("bip353_base_domain") or "").strip()
-    )
-    if lnurl_only_setup:
-        public_bolt12_address, bip353_domain = "", ""
-    else:
-        public_bolt12_address, bip353_domain = _bip353_setup_address_domain(safe_payload)
-    public_lnurl_address = str(safe_payload.get("public_lnurl_address", "")).strip()
-    registered_names = cfg.get("aliases") or {}
-    if (
-        public_bolt12_address != previous_public_bolt12_address
-        and _address_username(public_bolt12_address) in registered_names
-    ) or (
-        public_lnurl_address.lower() != previous_public_lnurl_address
-        and _address_username(public_lnurl_address) in registered_names
-    ):
-        raise HTTPException(409, detail={"code": "receive.alias_conflict"})
-    cfg["public_bolt12_address"] = public_bolt12_address
-    cfg['bip353_base_domain'] = bip353_domain
-    cfg["public_lnurl_address"] = public_lnurl_address
-    cfg["lnurl_base_domain"] = str(safe_payload.get("lnurl_base_domain", "")).strip().lower()
-    cfg["lnurl_base_url"] = str(safe_payload.get("lnurl_base_url", "")).strip().rstrip("/")
-
-    payment_mode = str(
-        safe_payload.get("payment_mode", "compatibility")
-    ).strip().lower()
-
-    if payment_mode not in ("compatibility", "privacy"):
-        payment_mode = "compatibility"
-
-    cfg["payment_mode"] = payment_mode
-
-    cfg["dns_mode"] = dns_mode
-
-    cf = safe_payload.get("cloudflare", {}) or {}
-    cloudflare_config = {
-        "enabled": bool(cf.get("enabled")) or dns_mode == "cloudflare",
-        "zone_name": str(cf.get("zone_name", "")).strip().lower().rstrip("."),
-        "zone_id": str(cf.get("zone_id", "")).strip(),
-        # Empty/omitted means unchanged, like the existing Phoenixd settings.
-        # Never round-trip the saved token through a browser password field.
-        "api_token": str(cf.get("api_token") or "").strip() or previous_cloudflare_config["api_token"],
-    }
-    cfg["cloudflare"] = cloudflare_config
-
-    public_bip353 = None
-    if dns_mode == "cloudflare":
-        _assert_no_pending_privacy_cleanup()
-        if not _cloudflare_publication_available(cfg, public_bolt12_address):
-            raise HTTPException(400, detail={"code": "receive.republish_requires_cloudflare"})
-        dns_name = _public_bip353_dns_name(
-            public_bolt12_address,
-            cloudflare_config["zone_name"],
-        )
-        existing_records, offer = await _load_standard_txt(dns_name, cloudflare_config)
-        owners = _offer_backend_candidates(offer, cfg)
-        if len(owners) > 1 or (assigning_public and offer):
-            raise HTTPException(409, detail={"code": "receive.standard_offer_conflict"})
-
-        published = False
-        backend_id = next(iter(owners), None)
-        existing_offer = offer
-        if not offer:
-            publication = _last_public_bip353_publication(cfg, dns_name, cloudflare_config)
-            if assigning_public:
-                backend_id = new_owner
-            elif publication:
-                backend_id = _known_offer_backend_id(publication["offer"], cfg)
-                if not backend_id or backend_id != publication["backend_id"]:
-                    raise HTTPException(409, detail={"code": "receive.standard_offer_conflict"})
-            else:
-                backend_id = await _setup_standard_receiving_backend(
-                    cfg, previous_public_bolt12_address, previous_dns_mode, previous_cloudflare_config,
-                )
-            if backend_id:
-                offer = await _standard_offer_for_backend(cfg, public_bolt12_address, backend_id)
-                await _publish_standard_txt(dns_name, cloudflare_config, existing_records, offer)
-                published = True
-        if backend_id and offer:
-            _remember_public_bip353(cfg, dns_name, offer, backend_id, cloudflare_config)
-
-        public_bip353 = {
-            "address": public_bolt12_address,
-            "dns_name": dns_name,
-            "published": published,
-            "reused_existing": bool(existing_offer),
-            "backend_id": backend_id,
-            "assignment_required": not backend_id,
-            "previous_record_deleted": False,
-        }
-
-        if (
-            delete_previous_bip353_record
-            and previous_dns_mode == "cloudflare"
-            and backend_id
-            and previous_public_bolt12_address
-            and previous_public_bolt12_address != public_bolt12_address
-        ):
-            previous_dns_name = _public_bip353_dns_name(
-                previous_public_bolt12_address,
-                previous_cloudflare_config["zone_name"],
-            )
-            previous_publication = _last_public_bip353_publication(
-                cfg, previous_dns_name, previous_cloudflare_config,
-            )
-            previous_offer = previous_publication and previous_publication["offer"]
-            alias_dns_names = {item.get("dns_name") for item in (cfg.get("aliases") or {}).values()}
-            alias_dns_names.update(item.get("dns_name") for item in list_all_history_bip353())
-            if (previous_dns_name != dns_name and previous_dns_name not in alias_dns_names
-                    and previous_offer and _known_offer_backend_id(previous_offer, cfg)
-                    == previous_publication["backend_id"]):
-                delete_cloudflare_config = previous_cloudflare_config
-                if (
-                    previous_cloudflare_config["zone_id"] == cloudflare_config["zone_id"]
-                    and previous_cloudflare_config["zone_name"] == cloudflare_config["zone_name"]
-                ):
-                    delete_cloudflare_config = cloudflare_config
-
-                delete_result = await _cloudflare_delete_txt_record(
-                    name=previous_dns_name,
-                    cloudflare_config=delete_cloudflare_config,
-                    expected_offers={previous_offer},
-                    recheck=True,
-                )
-                public_bip353["previous_record_deleted"] = bool(delete_result.get("deleted_record_ids"))
-                public_bip353["previous_dns_name"] = previous_dns_name
-                public_bip353["deleted_record_ids"] = delete_result.get(
-                    "deleted_record_ids",
-                    [],
-                )
-
-    if password:
-        cfg["ui_password_hash"] = new_password_hash
-    # Compare against the exact credential and receiving state captured before
-    # any network awaits; do not silently adopt a later reset's authorization.
-    cfg.setdefault('public_receiving_backend_id', _public_receiving_backend_id(cfg))
     try:
-        save_config(cfg, expected_config=expected_config)
-    except (HTTPException, OSError):
-        if public_bip353 and public_bip353["published"]:
-            raise HTTPException(503, detail={"code": "receive.dns_published_save_failed"}) from None
-        raise
-    if password and cfg["ui_password_hash"] != previous_hash:
-        _revoke_ui_sessions(cfg["ui_password_hash"], matching=False)
+        # New inherited fields and WSS writes are available only in the
+        # authenticated PATCH, including on an unconfigured installation.
+        protected = {"base_domain", "domain_sources", "nip05_domain", "public_wss_url", "address_privacy"}
+        if protected.intersection(changes):
+            raise ValueError()
+        typed = setup_config.SetupChanges.model_validate(changes)
+    except ValueError:
+        raise HTTPException(422, "Invalid setup settings") from None
 
-    return {"ok": True, "public_bip353": public_bip353}
+    _apply_setup_changes(cfg, typed.model_dump(exclude_unset=True), previous, legacy=True)
+    if password:
+        cfg["ui_password_hash"] = await _setup_password_hash(previous, password, current_password, request)
+    response = await _commit_setup(previous, cfg, authenticated=bool(previous.get("ui_password_hash") or PAY_UI_PASSWORD))
+    if password and cfg["ui_password_hash"] != previous["ui_password_hash"]:
+        _revoke_ui_sessions(cfg["ui_password_hash"], matching=False)
+    return response
+
+
 @app.post("/api/create-offer", response_model=OfferResponse)
 @_serialize_offer_publication
 async def create_offer(payload: OfferRequest, request: StarletteRequest) -> OfferResponse:
@@ -6941,6 +7444,7 @@ async def update_public_standard_offer(payload: PublicStandardOfferRequest, requ
     async with lightning_backends.PAYMENT_LOCK:
         _assert_no_pending_privacy_cleanup()
         cfg = load_config()
+        _check_setup_revision(cfg, request.headers.get("x-setup-revision"))
         expected_config = copy.deepcopy(cfg)
         if payload.action == "remove":
             cfg["public_standard_offer"] = None
@@ -6960,8 +7464,10 @@ async def update_public_standard_offer(payload: PublicStandardOfferRequest, requ
                 _public_receiving_qr_data(offer)
             except (qrcode.exceptions.DataOverflowError, ValueError):
                 raise HTTPException(422, "Public offer is too large for a QR code.") from None
-        save_config(cfg, expected_config=expected_config)
-        return JSONResponse(_public_standard_offer_status(cfg), headers=_no_store_headers())
+        saved = save_config(cfg, expected_config=expected_config)
+        return JSONResponse(_public_standard_offer_status(saved), headers=_no_store_headers({
+            "X-Setup-Revision": _setup_revision(saved),
+        }))
 
 
 @app.post("/api/receive/standard/republish")
@@ -7628,13 +8134,20 @@ def list_aliases(request: StarletteRequest):
     cfg = load_config()
     aliases = cfg.get("aliases", {}) or {}
 
+    items = [_build_alias_response(name, alias_data, cfg) for name, alias_data in sorted(aliases.items())]
+    if any(item["lnurl_available"] for item in items) and _lnurl_registration_configured(cfg):
+        signer = _zap_activation_signer()
+        for item in items:
+            if item["lnurl_available"]:
+                item["zap_status"] = _zap_activation_status(cfg, item["name"], signer)
     return JSONResponse({
-        "items": [
-            _build_alias_response(name, alias_data, cfg)
-            for name, alias_data in sorted(aliases.items())
-        ],
+        "items": items,
         "address_privacy": _address_privacy(cfg),
     }, headers=_no_store_headers())
+
+
+def _apply_address_privacy(cfg, changes):
+    cfg["address_privacy"] = {**(cfg.get("address_privacy") or {}), **changes}
 
 
 @app.patch("/api/address-privacy")
@@ -7644,10 +8157,13 @@ async def update_address_privacy(payload: AddressPrivacyUpdate, request: Starlet
     _require_csrf(request)
     _assert_no_pending_privacy_cleanup()
     cfg = load_config()
+    _check_setup_revision(cfg, request.headers.get("x-setup-revision"))
     expected_config = copy.deepcopy(cfg)
-    cfg["address_privacy"] = {**(cfg.get("address_privacy") or {}), **payload.model_dump(exclude_unset=True)}
-    save_config(cfg, expected_config=expected_config)
-    return JSONResponse(_address_privacy(cfg), headers=_no_store_headers())
+    _apply_address_privacy(cfg, payload.model_dump(exclude_unset=True))
+    saved = save_config(cfg, expected_config=expected_config, strict_setup=True)
+    return JSONResponse(_address_privacy(saved), headers=_no_store_headers({
+        "X-Setup-Revision": _setup_revision(saved),
+    }))
 
 
 @app.patch("/api/alias/{name}/privacy", response_model=AliasResponse)
@@ -9133,6 +9649,7 @@ FIRST_RUN_API_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/setup/status"),
     ("GET", "/api/setup/config"),
     ("POST", "/api/setup/config"),
+    ("POST", "/api/setup/password"),
     ("GET", "/api/setup/public-bip353-status"),
     ("POST", "/api/setup/public-bip353-repair"),
     ("GET", "/api/setup/public-bip353-repair-status"),
@@ -9503,6 +10020,15 @@ def pay_page(request: StarletteRequest):
     return _admin_page_response(index_file, request)
 
 
+@app.get("/relay")
+def relay_manager_page(request: StarletteRequest):
+    if not _is_pay_ui_configured():
+        return RedirectResponse("/app?setup=1", status_code=307)
+    if not _is_pay_session_valid(request):
+        return RedirectResponse("/pay-login?next=/relay", status_code=307)
+    return _admin_page_response(ADMIN_DIR / "relay.html", request)
+
+
 @app.get("/admin")
 def admin_legacy_redirect() -> RedirectResponse:
     return RedirectResponse(url="/pay", status_code=307)
@@ -9545,7 +10071,7 @@ def _pay_login_target(target: str) -> str:
         parsed = urlsplit(target)
     except ValueError:
         return "/pay"
-    if parsed.scheme or parsed.netloc or parsed.path not in {"/pay", "/app"}:
+    if parsed.scheme or parsed.netloc or parsed.path not in {"/pay", "/app", "/relay"}:
         return "/pay"
     return urlunsplit(("", "", parsed.path, parsed.query, parsed.fragment))
 
@@ -10748,12 +11274,17 @@ async def nostr_well_known(name: str = Query(default=None)):
             return
 
         pubkey_hex = str(item.get("nostr_pubkey") or "").strip().lower()
+        alias_relays = item.get("relays") or default_relays
+        if not pubkey_hex and item.get("nip05_use_zap_identity") is True:
+            source, key = zap_notifications.identity_recipient(identity_map, NOSTR_NAME_MAP, alias_name)
+            pubkey_hex = _zap_public_key(key)
+            profile = identity_map.get(source)
+            alias_relays = (profile.get("relays") or default_relays) if isinstance(profile, dict) else default_relays
         if not pubkey_hex:
             return
 
         names[alias_name] = pubkey_hex
 
-        alias_relays = item.get("relays") or default_relays
         if isinstance(alias_relays, list) and alias_relays:
             relays[pubkey_hex] = alias_relays
 
@@ -11319,10 +11850,10 @@ def _queue_pending_zap(payment_hash, item):
     mutate_runtime_config(mutate)
 
 
-def _merge_pending_zap_updates(updates: dict[str, dict[str, Any]], originals: dict[str, dict[str, Any]]) -> None:
+def _merge_pending_zap_updates(updates: dict[str, dict[str, Any]], originals: dict[str, dict[str, Any]]) -> bool:
     """Commit worker progress only for the exact entry it processed."""
     if not updates:
-        return
+        return False
 
     def mutate(cfg):
         current = cfg.get("pending_zaps")
@@ -11339,7 +11870,7 @@ def _merge_pending_zap_updates(updates: dict[str, dict[str, Any]], originals: di
                 current[payment_hash] = update
                 changed = True
         return changed
-    mutate_runtime_config(mutate)
+    return mutate_runtime_config(mutate)
 
 import base64
 
@@ -11488,7 +12019,7 @@ async def _lookup_lnd_invoice_unlocked(payment_hash):
         return r.json()
 
 @_guard_lnd
-async def _list_invoices():
+async def _list_invoices(*, index_offset=None):
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
     headers = {"Grpc-Metadata-macaroon": macaroon_hex}
 
@@ -11497,16 +12028,21 @@ async def _list_invoices():
         verify=_lnd_rest_verify_setting(),
     ) as client:
         r = await client.get(
-            f"{LND_REST_URL}/v1/invoices?reversed=true&num_max_invoices=100",
+            f"{LND_REST_URL}/v1/invoices",
             headers=headers,
+            params={
+                "reversed": index_offset is None,
+                "num_max_invoices": 100,
+                **({"index_offset": index_offset} if index_offset is not None else {}),
+            },
         )
     r.raise_for_status()
     data = r.json()
     return data if isinstance(data, dict) else {}
 
 @_guard_lnd
-async def _list_payments() -> dict[str, Any]:
-    return await _request_lnd_payments(include_incomplete=True)
+async def _list_payments(*, index_offset=None) -> dict[str, Any]:
+    return await _request_lnd_payments(include_incomplete=True, index_offset=index_offset)
 
 
 async def _request_lnd_payments(*, include_incomplete=False, index_offset=None) -> dict[str, Any]:
@@ -11759,6 +12295,8 @@ async def _payment_to_tx_history(payment: dict, existing: dict | None = None):
 def _upsert_invoice_history(
     inv: dict[str, Any],
     payer_notes: dict[str, str] | None = None,
+    *,
+    notify: bool = True,
 ) -> bool:
     """Store one invoice while preserving the richer app-side classification."""
     item = _invoice_to_tx_history(inv, payer_notes)
@@ -11856,7 +12394,7 @@ def _upsert_invoice_history(
         and item.get("status") == "settled"
         and (not existing or existing.get("status") != "settled")
     )
-    if item.get("direction") == "incoming" and item.get("status") == "settled":
+    if notify and item.get("direction") == "incoming" and item.get("status") == "settled":
         try:
             if companion_push.queue_settled_payment(
                 DB_PATH,
@@ -11872,27 +12410,48 @@ def _upsert_invoice_history(
     return True
 
 
-@_guard_lnd
-async def _sync_lnd_tx_history_once():
-    invoices = await _list_invoices()
-    invoice_items = invoices.get("invoices", [])
+async def _lnd_history_pages(fetch, key):
+    """Keep the live window fresh and import at most one older page per sync."""
+    cursors = getattr(app.state, "lnd_history_offsets", None)
+    if cursors is None:
+        cursors = app.state.lnd_history_offsets = {}
+    recent = await fetch()
+    yield recent.get(key, []), True
+    first = int(recent.get("first_index_offset") or 0)
+    last = int(recent.get("last_index_offset") or 0)
+    if not first or last < first:
+        return
+    cursor = cursors.get(key, 0)
+    if cursor + 1 >= first:
+        cursors[key] = last
+        return
+
+    older = await fetch(index_offset=cursor)
+    index_name = "add_index" if key == "invoices" else "payment_index"
+    yield [item for item in older.get(key, [])
+           if int(item.get(index_name) or 0) < first], False
+    end = int(older.get("last_index_offset") or 0)
+    if end >= first - 1 or not older.get(key):
+        cursors[key] = last
+    elif end > cursor:
+        cursors[key] = end
+
+
+async def _sync_lnd_invoice_history(items, *, notify):
     payer_notes = await asyncio.to_thread(
         _get_incoming_bolt12_payer_notes,
         [
             _normalize_payment_hash(invoice.get("r_hash"))
-            for invoice in invoice_items
+            for invoice in items
             if isinstance(invoice, dict)
         ],
     )
+    return sum(_upsert_invoice_history(item, payer_notes, notify=notify) for item in items)
+
+
+async def _sync_lnd_payment_history(items):
     count = 0
-
-    for inv in invoice_items:
-        if _upsert_invoice_history(inv, payer_notes):
-            count += 1
-
-    payments = await _list_payments()
-
-    for payment in payments.get("payments", []):
+    for payment in items:
         payment_hash = _normalize_payment_hash(
             payment.get("payment_hash") or payment.get("payment_hash_hex") or ""
         )
@@ -12010,6 +12569,16 @@ async def _sync_lnd_tx_history_once():
 
         count += 1
 
+    return count
+
+
+@_guard_lnd
+async def _sync_lnd_tx_history_once():
+    count = 0
+    async for items, recent in _lnd_history_pages(_list_invoices, "invoices"):
+        count += await _sync_lnd_invoice_history(items, notify=recent)
+    async for items, _ in _lnd_history_pages(_list_payments, "payments"):
+        count += await _sync_lnd_payment_history(items)
     return count
 
 
@@ -12142,21 +12711,114 @@ def _build_zap_receipt_event(
         or ""
     )
     if preimage:
-        tags.append(["preimage", preimage])
+        tags.append(["preimage", _normalize_payment_hash(preimage)])
 
     try:
         paid_at = int(settled_invoice.get("settle_date") or 0)
     except (TypeError, ValueError):
         paid_at = 0
 
-    return _sign_nostr_event(
+    signed = _sign_nostr_event(
         {
             "kind": 9735,
-            "created_at": paid_at or int(time.time()),
+            # An open invoice can predate settlement by hours. The worker's
+            # first observation is the fallback when the backend has no date.
+            "created_at": paid_at if paid_at > 0 else int(item.get("settlement_detected_at") or time.time()),
             "tags": tags,
             "content": "",
         }
     )
+    if item.get("expected_receipt_signer") and item["expected_receipt_signer"] != signed["pubkey"]:
+        raise ValueError("The original Zap receipt signer is unavailable")
+    return signed
+
+
+def _verified_local_zap_receipt(item, invoice, event):
+    """Bind the opt-in receipt to the invoice and its confirmed backend settlement."""
+    from bolt11 import decode
+    from backend.bolt11_signatures import verify_invoice_signature
+
+    try:
+        raw = item["zap_request_raw"]
+        amount = item["amount_msat"]
+        req = _parse_zap_request(raw, item["recipient_pubkey_hex"], amount)
+        if req != item["zap_request_event"] or req["pubkey"] != item["payer_pubkey_hex"]:
+            return False
+        if any(tag and tag[0] in {"anon", "-"} for tag in req["tags"]):
+            return False
+        if invoice.get("settled") is not True or invoice.get("state") != "SETTLED":
+            return False
+        request = item["payment_request"]
+        if invoice.get("payment_request") != request:
+            return False
+        payment = decode(request)
+        payment_hash = _normalize_payment_hash(item["payment_hash"])
+        backend_hash = _normalize_payment_hash(invoice.get("paymentHash") or invoice.get("r_hash"))
+        preimage = bytes.fromhex(_normalize_payment_hash(invoice.get("r_preimage")))
+        if (len(preimage) != 32 or payment.payment_hash != payment_hash or backend_hash != payment_hash
+                or hashlib.sha256(preimage).hexdigest() != payment_hash
+                or payment.description_hash != hashlib.sha256(raw.encode("utf-8")).hexdigest()
+                or payment.amount_msat != amount):
+            return False
+        verify_invoice_signature(payment)
+        received_msat = (int(invoice["amt_paid_msat"]) if item["backend_id"] == lightning_backends.LND_ID
+                         else int(invoice["receivedSat"]) * 1000)
+        tags = event["tags"]
+        return (received_msat >= amount and event["kind"] == 9735
+                and event["pubkey"] == item["local_receipt_signer"]
+                and all(tag in tags for tag in (
+                    ["p", item["recipient_pubkey_hex"]], ["P", item["payer_pubkey_hex"]],
+                    ["bolt11", request], ["description", raw], ["amount", str(amount)],
+                    ["preimage", preimage.hex()],
+                )))
+    except Exception:
+        # A failed local integrity check never prevents the existing external delivery.
+        return False
+
+
+def _own_zap_receipt_view():
+    """Bounded volatile projection of the existing durable Zap queue."""
+    try:
+        cfg = load_config()
+        if cfg.get(RELAY_OWN_RECEIPTS_KEY) is not True or str(cfg.get("payment_mode")).strip().lower() == "privacy":
+            return None
+        jobs = cfg.get("pending_zaps") or {}
+        if not isinstance(jobs, dict):
+            return None
+        cutoff = int(time.time()) - _ZAP_TERMINAL_RETENTION_SECONDS
+        events = {
+            event["id"]: event
+            for item in jobs.values()
+            if isinstance(item, dict) and item.get("local_receipt_verified") is True
+            and isinstance((event := item.get("receipt_event")), dict)
+            and isinstance(event.get("id"), str) and event.get("kind") == 9735
+            and type(event.get("created_at")) is int and event["created_at"] >= cutoff
+        }
+        projection = []
+        size = 0
+        for event in sorted(events.values(), key=lambda event: (-event["created_at"], event["id"])):
+            encoded = len(json.dumps(event, ensure_ascii=True, separators=(",", ":")))
+            if encoded > 32 * 1024:
+                continue
+            if len(projection) >= 48 or size + encoded > 768 * 1024:
+                break
+            projection.append(event)
+            size += encoded
+        return projection
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _own_zap_notification_view():
+    try:
+        cfg = load_config()
+        if zap_notifications.policy(cfg)["mode"] not in zap_notifications.LOCAL_MODES or zap_notifications.private_mode(cfg):
+            return None
+        key = _notification_signing_privkey_hex()
+        signer = coincurve.PrivateKey(bytes.fromhex(key)).public_key_xonly.format().hex() if key else ""
+        return zap_notifications.projection(cfg, signer, NOSTR_NAME_MAP)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None
 
 
 def _zap_unsettled_poll_delay(item: dict[str, Any]) -> float:
@@ -12251,6 +12913,8 @@ def _schedule_zap_retry(
 async def _process_pending_zap_item(
     payment_hash: str,
     item: dict[str, Any],
+    *,
+    checkpoint=None,
 ) -> dict[str, Any] | None:
     # Expiry alone cannot establish that an invoice was never paid. Recover
     # previously marked local-clock expiry or a paid but unfinished Zap.
@@ -12314,10 +12978,17 @@ async def _process_pending_zap_item(
                 f"{type(exc).__name__}: {exc}",
                 flush=True,
             )
+        nwc_history.remember_incoming_zap(_db_conn, item)
 
     if not item.get("receipt_published"):
         signed = _build_zap_receipt_event(item, inv)
         item["receipt_event"] = signed
+        if item.get("local_receipt_signer") and not item.get("local_receipt_verified"):
+            item["local_receipt_verified"] = _verified_local_zap_receipt(item, inv, signed)
+            if item["local_receipt_verified"] and checkpoint is not None:
+                # Persist the signed event before external I/O. A retry or
+                # restart must reuse the exact same ID and signature.
+                checkpoint(item)
         receipt_relays = _normalize_relays(
             item.get("relays") or NOSTR_DEFAULT_RELAYS
         )
@@ -12367,46 +13038,16 @@ async def _process_pending_zap_item(
             flush=True,
         )
 
-    if not item.get("notification_published"):
+    if not item.get("notification_published") and not item.get("notification_skipped"):
         try:
-            dm_message = _build_zap_dm_message(item)
-            notify_privkey_hex = _notification_signing_privkey_hex()
-            if not notify_privkey_hex:
-                raise ValueError("No notification signing key configured")
-
-            encrypted_dm = _nip04_encrypt(
-                notify_privkey_hex,
-                item["recipient_pubkey_hex"],
-                dm_message,
-            )
-            dm_event = _build_dm_event(item["recipient_pubkey_hex"], encrypted_dm)
-            signed_dm = _sign_nostr_event_with_privkey(dm_event, notify_privkey_hex)
-            notification_relays = _notification_relays_for_pending_zap(item)
-            if notification_relays:
-                offset = int(item.get("retry_count") or 0) % len(notification_relays)
-                notification_relays = notification_relays[offset:] + notification_relays[:offset]
-            dm_result = await _publish_nostr_event(notification_relays, signed_dm)
-            item["dm_event"] = signed_dm
-            item["dm_result"] = dm_result
-            item["notification_published"] = any(
-                bool(entry.get("ok"))
-                for entry in dm_result
-                if isinstance(entry, dict)
-            )
-            if item["notification_published"]:
-                item.pop("dm_error", None)
-            else:
-                item["dm_error"] = (
-                    "No saved Identity relay accepted the notification DM"
-                )
-            print(f"[Zap] notification published={item['notification_published']}", flush=True)
+            await _deliver_zap_notification(item, inv, checkpoint)
         except Exception as exc:
             item["notification_published"] = False
-            item["dm_error"] = (str(exc) or type(exc).__name__)[:512]
+            item["dm_error"] = type(exc).__name__
             print(f"[Nostr notify] DM failed: {type(exc).__name__}", flush=True)
 
     item["published"] = bool(
-        item.get("receipt_published") and item.get("notification_published")
+        item.get("receipt_published") and (item.get("notification_published") or item.get("notification_skipped"))
     )
     if item["published"]:
         item["finished_at"] = int(time.time())
@@ -12414,6 +13055,60 @@ async def _process_pending_zap_item(
         item.pop("last_error_at", None)
         item.pop("retry_count", None)
     return item
+
+
+async def _deliver_zap_notification(item, invoice, checkpoint):
+    cfg = load_config()
+    current = zap_notifications.policy(cfg)
+    local = zap_notifications.eligible_for_local(
+        item, cfg, zap_notifications.recipient_map(cfg, NOSTR_NAME_MAP),
+    )
+    external = zap_notifications.external_allowed(item, current)
+    if not local and not external:
+        item["notification_skipped"] = True
+        item["dm_error"] = "Notification delivery no longer authorized"
+        return
+
+    dm = item.get("dm_event")
+    dirty = False
+    recipient = item["recipient_pubkey_hex"]
+    key = _notification_signing_privkey_hex() if local or not dm else ""
+    if not dm:
+        if not key:
+            raise ValueError("Notification signer unavailable")
+        encrypted = _nip04_encrypt(key, recipient, _build_zap_dm_message(item))
+        dm = item["dm_event"] = _sign_nostr_event_with_privkey(_build_dm_event(recipient, encrypted), key)
+        dirty = True
+
+    if local and not item.get("dm_local_staged"):
+        signer = coincurve.PrivateKey(bytes.fromhex(key)).public_key_xonly.format().hex() if key else ""
+        if zap_notifications.event_matches(dm, recipient, signer) and zap_notifications.verified_settlement(item, invoice):
+            item["dm_local_staged"] = True
+            dirty = True
+        elif not external:
+            raise ValueError("Local notification authorization failed")
+        else:
+            local = False
+    if dirty and checkpoint is not None:
+        checkpoint(item)
+
+    if external and not item.get("dm_external_delivered"):
+        relays = _notification_relays_for_pending_zap(item)
+        if relays:
+            offset = int(item.get("retry_count") or 0) % len(relays)
+            relays = relays[offset:] + relays[:offset]
+        results = item["dm_result"] = await _publish_nostr_event(relays, dm)
+        item["dm_external_delivered"] = any(isinstance(entry, dict) and entry.get("ok") is True
+                                             for entry in results)
+    item["notification_published"] = bool(
+        (not local or item.get("dm_local_staged")) and (not external or item.get("dm_external_delivered"))
+        and (local or external)
+    )
+    if item["notification_published"]:
+        item.pop("dm_error", None)
+    else:
+        item["dm_error"] = "No saved Identity relay accepted the notification DM"
+    print(f"[Zap] notification staged or published={item['notification_published']}", flush=True)
 
 
 async def _process_pending_zaps_once():
@@ -12446,7 +13141,12 @@ async def _process_pending_zaps_once():
         processed += 1
         originals[payment_hash] = copy.deepcopy(original_item)
         try:
-            item = await _process_pending_zap_item(payment_hash, original_item)
+            def checkpoint(item):
+                if not _merge_pending_zap_updates({payment_hash: item}, originals):
+                    raise ValueError("Zap receipt checkpoint no longer matches the queued invoice")
+                originals[payment_hash] = copy.deepcopy(item)
+
+            item = await _process_pending_zap_item(payment_hash, original_item, checkpoint=checkpoint)
             if item is None:
                 NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC[payment_hash] = (
                     time.monotonic() + _zap_unsettled_poll_delay(original_item)
@@ -12464,7 +13164,7 @@ async def _process_pending_zaps_once():
                 )
             updates[payment_hash] = item
         except Exception as exc:
-            failed_item = dict(original_item)
+            failed_item = dict(originals[payment_hash])
             detail = (str(exc) or type(exc).__name__)[:512]
             retry_delay = _schedule_zap_retry(
                 payment_hash,
@@ -12479,6 +13179,9 @@ async def _process_pending_zaps_once():
             )
 
     _merge_pending_zap_updates(updates, originals)
+    if any(update.get("local_receipt_verified") or update.get("dm_local_staged") for update in updates.values()):
+        if (relay := getattr(app.state, "local_nwc_relay", None)) and relay.enabled and relay.receipt_url():
+            await relay.refresh_access()
 
 
 async def _zap_publisher_loop():
@@ -12559,6 +13262,24 @@ def _start_wallet_workers():
             setattr(app.state, name, asyncio.create_task(factory()))
 
 
+def _start_local_nwc_relay(relay: LocalNwcRelay) -> None:
+    if not relay.enabled:
+        return
+    try:
+        occupied = any(
+            item.get("relay_source") != "integrated"
+            and relay.uses_endpoint(str(item.get("relay_url") or "").strip())
+            for item in load_connection_metadata()
+        )
+    except (OSError, ValueError):
+        relay.fail("nwc_metadata")
+        return
+    if occupied:
+        relay.fail("external_endpoint")
+        return
+    relay.start()
+
+
 @app.on_event("startup")
 async def startup_background_tasks():
     init_db()
@@ -12568,6 +13289,12 @@ async def startup_background_tasks():
     await _apply_privacy_cleanup_at_startup()
     companion_push.discard_legacy_phoenixd_deliveries(DB_PATH)
     cfg = load_config()
+    nwc_history.backfill_incoming_zaps(_db_conn, cfg)
+    relay = app.state.local_nwc_relay = LocalNwcRelay(
+        cfg, relay_access_pairs, _own_zap_receipt_view, _own_zap_notification_view,
+    )
+    app.state.relay_control_lock = asyncio.Lock()
+    _start_local_nwc_relay(relay)
     if MANAGE_LNDK:
         from backend.lndk_supervisor import LndkSupervisor
 
@@ -12610,6 +13337,219 @@ async def _lndk_verify_node():
         return True
     except (HTTPException, httpx.HTTPError, TimeoutError, OSError, ValueError):
         return False
+
+
+@app.on_event("shutdown")
+async def shutdown_local_nwc_relay():
+    if relay := getattr(app.state, "local_nwc_relay", None):
+        await relay.close()
+
+
+@app.get("/api/admin/relay/status")
+async def api_admin_relay_status(request: StarletteRequest):
+    require_pay_auth(request)
+    relay = app.state.local_nwc_relay
+    status = relay.status()
+    address = _relay_address_for_request(relay, request)
+    status["nwc_available"] = status["state"] == "ready" and bool(address)
+    status["nwc_client_url"] = address
+    status["nwc_loopback_only"] = bool(address and not relay.advertised_client_url(local_request=False))
+    try:
+        has_external = any(item.get("relay_source") != "integrated" for item in load_connection_metadata())
+    except (OSError, ValueError):
+        has_external = False
+    status["nwc_default_source"] = "external" if not relay.enabled and has_external else "integrated"
+    return JSONResponse(status, headers=_no_store_headers())
+
+
+def _relay_address_for_request(relay: LocalNwcRelay, request: StarletteRequest) -> str | None:
+    local = (
+        request.url.hostname in ("localhost", "127.0.0.1")
+        and _client_ip(request) in ("127.0.0.1", "::1")
+        and not any(h.startswith("x-forwarded-") or h in ("forwarded", "x-real-ip") for h in request.headers)
+    )
+    return relay.advertised_client_url(local_request=local)
+
+
+@app.get("/api/admin/relay")
+async def api_admin_relay_overview(request: StarletteRequest):
+    require_pay_auth(request)
+    relay = app.state.local_nwc_relay
+    try:
+        connections = [
+            {"name": str(item.get("name") or ""), "backend_id": item.get("backend_id", lightning_backends.LND_ID),
+             "enabled": bool(item.get("enabled", True))}
+            for item in load_connection_metadata() if item.get("relay_source") == "integrated"
+        ]
+    except (OSError, ValueError):
+        connections = None
+    metrics = await relay.metrics()
+    return JSONResponse({
+        **relay.status(), "metrics": metrics, "khatru_revision": KHATRU_REVISION,
+        "addresses": _relay_manager_addresses(relay, request),
+        "connections": connections,
+    }, headers=_no_store_headers())
+
+
+class RelaySettingsRequest(BaseModel):
+    enabled: StrictBool
+
+
+class RelayClientAddressRequest(BaseModel):
+    client_url: str | None = Field(default=None, max_length=128)
+    public_wss_url: str | None = Field(default=None, max_length=300)
+    use_public_address: StrictBool | None = None
+    own_receipts: StrictBool | None = None
+    notifications: Literal["external", "both", "integrated", "disabled"] | None = None
+    revision: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+def _relay_manager_addresses(relay, request):
+    addresses = {**relay.addresses(), "effective_client_url": _relay_address_for_request(relay, request)}
+    cfg = load_config()
+    addresses["revision"] = _setup_revision(cfg)
+    mode = zap_notifications.policy(cfg)["mode"]
+    if mode != "external":
+        addresses["notifications"] = mode
+    if mode in zap_notifications.LOCAL_MODES:
+        addresses["notification_url"] = relay.notification_url() if not zap_notifications.private_mode(cfg) else None
+    if cfg.get(RELAY_OWN_RECEIPTS_KEY) is True:
+        addresses["own_receipts"] = True
+        is_private = str(cfg.get("payment_mode")).strip().lower() == "privacy"
+        addresses["receipt_url"] = None if is_private else relay.receipt_url()
+    return addresses
+
+
+def _normalize_setup_relay_address(value):
+    try:
+        address = prospective_public_url(value)
+    except ValueError:
+        raise HTTPException(422, "Invalid public WebSocket address.") from None
+    if value is not None and address is None:
+        raise HTTPException(422, "Use null to clear the public WebSocket address.")
+    return address
+
+
+def _validate_relay_public_address(relay, public, *, required):
+    if required:
+        if relay is None:
+            raise ValueError("Public WebSocket validation requires the integrated relay")
+        relay.validate_public_client_address(public)
+
+
+def _validate_setup_relay_address(cfg, previous, relay):
+    public = cfg[RELAY_PUBLIC_URL_KEY]
+    selection = previous.get(RELAY_USE_PUBLIC_ADDRESS_KEY)
+    override = previous.get(RELAY_CLIENT_URL_KEY)
+    # Legacy selection can depend on equality with the old public URL.
+    # Preserve that decision by requiring the Relay Manager for such a change.
+    if selection is None and override and override.startswith("wss://"):
+        matches = lambda value: bool(value and override.rstrip("/") == value.rstrip("/"))
+        if matches(public) != matches(previous.get(RELAY_PUBLIC_URL_KEY)):
+            raise HTTPException(409, "Change this legacy public selection in the Relay Manager.")
+    required = (selection is True or previous.get(RELAY_OWN_RECEIPTS_KEY) is True
+                or zap_notifications.policy(previous)["mode"] in zap_notifications.LOCAL_MODES
+                or bool(relay and relay.use_public_address))
+    try:
+        _validate_relay_public_address(relay, public, required=required)
+    except ValueError:
+        raise HTTPException(422, "The current relay settings require a valid public WSS address.") from None
+
+
+def _save_local_relay_fields(values: dict):
+    def save(cfg):
+        if all(type(cfg.get(key)) is type(value) and cfg.get(key) == value for key, value in values.items()):
+            return False
+        cfg.update(values)
+        return True
+
+    try:
+        mutate_runtime_config(save)
+    except (OSError, ValueError):
+        raise HTTPException(503, "The relay setting could not be saved.") from None
+
+
+async def _control_local_nwc_relay(enabled: bool | None):
+    async with app.state.relay_control_lock:
+        relay = app.state.local_nwc_relay
+        if enabled is None:
+            if not relay.enabled:
+                raise HTTPException(409, "Enable the integrated relay before restarting it.")
+            if relay.supervising and relay.status()["state"] == "ready":
+                relay.restart()
+            elif not relay.supervising:
+                _start_local_nwc_relay(relay)
+                await sync_local_nwc_runtime(relay)
+        else:
+            _save_local_relay_fields({RELAY_ENABLED_KEY: enabled})
+            relay.enabled = enabled
+            if enabled and not relay.supervising:
+                _start_local_nwc_relay(relay)
+            await sync_local_nwc_runtime(relay)
+            if not enabled:
+                await relay.close()
+        return JSONResponse(relay.status(), headers=_no_store_headers())
+
+
+@app.put("/api/admin/relay/settings")
+async def api_admin_relay_settings(payload: RelaySettingsRequest, request: StarletteRequest):
+    require_pay_auth(request)
+    return await asyncio.shield(_control_local_nwc_relay(payload.enabled))
+
+
+@app.post("/api/admin/relay/restart")
+async def api_admin_relay_restart(request: StarletteRequest):
+    require_pay_auth(request)
+    return await asyncio.shield(_control_local_nwc_relay(None))
+
+
+@app.put("/api/admin/relay/address")
+async def api_admin_relay_address(payload: RelayClientAddressRequest, request: StarletteRequest):
+    require_pay_auth(request)
+    async with app.state.relay_control_lock:
+        relay = app.state.local_nwc_relay
+        use_public = payload.use_public_address
+        try:
+            public = prospective_public_url(payload.public_wss_url)
+            if use_public is None:
+                # Retain support for the previous address form.
+                override = relay.validate_client_address(payload.client_url, public)
+            previous_config = load_config()
+            _check_setup_revision(previous_config, payload.revision)
+            previous = zap_notifications.policy(previous_config)
+            mode = payload.notifications if payload.notifications is not None else previous["mode"]
+            own_receipts = (payload.own_receipts if payload.own_receipts is not None
+                            else previous_config.get(RELAY_OWN_RECEIPTS_KEY))
+            _validate_relay_public_address(relay, public, required=bool(
+                use_public or own_receipts or mode in zap_notifications.LOCAL_MODES
+            ))
+        except ValueError:
+            raise HTTPException(422, "Invalid relay address or public WSS selection.") from None
+
+        changes = {RELAY_PUBLIC_URL_KEY: public, RELAY_USE_PUBLIC_ADDRESS_KEY: use_public}
+        if use_public is None:
+            changes[RELAY_CLIENT_URL_KEY] = override
+        if payload.own_receipts is not None:
+            changes[RELAY_OWN_RECEIPTS_KEY] = payload.own_receipts
+        if payload.notifications is not None and (payload.notifications != previous["mode"]
+                                                       or (mode in zap_notifications.LOCAL_MODES and not previous.get("epoch"))):
+            changes[zap_notifications.POLICY_KEY] = (
+                {"mode": mode} if mode not in zap_notifications.LOCAL_MODES
+                else {"mode": mode, "epoch": previous.get("epoch") or secrets.token_hex(32)}
+            )
+        try:
+            if any(previous_config.get(key) != value or key not in previous_config
+                   for key, value in changes.items()):
+                save_config({**previous_config, **changes}, expected_config=previous_config, strict_setup=True)
+        except (OSError, ValueError):
+            raise HTTPException(503, "The relay setting could not be saved.") from None
+        if use_public is None:
+            relay.client_url_override = override
+        relay.public_wss_url = public
+        relay.public_address_selection = use_public
+        if relay.enabled and relay.status()["state"] == "ready":
+            await asyncio.shield(relay.refresh_access())
+        return JSONResponse(_relay_manager_addresses(relay, request), headers=_no_store_headers())
 
 
 @app.on_event("shutdown")
@@ -14313,6 +15253,9 @@ async def api_admin_nostr_notify_key(request: StarletteRequest):
         )
 
     server_signer_created = _initialize_nostr_notification_keys(nsec)
+    if zap_notifications.policy(load_config())["mode"] in zap_notifications.LOCAL_MODES:
+        if relay := getattr(app.state, "local_nwc_relay", None):
+            await asyncio.shield(relay.refresh_access())
     return {
         "ok": True,
         "server_signer_created": server_signer_created,
@@ -14347,6 +15290,8 @@ async def api_admin_nostr_server_key_generate(request: StarletteRequest):
     secrets_data["nostr_server_privkey"] = privkey_hex
     save_secrets(secrets_data)
 
+    if relay := getattr(app.state, "local_nwc_relay", None):
+        await asyncio.shield(relay.refresh_access())
     return {"ok": True, "status": _get_nostr_admin_status()}
 
 @app.get("/api/debug/pending-zaps")
@@ -14409,11 +15354,11 @@ def _augment_nwc_budget_info(item: dict[str, Any]) -> dict[str, Any]:
     limits = item.get("limits") or {}
     usage = nwc_budget.BudgetStore(_db_conn).summary(item)
 
-    budget_limit_sat = int(limits.get("budget_amount_sat") or 0)
+    budget_limit_sat = nwc_budget.periodic_limit_sat(limits)
     budget_spent_sat = int(usage.get("spent_sat") or 0)
-    budget_remaining_sat = max(budget_limit_sat - budget_spent_sat, 0) if budget_limit_sat > 0 else None
+    budget_remaining_sat = None if budget_limit_sat is None else max(budget_limit_sat - budget_spent_sat, 0)
 
-    item["budget_limit_sat"] = budget_limit_sat
+    item["budget_limit_sat"] = budget_limit_sat or 0
     item["budget_spent_sat"] = budget_spent_sat
     item["budget_remaining_sat"] = budget_remaining_sat
 
@@ -14430,7 +15375,10 @@ async def api_admin_nwc_connections(request: StarletteRequest):
         raise HTTPException(503, "NWC client keys could not be unlocked. Restore the local key and connections from backup.") from None
     current_signer = _nostr_server_pubkey_hex()
     out = []
+    pending_pair = getattr(app.state, "pending_integrated_nwc_pair", None)
     for item in items:
+        if pending_pair is not None and item.get("id") == pending_pair:
+            continue
         item_copy = dict(item)
         stored_signer = str(item.get("wallet_service_pubkey") or "").strip().lower()
         item_copy["signer_mismatch"] = bool(
@@ -14446,10 +15394,13 @@ async def api_admin_nwc_connections(request: StarletteRequest):
             item_copy.get("client_secret", "")[:8] + "…" if item_copy.get("client_secret") else ""
         )
         out.append(item_copy)
-    return {"connections": out}
+    with _UI_SESSION_LOCK:
+        session = NWC_SESSIONS.get(_get_nwc_session_token(request))
+        expires_in = max(0, session["expires_at"] - time.time()) if session else 0
+    return {"connections": out, "expires_in": expires_in}
 
 
-async def _ensure_nostr_server_key_for_nwc() -> str:
+async def _ensure_nostr_server_key_for_nwc(*, for_zaps=False) -> str:
     """Bootstrap only the internal signer, without requiring a profile nsec."""
     existing = _nostr_server_pubkey_hex()
     if existing:
@@ -14473,6 +15424,10 @@ async def _ensure_nostr_server_key_for_nwc() -> str:
         if list_nwc_connections():
             raise HTTPException(409, 'Existing NWC connections have no available server key. '
                                 'Restore the original key store before creating a connection.')
+        if for_zaps:
+            pending = load_config().get("pending_zaps") or {}
+            if not isinstance(pending, dict) or any(not _zap_is_terminal(item) for item in pending.values()):
+                raise HTTPException(409, 'Restore the original signer for pending Zap receipts.')
         # Read strictly: never turn an unreadable key store into an empty one.
         values = _logical_secrets_from_raw(_load_secret_store_raw(), NOSTR_SECRET_STORE_KEY)
         values['nostr_server_privkey'] = _generate_nostr_private_key_hex()
@@ -14488,33 +15443,141 @@ async def api_admin_nwc_connections_create(
     require_pay_auth(request)
     require_nwc_auth(request)
 
-    cfg = load_config()
-    lightning_backends.selected(cfg, payload.backend_id)
+    try:
+        nwc_budget.validate_payment_budget(payload.allow_pay_invoice, {
+            "budget_period": payload.budget_period,
+            "budget_amount_sat": payload.budget_amount_sat,
+        })
+    except nwc_budget.BudgetEditInvalid as exc:
+        raise HTTPException(422, str(exc)) from None
+
+    relay = getattr(app.state, "local_nwc_relay", None)
+    if payload.relay_source == "integrated":
+        if relay is None:
+            raise HTTPException(503, "relay.nwc_start_failed")
+        if not _relay_address_for_request(relay, request):
+            raise HTTPException(409, "relay.nwc_address_unavailable")
+    elif relay and relay.enabled and relay.uses_endpoint(payload.relay_url.strip()):
+        raise HTTPException(409, "Select the integrated relay explicitly to use this endpoint.")
+    lightning_backends.selected(load_config(), payload.backend_id)
     wallet_service_pubkey = await _ensure_nostr_server_key_for_nwc()
+    if payload.relay_source == "integrated":
+        # Keep the transaction and its lifecycle lock together if the request disconnects.
+        item = await asyncio.shield(_create_integrated_nwc_pair(relay, payload, request, wallet_service_pubkey))
+    else:
+        if relay and relay.enabled and relay.uses_endpoint(payload.relay_url.strip()):
+            raise HTTPException(409, "Select the integrated relay explicitly to use this endpoint.")
+        item = _store_nwc_pair(payload, wallet_service_pubkey, payload.relay_url)
+        await asyncio.shield(reload_nwc_runtime())
+    return {"ok": True, "connection": {**item, "uri": build_nwc_uri(item)}}
+
+
+async def _create_integrated_nwc_pair(relay, payload, request, wallet_service_pubkey):
+    async with app.state.relay_control_lock:
+        require_nwc_auth(request)
+        relay_url = _relay_address_for_request(relay, request)
+        if not relay_url:
+            raise HTTPException(409, "relay.nwc_address_unavailable")
+        existing = sum(relay.owns_connection(item) for item in load_connection_metadata())
+        if existing >= MAX_CONNECTIONS_PER_SUBSCRIPTION:
+            raise HTTPException(409, "The integrated relay has reached its NWC connection limit.")
+
+        activating = not relay.enabled
+        if activating and relay.legacy_loopback:
+            raise HTTPException(503, "relay.nwc_start_failed")
+        item = None
+        try:
+            if activating:
+                relay.enabled = True
+            if relay.status()["state"] != "ready":
+                if not relay.supervising:
+                    _start_local_nwc_relay(relay)
+                try:
+                    ready = relay.supervising and await asyncio.wait_for(relay.wait_ready(), timeout=16)
+                except TimeoutError:
+                    ready = False
+                if not ready:
+                    raise HTTPException(503, "relay.nwc_start_failed")
+
+            require_nwc_auth(request)
+            item = _store_nwc_pair(payload, wallet_service_pubkey, relay_url, relay=relay)
+            app.state.pending_integrated_nwc_pair = item["id"]
+            await reload_nwc_runtime()
+            client = None if relay.legacy_loopback else item["client_pubkey"]
+            if not await relay.refresh_access(required_client=client):
+                raise HTTPException(503, "relay.nwc_pair_failed")
+            require_nwc_auth(request)
+            if activating:
+                _save_local_relay_fields({RELAY_ENABLED_KEY: True})
+            return item
+        except BaseException:
+            try:
+                if item is not None:
+                    delete_nwc_connection(item["id"])
+                    if not activating:
+                        await reload_nwc_runtime()
+            finally:
+                if activating:
+                    relay.enabled = False
+                    await relay.close()
+                    await sync_local_nwc_runtime(relay)
+            raise
+        finally:
+            app.state.pending_integrated_nwc_pair = None
+
+
+def _store_nwc_pair(payload, wallet_service_pubkey, relay_url, *, relay=None):
     cfg = load_config()
     lightning_backends.selected(cfg, payload.backend_id)
-    item = create_nwc_connection(
-    backend_id=lightning_backends.state(cfg).get('active', lightning_backends.LND_ID),
-    wallet_service_pubkey=wallet_service_pubkey,
-    name=payload.name,
-    relay_url=payload.relay_url,
-    allow_get_info=payload.allow_get_info,
-    allow_get_balance=payload.allow_get_balance,
-    allow_pay_invoice=payload.allow_pay_invoice,
-    max_payment_sat=payload.max_payment_sat,
-    budget_period=payload.budget_period,
-    budget_amount_sat=payload.budget_amount_sat,
-)
-    await reload_nwc_runtime()
-    return {"ok": True, "connection": {
-        **item,
-        "uri": build_nwc_uri(item),
-        "limits": item.get("limits", {
-        "max_payment_sat": 1000,
-        "budget_period": "none",
-        "budget_amount_sat": 0,
-    })
-    }}
+    return create_nwc_connection(
+        backend_id=lightning_backends.state(cfg).get("active", lightning_backends.LND_ID),
+        wallet_service_pubkey=wallet_service_pubkey,
+        name=payload.name,
+        relay_url=relay_url,
+        integrated_relay=relay is not None,
+        relay_runtime_url=relay.url if relay else None,
+        secured_relay=relay is not None and not relay.legacy_loopback,
+        allow_get_info=payload.allow_get_info,
+        allow_get_balance=payload.allow_get_balance,
+        allow_pay_invoice=payload.allow_pay_invoice,
+        max_payment_sat=payload.max_payment_sat,
+        budget_period=payload.budget_period,
+        budget_amount_sat=payload.budget_amount_sat,
+    )
+
+
+@app.patch("/api/admin/nwc/connections/{connection_id}")
+async def api_admin_nwc_connections_edit(
+    connection_id: str, payload: NwcConnectionEditRequest, request: StarletteRequest,
+):
+    require_pay_auth(request)
+    require_nwc_auth(request)
+
+    try:
+        nwc_budget.BudgetStore(_db_conn).edit_connection(
+            connection_id,
+            name=payload.name,
+            revision=payload.revision,
+            permissions={
+                "get_info": payload.allow_get_info,
+                "get_balance": payload.allow_get_balance,
+                "pay_invoice": payload.allow_pay_invoice,
+            },
+            limits={
+                "max_payment_sat": payload.max_payment_sat,
+                "budget_period": payload.budget_period,
+                "budget_amount_sat": payload.budget_amount_sat,
+            },
+        )
+    except KeyError:
+        raise HTTPException(404, "NWC connection not found") from None
+    except nwc_budget.BudgetEditConflict:
+        raise HTTPException(409, "NWC settings changed. Reload the connection before editing.") from None
+    except nwc_budget.BudgetEditInvalid as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (OSError, sqlite3.Error, ValueError):
+        raise HTTPException(503, "NWC connection settings could not be updated safely.") from None
+    return JSONResponse({"ok": True}, headers=_no_store_headers())
 
 
 @app.post("/api/admin/nwc/connections/{connection_id}/toggle")
@@ -14527,7 +15590,7 @@ async def api_admin_nwc_connections_toggle(connection_id: str, request: Starlett
     except KeyError:
         raise HTTPException(status_code=404, detail="NWC connection not found")
 
-    await reload_nwc_runtime()
+    await asyncio.shield(reload_nwc_runtime())
     return {"ok": True, "connection": {
         **item,
         "uri": build_nwc_uri(item),
@@ -14548,13 +15611,16 @@ async def api_admin_nwc_connections_delete(connection_id: str, request: Starlett
     except KeyError:
         raise HTTPException(status_code=404, detail="NWC connection not found")
 
-    await reload_nwc_runtime()
+    await asyncio.shield(reload_nwc_runtime())
     return {"ok": True}
 
 # ===== END ZAP EVENTS =====
 
 
-from .nwc_runtime import start_nwc_runtime, reload_nwc_runtime, reconcile_nwc_budgets
+from .nwc_runtime import (
+    start_nwc_runtime, reload_nwc_runtime, reconcile_nwc_budgets,
+    sync_local_nwc_runtime, relay_access_pairs,
+)
 
 # Shared by Docker, Umbrel and StartOS; wallet details require the Pay session.
 from backend.wallet import router as wallet_router

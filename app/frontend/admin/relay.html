@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="relay.title">Relay Manager</title>
+  <link rel="icon" href="/assets/icon.png">
+  <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
+  <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=80"></script>
+  <script>window.Bolt12I18n.use("pay");</script>
+  <link rel="stylesheet" href="/assets/buttons.css?rev=2">
+  <link rel="stylesheet" href="/assets/header-nav.css?v=1">
+  <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
+  <link rel="stylesheet" href="/assets/relay-manager.css?v=5">
+  <script defer src="/assets/header-nav.js?v=1"></script>
+  <script defer src="/assets/relay-manager.js?v=9"></script>
+</head>
+<body>
+  <main class="relayManager">
+    <div class="pageHeaderTools" data-header-nav>
+      <div class="langSwitch">
+        <button class="secondary headerIconAction" type="button" aria-expanded="false" aria-controls="relayNavPanel" data-i18n-title="nav.menu" data-i18n-aria-label="nav.menu" aria-label="Navigation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <button class="secondary headerIconAction headerLogout" id="relayLogout" type="button" data-i18n-title="nav.logout" data-i18n-aria-label="nav.logout" aria-label="Logout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>
+        </button>
+        <select data-i18n-language data-i18n-aria-label="nav.language" aria-label="Language"></select>
+      </div>
+      <nav id="relayNavPanel" class="headerNavPanel" data-i18n-aria-label="nav.menu" aria-label="Navigation" hidden>
+        <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home">Home</span></a>
+        <a href="/pay"><img src="/assets/icons/bolt.svg" alt=""><span data-i18n="title.app_wallet">Wallet Manager</span></a>
+        <a href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt=""><span data-i18n="nav.console">Lightning Address Manager</span></a>
+      </nav>
+    </div>
+
+    <header>
+      <div class="managerHeadingRow">
+        <img class="relayHeroIcon" src="/assets/icons/relay-color.svg" alt="" width="58" height="58">
+        <h1 class="managerPageTitle" data-i18n="relay.title">Relay Manager</h1>
+      </div>
+      <div class="managerDescriptionRow">
+        <p class="managerDescription" data-i18n="relay.intro">Manage the integrated Nostr Wallet Connect relay.</p>
+        <a class="relayAttribution" href="https://pkg.go.dev/fiatjaf.com/nostr/khatru" target="_blank" rel="noopener noreferrer" data-i18n="relay.powered">Powered by Khatru</a>
+      </div>
+    </header>
+
+    <section class="relayCard" aria-labelledby="relayStatusHeading">
+      <div class="relayCardHeader">
+        <h2 id="relayStatusHeading" data-i18n="relay.status">Relay status</h2>
+        <span class="relayStatus" id="relayState" role="status" data-i18n="relay.loading">Checking status…</span>
+      </div>
+      <p class="relayFeedback" id="relayMessage" role="status" hidden></p>
+      <div class="relayActions">
+        <button type="button" id="relayEnable" disabled><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n="relay.enable">Enable integrated relay</span></button>
+        <button type="button" class="secondary" id="relayDisable" data-i18n="relay.disable" disabled>Disable integrated relay</button>
+        <button type="button" class="secondary" id="relayRestart" data-i18n="relay.restart" disabled>Restart relay</button>
+        <button type="button" class="secondary relayRefresh" id="relayRefresh" data-i18n="relay.refresh">Refresh</button>
+      </div>
+      <dl class="relayMetrics" id="relayMetrics" hidden></dl>
+    </section>
+
+    <section class="relayCard" aria-labelledby="relayAddressesHeading">
+      <h2 id="relayAddressesHeading" data-i18n="relay.addresses">Relay addresses</h2>
+      <dl class="relayAddresses">
+        <dt data-i18n="relay.runtime_address">Internal runtime address</dt>
+        <dd><code id="relayRuntimeAddress"></code></dd>
+        <dt data-i18n="relay.local_address">Local relay address</dt>
+        <dd class="relayAddressValue">
+          <code id="relayLocalAddress"></code>
+          <button type="button" class="secondary" id="relayCopy" data-i18n="btn.copy_address" hidden>Copy address</button>
+          <span id="relayCopyResult" role="status"></span>
+        </dd>
+        <dt data-i18n="relay.effective_address">Address for new NWC connections</dt>
+        <dd><code id="relayEffectiveAddress" aria-live="polite"></code></dd>
+      </dl>
+      <form class="relayAddressForm" id="relayAddressForm">
+        <label for="relayPublicAddress" data-i18n="relay.public_address">Public relay address (WSS)</label>
+        <input id="relayPublicAddress" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" aria-describedby="relayPublicHint" disabled>
+        <span id="relayPublicHint" data-i18n="relay.public_hint">WSS address of the separately configured proxy.</span>
+        <label class="relayAddressChoice">
+          <input id="relayUsePublicAddress" type="checkbox" aria-describedby="relayAddressHint" disabled>
+          <span data-i18n="relay.use_public_address">Use public address for new NWC connections</span>
+        </label>
+        <span id="relayAddressHint" data-i18n="relay.address_hint">Leave unchecked to use the private client address.</span>
+        <label class="relayAddressChoice">
+          <input id="relayOwnReceipts" type="checkbox" aria-describedby="relayReceiptHint" disabled>
+          <span data-i18n="relay.own_receipts">Publish Zap Receipts on own relay</span>
+        </label>
+        <span id="relayReceiptHint" data-i18n="relay.own_receipts_hint">Optionally make your recent Zap Receipts publicly available on your own relay. You can receive Zaps with this option off. External relays continue to receive Zap Receipts. Receipts include the original Zap request and invoice.</span>
+        <code id="relayReceiptUrl" hidden></code>
+        <label for="relayNotifications" data-i18n="relay.notifications">Encrypted Zap notifications</label>
+        <select id="relayNotifications" aria-describedby="relayNotificationHint" disabled>
+          <option value="external" data-i18n="relay.notification_external">External Identity relays</option>
+          <option value="both" data-i18n="relay.notification_both">Integrated and external relays</option>
+          <option value="integrated" data-i18n="relay.notification_integrated">Integrated relay only</option>
+          <option value="disabled" data-i18n="label.disabled">Disabled</option>
+        </select>
+        <span id="relayNotificationHint" data-i18n="relay.notification_hint">Disabled stops only additional encrypted direct messages. Zap receipts and Android Companion remain unaffected. For integrated direct messages, add the notification address to a client supporting NIP-42. Primal Android still needs external delivery.</span>
+        <div class="relayAddressValue" id="relayNotificationAddress" hidden>
+          <code id="relayNotificationUrl"></code>
+          <button type="button" class="secondary" id="relayNotificationCopy" data-i18n="btn.copy_address">Copy address</button>
+          <span id="relayNotificationCopyResult" role="status"></span>
+        </div>
+        <div class="relayAddressValue">
+          <button type="submit" class="secondary" id="relaySaveAddress" data-i18n="relay.save_address" disabled>Save</button>
+        </div>
+        <span id="relayAddressMessage" role="status" hidden></span>
+      </form>
+      <p class="relayBuild" id="relayBuild" hidden><span data-i18n="relay.revision">Khatru revision</span> <code id="relayRevision"></code></p>
+    </section>
+
+    <section class="relayCard" aria-labelledby="relayConnectionsHeading">
+      <div class="relayCardHeader">
+        <h2 id="relayConnectionsHeading" data-i18n="relay.connections">Local NWC connections</h2>
+        <a href="/pay?view=nwc" data-i18n="relay.manage_nwc">Manage NWC connections</a>
+      </div>
+      <p class="relayConnectionHint" id="relayConnectionHint" hidden></p>
+      <div id="relayConnections" hidden>
+        <table>
+          <thead><tr><th scope="col" data-i18n="label.nwc_name">Connection name</th><th scope="col" data-i18n="relay.backend">Backend</th><th scope="col" data-i18n="label.enabled">Enabled</th></tr></thead>
+          <tbody id="relayConnectionRows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <nav class="managerToolLinks" data-i18n-aria-label="nav.more_tools">
+      <a class="btn secondary btn-compact" href="/pay"><img src="/assets/icons/bolt.svg" alt="" width="16" height="16"><span data-i18n="title.app_wallet">Wallet Manager</span></a>
+      <a class="btn secondary btn-compact" href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" width="16" height="16"><span data-i18n="nav.console">Lightning Address Manager</span></a>
+    </nav>
+  </main>
+</body>
+</html>

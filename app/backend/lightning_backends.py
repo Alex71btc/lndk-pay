@@ -438,7 +438,7 @@ class PhoenixBackend:
             if item["status"] != "settled":
                 raise HTTPException(409, "Phoenixd payment " + item["status"] + ". Check Lightning History.")
             return {**raw, "payment_hash": payment_hash, "payment_preimage": raw.get('preimage', ''),
-                    "fee_sat": item['fee_sat'], "status": "SUCCEEDED"}
+                    "fee_msat": raw.get("fees"), "fee_sat": item['fee_sat'], "status": "SUCCEEDED"}
 
     async def pay_offer(self, offer, amount_sat, message=None, identifier=None):
         # Offers are reusable; only unresolved submissions block the same target.

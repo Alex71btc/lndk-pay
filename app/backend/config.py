@@ -16,6 +16,12 @@ from backend import ui_password
 CONFIG_PATH = os.getenv("APP_CONFIG_PATH", "/data/config.json")
 _CONFIG_WRITE_LOCK = RLock()
 _UNCHANGED = object()
+RELAY_ENABLED_KEY = "local_nwc_relay_enabled"
+RELAY_CLIENT_URL_KEY = "local_nwc_relay_client_url"
+RELAY_PUBLIC_URL_KEY = "local_nwc_relay_public_wss_url"
+RELAY_USE_PUBLIC_ADDRESS_KEY = "local_nwc_relay_use_public_address"
+RELAY_OWN_RECEIPTS_KEY = "local_relay_own_zap_receipts"
+RELAY_NOTIFICATIONS_KEY = "local_relay_zap_notifications"
 
 
 DEFAULT_CONFIG = {
@@ -96,22 +102,34 @@ def config_write_transaction(path=None):
             os.close(fd)
 
 
-def _merge_setup_changes(previous, cfg, expected_config):
+SETUP_CONFIG_FIELDS = frozenset({
+    "ui_password_hash", "lightning_backend", "aliases",
+    "public_receiving_backend_id", "bip353_publications",
+    "public_bolt12_address", "public_lnurl_address", "bip353_base_domain",
+    "lnurl_base_domain", "lnurl_base_url", "dns_mode", "cloudflare",
+    "retired_payment_aliases", "public_standard_offer", "payment_mode",
+    "address_privacy", "setup_domains", "nip05_domain", "allow_unsigned_bip353", "identity_map",
+    RELAY_PUBLIC_URL_KEY, RELAY_CLIENT_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY,
+    RELAY_OWN_RECEIPTS_KEY, RELAY_NOTIFICATIONS_KEY, RELAY_ENABLED_KEY,
+})
+
+
+def _merge_setup_changes(previous, cfg, expected_config, *, strict_setup=False):
     """Compare the authorized snapshot and merge only fields the request changed."""
     changed = {
         key for key in cfg.keys() | expected_config.keys()
         if cfg.get(key, _UNCHANGED) != expected_config.get(key, _UNCHANGED)
     }
-    # These fields participate in password authorization or receiving ownership,
-    # even when this particular Setup request does not intend to edit them.
-    dependencies = changed | {
+    # Ordinary writers merge independent changes. A setup draft also depends on
+    # every setting displayed in, or used to validate, that draft.
+    dependencies = changed | (SETUP_CONFIG_FIELDS if strict_setup else {
         "ui_password_hash", "lightning_backend", "aliases",
         "public_receiving_backend_id", "bip353_publications",
         "public_bolt12_address", "public_lnurl_address", "bip353_base_domain",
         "lnurl_base_domain", "lnurl_base_url", "dns_mode", "cloudflare",
-        "retired_payment_aliases", "public_standard_offer", "payment_mode",
-        "address_privacy",
-    }
+        "retired_payment_aliases", "public_standard_offer", "payment_mode", "address_privacy",
+        "setup_domains", "nip05_domain",
+    })
     for key in dependencies:
         if previous.get(key, _UNCHANGED) != expected_config.get(key, _UNCHANGED):
             raise HTTPException(409, "Configuration changed. Reload Setup before saving.")
@@ -125,7 +143,7 @@ def _merge_setup_changes(previous, cfg, expected_config):
 
 
 def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
-                preserve_ui_password=False):
+                preserve_ui_password=False, strict_setup=False):
     with config_write_transaction():
         previous = load_config()
         if expected_config is not None:
@@ -136,7 +154,7 @@ def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
                            if cfg.get(key, _UNCHANGED) != expected_config.get(key, _UNCHANGED)}
                 if changed - {"lightning_backend", "public_receiving_backend_id"}:
                     raise ValueError("LND lifecycle cannot change unrelated fields")
-            cfg = _merge_setup_changes(previous, cfg, expected_config)
+            cfg = _merge_setup_changes(previous, cfg, expected_config, strict_setup=strict_setup)
         old_lnd = (previous.get("lightning_backend") or {}).get("lnd") or {}
         new_lnd = (cfg.get("lightning_backend") or {}).get("lnd") or {}
         if expected_lnd_revision is not _UNCHANGED:
@@ -152,7 +170,11 @@ def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
             cfg = {**cfg, "ui_password_hash": previous.get("ui_password_hash", "")}
             # Dedicated field transactions own these fields. A generic save
             # must not drop a newly queued zap or restore migrated plaintext.
-            for key in ("identity_map", "pending_zaps", "nostr_server_privkey", "nostr_notify_nsec"):
+            for key in (
+                "identity_map", "pending_zaps", "nostr_server_privkey", "nostr_notify_nsec",
+                RELAY_ENABLED_KEY, RELAY_CLIENT_URL_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY,
+                RELAY_OWN_RECEIPTS_KEY, RELAY_NOTIFICATIONS_KEY,
+            ):
                 if key in previous:
                     cfg[key] = previous[key]
                 else:
@@ -164,10 +186,11 @@ def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
         return copy.deepcopy(cfg)
 
 
-def save_runtime_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None):
+def save_runtime_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None, strict_setup=False):
     """Runtime saves can change credentials only with an authorized snapshot."""
     return save_config(cfg, expected_lnd_revision=expected_lnd_revision,
-                       expected_config=expected_config, preserve_ui_password=expected_config is None)
+                       expected_config=expected_config, preserve_ui_password=expected_config is None,
+                       strict_setup=strict_setup)
 
 
 

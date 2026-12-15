@@ -17,9 +17,15 @@ class ConsolePage(HTMLParser):
         self.tags = []
         self.scripts = []
         self.script = None
+        self.form = None
+        self.form_owners = {}
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "form":
+            self.form = attrs.get("id")
+        if tag == "input" and attrs.get("id"):
+            self.form_owners[attrs["id"]] = self.form
         if tag == "script":
             if attrs.get("src"):
                 self.scripts.append({"src": attrs["src"]})
@@ -33,12 +39,34 @@ class ConsolePage(HTMLParser):
             self.script.append(data)
 
     def handle_endtag(self, name):
+        if name == "form":
+            self.form = None
         if name == "script" and self.script is not None:
             self.scripts.append({"code": "".join(self.script)})
             self.script = None
 
 
 class ConsoleI18nTests(unittest.TestCase):
+    def test_non_login_inputs_are_separate_from_password_and_key_forms(self):
+        for html in (_insert_manager_tools((APP / "frontend/public/index.html").read_text(), authenticated=True),
+                     (APP / "frontend/admin/index.html").read_text()):
+            page = ConsolePage()
+            page.feed(html)
+            tags = {attrs["id"]: attrs for attrs in page.tags if "id" in attrs}
+            for name in ("identityAliasInput", "identityPubkeyInput", "identityRelaysInput"):
+                self.assertIsNone(page.form_owners[name])
+                self.assertEqual(tags[name]["autocomplete"], "off")
+            self.assertEqual(page.form_owners["nostrNotifyNsecInput"], "nostrNotifyCredential")
+            self.assertEqual(page.form_owners["nwcUnlockPassword"], "nwcUnlockCredential")
+            self.assertEqual(tags["nostrNotifyNsecInput"]["type"], "text")
+            self.assertIn("-webkit-text-security:disc", tags["nostrNotifyNsecInput"]["style"])
+        login = ConsolePage()
+        login.feed((APP / "frontend/admin/pay-login.html").read_text())
+        password = next(attrs for attrs in login.tags if attrs.get("id") == "password")
+        self.assertEqual(login.form_owners["password"], "loginForm")
+        self.assertEqual(password["autocomplete"], "current-password")
+        self.assertEqual(password["type"], "password")
+
     def test_manager_layout_preserves_links_and_groups_tools(self):
         manager = (APP / "frontend/public/index.html").read_text()
         pay = (APP / "frontend/admin/index.html").read_text()
@@ -138,7 +166,7 @@ class ConsoleI18nTests(unittest.TestCase):
         for script in page.scripts:
             if "code" in script:
                 scripts.append(script["code"])
-            elif script["src"].startswith(("/assets/i18n/", "/assets/qr-dialog.js")):
+            elif script["src"].startswith(("/assets/i18n/", "/assets/qr-dialog.js", "/assets/setup-", "/assets/zap-activation.js")):
                 source = script["src"].split("?", 1)[0]
                 scripts.append((APP / source.lstrip("/")).read_text())
         result = subprocess.run(

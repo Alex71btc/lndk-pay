@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import math
@@ -12,17 +13,22 @@ import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import websockets
 import httpx
+from bolt11 import decode as decode_bolt11
+from bolt11.exceptions import Bolt11Exception
 from coincurve import PublicKeyXOnly
 from fastapi import HTTPException
 
-from .nwc import load_connections
-from . import nwc_budget
+from .nwc import _derive_nostr_pubkey_from_privkey_hex, load_connections, relay_access_token
+from . import nwc_budget, nwc_history
+from .local_nwc_relay import LocalNwcRelay
 from .payment_outcomes import PaymentRejected
 
-_nwc_tasks: dict[str, asyncio.Task] = {}
+_nwc_tasks: dict[str | None, asyncio.Task] = {}
+_nwc_task_bindings: dict[str | None, tuple] = {}
 _nwc_runtime_lock = asyncio.Lock()
 _nwc_dispatch_lock = asyncio.Lock()
 _nwc_pending_responses: dict[str, dict[str, Any]] = {}
@@ -33,11 +39,15 @@ NWC_RECONNECT_MAX_SECONDS = 300.0
 NWC_STABLE_CONNECTION_SECONDS = 30.0
 NWC_INITIAL_LOOKBACK_SECONDS = 30
 NWC_INFO_REPUBLISH_SECONDS = 60 * 60
+# WP2a's transient buffer retains info events for 15 minutes.
+LOCAL_NWC_INFO_REPUBLISH_SECONDS = 5 * 60
 NWC_REQUEST_DEDUP_TTL_SECONDS = 24 * 60 * 60
 NWC_REQUEST_CLOCK_SKEW_SECONDS = 60
 NWC_REQUEST_DEDUP_MAX_ITEMS = 5000
 NWC_PENDING_RESPONSE_TTL_SECONDS = 10 * 60
 NWC_PENDING_RESPONSE_MAX_ITEMS = 500
+NWC_RELAY_INBOX_LIMIT = 32
+NWC_PENDING_HISTORY_BYTES = 4 * 1024 * 1024
 NWC_RETRYABLE_RELAY_REJECTION_PREFIXES = {"rate-limited", "error"}
 NWC_REQUEST_DEDUP_PATH = Path(
     os.getenv(
@@ -63,8 +73,27 @@ class NwcRequestStoreFull(RuntimeError):
     """All retained claims are still within the replay window."""
 
 
+_RELAY_LOG_URL = re.compile(r'''(?i)\bwss?://[^\s"'<>]+''')
+_PAIR_LOG_PATH = re.compile(r"(?i)/nwc/[0-9a-f]{64}")
+
+
+def _redact_relay_log(message: str) -> str:
+    def origin(match):
+        try:
+            url = urlsplit(match.group(0))
+            if url.hostname:
+                host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+                port = f":{url.port}" if url.port is not None else ""
+                return f"{url.scheme}://{host}{port}"
+        except ValueError:
+            pass
+        return "[relay]"
+
+    return _PAIR_LOG_PATH.sub("/nwc/[redacted]", _RELAY_LOG_URL.sub(origin, message))
+
+
 def _log(message: str) -> None:
-    print(f"[NWC] {message}", flush=True)
+    print(f"[NWC] {_redact_relay_log(message)}", flush=True)
 
 
 _SENSITIVE_LOG_TOKEN_RE = re.compile(
@@ -82,7 +111,7 @@ def _short_identifier(value: Any, head: int = 8, tail: int = 6) -> str:
 
 
 def _safe_log_text(value: Any, limit: int = 240) -> str:
-    text = str(value or "").replace("\n", " ").replace("\r", " ")
+    text = _redact_relay_log(str(value or "").replace("\n", " ").replace("\r", " "))
     text = _SENSITIVE_LOG_TOKEN_RE.sub(
         lambda match: _short_identifier(match.group(0)),
         text,
@@ -109,7 +138,7 @@ def _build_info_event() -> dict[str, Any]:
     return {
         "kind": 13194,
         "created_at": int(time.time()),
-        "tags": [],
+        "tags": [["encryption", "nip04"], ["extensions", "05 06"]],
         "content": (
             "get_info get_balance pay_invoice make_invoice "
             "lookup_invoice list_transactions"
@@ -145,6 +174,16 @@ def _get_server_privkey() -> str:
         _get_secret("NOSTR_SERVER_PRIVKEY", "nostr_server_privkey", default="")
         or ""
     ).strip().lower()
+
+
+def _server_key_for_pair(wallet_service_pubkey: str) -> str:
+    key = _get_server_privkey()
+    try:
+        if wallet_service_pubkey and _derive_nostr_pubkey_from_privkey_hex(key) == wallet_service_pubkey:
+            return key
+    except (ValueError, TypeError):
+        pass
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -319,10 +358,21 @@ def _prune_pending_nwc_responses(now: float) -> None:
         for response_event_id, _ in oldest[:overflow]:
             _remove_pending_nwc_response(response_event_id)
 
+    history = [(event_id, len(pending["signed_event"]["content"]))
+               for event_id, pending in _nwc_pending_responses.items() if pending.get("wallet_read")]
+    history_bytes = sum(length for _, length in history)
+    for event_id, length in history:
+        if history_bytes <= NWC_PENDING_HISTORY_BYTES:
+            break
+        _remove_pending_nwc_response(event_id)
+        history_bytes -= length
+
 
 def _register_pending_nwc_response(
     request_event: dict[str, Any],
     signed_response: dict[str, Any],
+    *,
+    wallet_read: tuple[str, str] | None = None,
 ) -> None:
     request_event_id = str(request_event.get("id") or "").strip()
     response_event_id = str(signed_response.get("id") or "").strip()
@@ -338,11 +388,33 @@ def _register_pending_nwc_response(
         "client_pubkey": str(request_event.get("pubkey") or "").strip().lower(),
         "wallet_service_pubkey": _extract_first_p_tag(request_event.get("tags") or []),
         "signed_event": signed_response,
+        "wallet_read": wallet_read,
         "created_at": time.time(),
         "send_count": 0,
     }
     _nwc_response_ids_by_request[request_event_id] = response_event_id
     _prune_pending_nwc_responses(time.time())
+
+
+def _can_retry_nwc_response(pending):
+    pair = _find_matching_connection(pending["client_pubkey"], pending["wallet_service_pubkey"])
+    if not pair or not _server_key_for_pair(pending["wallet_service_pubkey"]):
+        return False
+    wallet_read = pending.get("wallet_read")
+    if wallet_read is None:
+        return True
+
+    from .app import lightning_backends, load_config
+
+    pair_id, backend_id = wallet_read
+    if (pair.get("id") != pair_id or pair.get("backend_id", "lnd-default") != backend_id
+            or not (pair.get("permissions") or {}).get("get_balance")):
+        return False
+    try:
+        lightning_backends.bound(load_config(), backend_id)
+    except HTTPException:
+        return False
+    return True
 
 
 def _pending_nwc_response_for_request(
@@ -364,6 +436,9 @@ async def _send_pending_nwc_response(
     signed_event = pending.get("signed_event")
     if not isinstance(signed_event, dict):
         return
+    if retry and not _can_retry_nwc_response(pending):
+        _remove_pending_nwc_response(str(signed_event.get("id") or ""))
+        return
 
     await ws.send(json.dumps(["EVENT", signed_event]))
     pending["send_count"] = int(pending.get("send_count") or 0) + 1
@@ -378,6 +453,8 @@ async def _send_pending_nwc_response(
 async def _resend_pending_nwc_responses(
     ws,
     connections: list[dict[str, Any]],
+    *,
+    paced: bool = False,
 ) -> None:
     configured_pairs = {
         (
@@ -399,24 +476,32 @@ async def _resend_pending_nwc_responses(
     if pending_for_relay:
         _log(f"retrying pending responses: count={len(pending_for_relay)}")
     for pending in pending_for_relay:
+        event_id = str(pending["signed_event"].get("id") or "")
+        if _nwc_pending_responses.get(event_id) is not pending:
+            continue
         await _send_pending_nwc_response(ws, pending, retry=True)
+        if paced:
+            await asyncio.sleep(0.05)
 
 
 async def _send_nwc_response_event(
     ws,
     request_event: dict[str, Any],
     plaintext_content: str,
+    *,
+    wallet_read: tuple[str, str] | None = None,
 ) -> None:
-    from .app import _nip04_encrypt, _sign_nostr_event
+    from .app import _nip04_encrypt, _sign_nostr_event_with_privkey
 
     request_pubkey = str(request_event.get("pubkey") or "").strip().lower()
     request_event_id = str(request_event.get("id") or "").strip()
-    server_privkey = _get_server_privkey()
-
+    server_privkey = _server_key_for_pair(_extract_first_p_tag(request_event.get("tags") or []))
     if not server_privkey:
-        raise ValueError("No nostr server private key configured")
+        return
 
     encrypted_content = _nip04_encrypt(server_privkey, request_pubkey, plaintext_content)
+    if wallet_read is not None:
+        nwc_history.trace_runtime("wallet_reply", ciphertext_bytes=len(encrypted_content))
 
     response_event = {
         "kind": 23195,
@@ -428,8 +513,8 @@ async def _send_nwc_response_event(
         "content": encrypted_content,
     }
 
-    signed = _sign_nostr_event(response_event)
-    _register_pending_nwc_response(request_event, signed)
+    signed = _sign_nostr_event_with_privkey(response_event, server_privkey)
+    _register_pending_nwc_response(request_event, signed, wallet_read=wallet_read)
     pending = _pending_nwc_response_for_request(request_event_id)
     if pending is None:
         await ws.send(json.dumps(["EVENT", signed]))
@@ -442,9 +527,11 @@ async def _send_nwc_success(
     request_event: dict[str, Any],
     result_type: str,
     result: dict[str, Any],
+    *,
+    wallet_read: tuple[str, str] | None = None,
 ) -> None:
     content = _build_nwc_success_content(result_type, result)
-    await _send_nwc_response_event(ws, request_event, content)
+    await _send_nwc_response_event(ws, request_event, content, wallet_read=wallet_read)
 
 
 async def _send_nwc_error(
@@ -564,10 +651,9 @@ async def _handle_request_event_once(
         await _send_nwc_error(ws, event, "UNAUTHORIZED", "No matching enabled connection")
         return
 
-    server_privkey = _get_server_privkey()
+    server_privkey = _server_key_for_pair(wallet_service_pubkey)
     if not server_privkey:
-        _log(f"request {_short_identifier(event_id)} rejected: missing server key")
-        await _send_nwc_error(ws, event, "INTERNAL", "Missing server private key")
+        _log(f"request {_short_identifier(event_id)} rejected: wallet signer unavailable or changed")
         return
 
     payload, parse_error = _parse_request_payload(
@@ -598,7 +684,10 @@ async def _handle_request_event_once(
     )
 
     if method == "pay_invoice":
-        await _handle_pay_invoice_request(ws, event, matched, params)
+        if (observer := nwc_history.open_diagnostic_pipe()) is not None:
+            nwc_history.send_diagnostic(observer, {"phase": "received"}, matched, None)
+        await _handle_pay_invoice_request(ws, event, matched, params,
+                                          raw_zap=payload.get(nwc_history.RAW_ZAP_REQUEST))
         return
 
     if method == "make_invoice":
@@ -618,6 +707,9 @@ async def _handle_request_event_once(
         return
 
     if method == "list_transactions":
+        if isinstance(params, dict) and params.get("limit") == 0:
+            if (observer := nwc_history.open_diagnostic_pipe()) is not None:
+                nwc_history.send_diagnostic(observer, {"phase": "read_probe"}, matched, None)
         await _handle_list_transactions_request(ws, event, matched, params)
         return
 
@@ -756,6 +848,14 @@ def _parse_request_payload(
     if not isinstance(payload, dict):
         return None, "INVALID_REQUEST::Invalid request payload"
 
+    params = payload.get("params")
+    metadata = params.get("metadata") if isinstance(params, dict) else None
+    if payload.get("method") == "pay_invoice" and isinstance(metadata, dict) and isinstance(metadata.get("nostr"), dict):
+        try:
+            payload[nwc_history.RAW_ZAP_REQUEST] = nwc_history.raw_zap_request(plaintext) or ""
+        except (ValueError, RecursionError, IndexError):
+            payload[nwc_history.RAW_ZAP_REQUEST] = ""
+
     return payload, None
 
 
@@ -778,7 +878,17 @@ def _extract_invoice_amount_sat(decoded: Any) -> int:
     return 0
 
 
+def _amount_field(value) -> int | None:
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+        return int(value)
+    return None
+
+
 def _build_pay_invoice_result(pay_result: Any) -> dict[str, Any]:
+    from .app import _normalize_payment_hash
+
     result: dict[str, Any] = {}
 
     if not isinstance(pay_result, dict):
@@ -786,14 +896,24 @@ def _build_pay_invoice_result(pay_result: Any) -> dict[str, Any]:
 
     payment_preimage = pay_result.get("payment_preimage")
     payment_hash = pay_result.get("payment_hash")
-    fee_sat = pay_result.get("fee_sat")
+    route = pay_result.get("payment_route") or {}
+    if not isinstance(route, dict):
+        route = {}
+    fee_msat = _amount_field(pay_result.get("fee_msat"))
+    if fee_msat is None:
+        fee_msat = _amount_field(route.get("total_fees_msat"))
+    fee_sat = _amount_field(pay_result.get("fee_sat"))
+    if fee_sat is None:
+        fee_sat = _amount_field(route.get("total_fees"))
 
     if payment_preimage:
-        result["preimage"] = str(payment_preimage)
+        result["preimage"] = _normalize_payment_hash(payment_preimage)
     if payment_hash:
-        result["payment_hash"] = str(payment_hash)
-    if fee_sat is not None:
-        result["fees_paid"] = int(fee_sat) * 1000
+        result["payment_hash"] = _normalize_payment_hash(payment_hash)
+    if fee_msat is not None:
+        result["fees_paid"] = fee_msat
+    elif fee_sat is not None:
+        result["fees_paid"] = fee_sat * 1000
 
     return result
 
@@ -803,10 +923,14 @@ async def _handle_pay_invoice_request(
     event: dict[str, Any],
     matched: dict[str, Any],
     params: dict[str, Any],
+    *,
+    raw_zap: str | None = None,
 ) -> None:
     from .app import (
+        _db_conn,
         _pay_bolt11_invoice,
-        update_tx_history_metadata,
+        lightning_backends,
+        load_config,
     )
     import bolt11
 
@@ -841,6 +965,10 @@ async def _handle_pay_invoice_request(
         await _send_nwc_error(ws, event, "INVALID_REQUEST", "Invoice amount missing or invalid")
         return
 
+    if "amount" in params and _amount_field(params["amount"]) != decoded.amount_msat:
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Amount does not match the BOLT11 invoice")
+        return
+
     if max_payment_sat > 0 and invoice_sat > max_payment_sat:
         msg = f"Invoice amount {invoice_sat} sats exceeds connection limit of {max_payment_sat} sats"
         _log(f"request {_short_identifier(event_id)} payment rejected: {msg}")
@@ -850,6 +978,8 @@ async def _handle_pay_invoice_request(
     store = _budget_store()
     try:
         node_id, network, baseline = await _nwc_payment_identity(matched, decoded)
+        if not _server_key_for_pair(matched.get("wallet_service_pubkey", "")):
+            return
         # Preserve the backend's existing amount/fee rules, but never reserve
         # less principal than an invoice with a fractional-sat remainder.
         reserved_sat = ((int(decoded.amount_msat) + 999) // 1000
@@ -872,7 +1002,7 @@ async def _handle_pay_invoice_request(
     try:
         backend_id = matched.get('backend_id', 'lnd-default')
         if backend_id != 'lnd-default':
-            from .app import _phoenix_backend, lightning_backends, load_config
+            from .app import _phoenix_backend
             instance = lightning_backends.bound(load_config(), backend_id)
             pay_result = await _phoenix_backend(instance).pay(
                 invoice, invoice_sat, method='nwc', origin='nwc',
@@ -926,9 +1056,44 @@ async def _handle_pay_invoice_request(
             await asyncio.to_thread(store.uncertain, reservation)
         except (OSError, sqlite3.Error, ValueError):
             pass
+        if (observer := nwc_history.open_diagnostic_pipe()) is not None:
+            nwc_history.send_diagnostic(observer, {"phase": "accounting_unconfirmed"}, matched, None)
         await _send_nwc_error(ws, event, "INTERNAL",
             "Payment succeeded but budget recording is uncertain. Budget stays charged or reserved; do not resend.")
         return
+
+    diagnostic_fd = nwc_history.open_diagnostic_pipe()
+    diagnostic = None
+    stored = False
+    try:
+        supplied = params.get("metadata")
+        if diagnostic_fd is not None:
+            diagnostic = nwc_history.zap_diagnostic(supplied)
+        metadata = nwc_history.payment_metadata(supplied, decoded, raw_zap=raw_zap, diagnostic=diagnostic)
+        if decoded.description_hash and (supplied is None or isinstance(supplied, dict) and "nostr" not in supplied):
+            cfg = load_config()
+            phoenix = lightning_backends.connected_phoenixd(cfg)
+            other_id = phoenix["id"] if phoenix and backend_id == lightning_backends.LND_ID else None
+            if phoenix and backend_id == phoenix["id"] and lightning_backends.lnd_enabled(cfg):
+                other_id = lightning_backends.LND_ID
+            own_request = nwc_history.same_app_zap(cfg, other_id, decoded, invoice) if other_id else None
+            if own_request:
+                metadata = own_request
+                if diagnostic is not None:
+                    diagnostic["reason"] = "same_app_public_request"
+        stored = nwc_history.store_metadata(_db_conn, backend_id, "outgoing", decoded.payment_hash, metadata)
+        if diagnostic is not None and diagnostic["reason"] in {"verified", "same_app_public_request"} and not stored:
+            diagnostic["reason"] = "history_not_updated"
+    except (OSError, sqlite3.Error, ValueError):
+        if diagnostic is not None:
+            diagnostic["reason"] = "history_write_failed"
+        _log("Payment confirmed; optional transaction metadata could not be saved")
+    finally:
+        if diagnostic_fd is not None:
+            if diagnostic is not None:
+                diagnostic["stored"] = stored and diagnostic["reason"] in {"verified", "same_app_public_request"}
+            nwc_history.send_diagnostic(diagnostic_fd, {**(diagnostic or {}), "phase": "confirmed"},
+                                        matched, decoded.payment_hash)
 
     _log(
         f"request {_short_identifier(event_id)} payment succeeded: "
@@ -949,68 +1114,164 @@ async def _handle_make_invoice_request(
     event_id = str(event.get("id") or "")
     permissions = matched.get("permissions") or {}
 
-    # No separate UI permission yet; allow receive if get_info is allowed.
-    if not bool(permissions.get("get_info", True)):
+    if not bool(permissions.get("get_info", False)):
         await _send_nwc_error(ws, event, "RESTRICTED", "make_invoice not allowed")
         return
 
-    try:
-        amount_msat = int(params.get("amount") or params.get("amount_msat") or 0)
-    except Exception:
-        amount_msat = 0
-
-    if amount_msat <= 0:
-        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Missing or invalid amount")
+    amount_msat = _amount_field(params.get("amount", params.get("amount_msat")))
+    expiry = _amount_field(params.get("expiry", 3600))
+    if not amount_msat or amount_msat > nwc_budget.MAX_SAT * 1000 or not expiry or expiry > 2**31 - 1:
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Invalid invoice amount or expiry")
         return
 
-    amount_sat = max(1, (amount_msat + 999) // 1000)
-    description = str(
-        params.get("description")
-        or params.get("memo")
-        or params.get("description_hash")
-        or "NWC invoice"
-    ).strip()
+    backend_id = matched.get("backend_id", "lnd-default")
+    amount_sat, remainder = divmod(amount_msat, 1000)
+    if remainder and backend_id != "lnd-default":
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Phoenixd requires whole-sat invoices")
+        return
+
+    description = str(params.get("description") or params.get("memo") or "").strip()
+    description_hash = params.get("description_hash") or ""
+    if description_hash and (
+        description or not isinstance(description_hash, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", description_hash)
+    ):
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Invalid invoice description hash")
+        return
+    encoded_hash = base64.b64encode(bytes.fromhex(description_hash)).decode() if description_hash else None
+    if not description_hash and not description:
+        description = "NWC invoice"
 
     try:
-        options = {'amount_sat': amount_sat, 'memo': description, 'method': 'nwc',
-                   'counterparty': str(matched.get('name') or 'NWC')}
-        backend_id = matched.get('backend_id', 'lnd-default')
-        if backend_id != 'lnd-default':
+        options = {
+            "amount_sat": amount_sat, "memo": description, "method": "nwc", "expiry": expiry,
+            "description_hash": encoded_hash, "counterparty": str(matched.get("name") or "NWC"),
+        }
+        if backend_id != "lnd-default":
             from .app import _create_bound_invoice
             invoice = await _create_bound_invoice(backend_id, **options)
         else:
+            if remainder:
+                options["amount_msat"] = amount_msat
             invoice = await _create_bolt11_invoice(**options)
-    except Exception as exc:
-        _log(
-            f"request {_short_identifier(event_id)} invoice creation failed: "
-            f"{type(exc).__name__}: {_safe_log_text(exc)}"
-        )
-        await _send_nwc_error(ws, event, "INTERNAL", f"Failed to create invoice: {exc}")
+        decoded = decode_bolt11(invoice["payment_request"])
+        payment_hash = _normalize_payment_hash(invoice.get("payment_hash"))
+        if int(decoded.amount_msat or 0) != amount_msat or decoded.payment_hash != payment_hash:
+            raise ValueError("Unexpected invoice amount or payment hash")
+    except (Bolt11Exception, HTTPException, httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+        _log(f"request {_short_identifier(event_id)} invoice creation failed: {type(exc).__name__}")
+        await _send_nwc_error(ws, event, "INTERNAL", "Failed to verify created invoice")
         return
 
-    now = int(time.time())
-    expiry = int(params.get("expiry") or 3600)
-
     result = {
-        "type": "incoming",
-        "invoice": invoice["payment_request"],
-        "payment_hash": _normalize_payment_hash(invoice.get("payment_hash")),
-        "amount": amount_sat * 1000,
-        "description": description,
-        "description_hash": "",
-        "created_at": now,
-        "expires_at": now + expiry,
-        "settled_at": None,
-        "settled": False,
-        "fees_paid": 0,
-     }
-
-    _log(
-        f"request {_short_identifier(event_id)} invoice created: "
-        f"payment_hash={_short_identifier(invoice.get('payment_hash'))} "
-        f"amount_msat={amount_sat * 1000} expiry={expiry}"
-    )
+        "type": "incoming", "state": "pending", "invoice": invoice["payment_request"],
+        "payment_hash": payment_hash, "amount": amount_msat,
+        "description": decoded.description or "", "description_hash": decoded.description_hash or "",
+        "created_at": decoded.date, "expires_at": decoded.date + decoded.expiry,
+        "settled_at": None, "settled": False, "fees_paid": 0,
+    }
     await _send_nwc_success(ws, event, "make_invoice", result)
+
+
+def _nwc_transaction(item: dict[str, Any]) -> dict[str, Any]:
+    from .app import _lnd_preimage_matches, _normalize_payment_hash
+
+    raw = item.get("raw_json")
+    if not isinstance(raw, dict):
+        raw = {}
+    incoming = item.get("direction") == "incoming"
+    lnd = item.get("backend_id", "lnd-default") == "lnd-default"
+    state = item.get("status")
+    if state != "settled":
+        if incoming and (state in ("expired", "failed") or raw.get("state") == "CANCELED"):
+            state = "expired"
+        elif incoming and raw.get("state") == "ACCEPTED":
+            state = "accepted"
+        elif state != "failed":
+            state = "pending"
+
+    amount = int(item.get("amount_sat") or 0) * 1000
+    if lnd:
+        if incoming and state == "settled":
+            actual = _amount_field(raw.get("amt_paid_msat"))
+            if not actual and (sats := _amount_field(raw.get("amt_paid_sat"))):
+                actual = sats * 1000
+        else:
+            actual = _amount_field(raw.get("value_msat"))
+        if actual:
+            amount = actual
+    fee_msat = _amount_field(raw.get("fee_msat") if lnd else raw.get("fees"))
+    created_at = _amount_field(item.get("created_at")) or 0
+    payment_hash = item.get("payment_hash") or ""
+    payment_request = raw.get("payment_request") or ""
+    invoice = None
+    if isinstance(payment_request, str) and payment_request:
+        try:
+            decoded = decode_bolt11(payment_request)
+            if decoded.payment_hash == payment_hash:
+                invoice = decoded
+        except (Bolt11Exception, ValueError, TypeError):
+            pass
+    if not invoice and not incoming and item.get("origin") == "nwc":
+        saved_invoice = item.get("identifier")
+        if isinstance(saved_invoice, str) and saved_invoice and saved_invoice != payment_request:
+            try:
+                decoded = decode_bolt11(saved_invoice)
+                if decoded.payment_hash == payment_hash:
+                    invoice, payment_request = decoded, saved_invoice
+            except (Bolt11Exception, ValueError, TypeError):
+                pass
+    if invoice and invoice.amount_msat and (not incoming or state != "settled"):
+        if not lnd or not _amount_field(raw.get("value_msat")):
+            amount = int(invoice.amount_msat)
+    settled_at = _amount_field(item.get("settled_at")) if state == "settled" else None
+    if lnd and not incoming and state == "settled":
+        htlcs = raw.get("htlcs")
+        if isinstance(htlcs, list):
+            resolved = [_amount_field(htlc.get("resolve_time_ns")) or 0 for htlc in htlcs
+                        if isinstance(htlc, dict) and htlc.get("status") == "SUCCEEDED"]
+            settled_at = max(resolved, default=0) // 1_000_000_000 or settled_at
+    result = {
+        "type": "incoming" if incoming else "outgoing", "state": state,
+        "invoice": payment_request, "payment_hash": payment_hash,
+        "amount": amount, "fees_paid": fee_msat if fee_msat is not None else int(item.get("fee_sat") or 0) * 1000,
+        "created_at": created_at, "settled": state == "settled",
+        "settled_at": settled_at,
+        "description": item.get("memo") or (invoice.description if invoice else None),
+        "description_hash": (invoice.description_hash or "") if invoice else
+                            _normalize_payment_hash(raw.get("description_hash")),
+    }
+    duration = _amount_field(raw.get("expiry") if lnd else raw.get("expirySeconds"))
+    absolute = _amount_field(raw.get("expires_at"))
+    if not lnd and absolute is None and (phoenix_expiry := _amount_field(raw.get("expiresAt"))):
+        absolute = phoenix_expiry // 1000
+    if duration is not None and created_at:
+        result["expires_at"] = created_at + duration
+    elif absolute is not None:
+        result["expires_at"] = absolute
+    elif invoice:
+        result["expires_at"] = invoice.date + (3600 if invoice.expiry is None else invoice.expiry)
+    if incoming and state == "pending" and result.get("expires_at", float("inf")) <= time.time():
+        result["state"] = "expired"
+    preimage = raw.get("payment_preimage") or raw.get("r_preimage") or raw.get("preimage")
+    if state == "settled" and _lnd_preimage_matches(preimage, payment_hash):
+        result["preimage"] = _normalize_payment_hash(preimage)
+    if state == "settled" and (metadata := nwc_history.read_metadata(item.get("nwc_metadata_json"))):
+        if "nostr" not in metadata or (invoice and invoice.amount_msat and amount >= int(invoice.amount_msat)):
+            result["metadata"] = metadata
+    return result
+
+
+def _lookup_wallet_transaction(backend_id: str, payment_hash: str) -> dict[str, Any] | None:
+    from .app import _db_conn, _decode_history_row
+
+    with closing(_db_conn()) as conn:
+        row = conn.execute(
+            "SELECT * FROM tx_history WHERE backend_id=? AND payment_hash=? "
+            "AND direction IN ('incoming','outgoing') ORDER BY direction LIMIT 1",
+            (backend_id, payment_hash),
+        ).fetchone()
+    return _decode_history_row(row, include_nwc_metadata=True) if row is not None else None
+
 
 async def _handle_lookup_invoice_request(
     ws,
@@ -1023,13 +1284,18 @@ async def _handle_lookup_invoice_request(
         await _send_nwc_error(ws, event, "RESTRICTED", "lookup_invoice not allowed")
         return
 
-    from .app import list_tx_history, sync_lnd_tx_history
+    from .app import sync_lnd_tx_history
 
     event_id = str(event.get("id") or "")
     backend_id = matched.get('backend_id', 'lnd-default')
-    payment_hash = str(params.get("payment_hash") or "").strip()
-    if not payment_hash:
-        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Missing payment_hash")
+    payment_hash = str(params.get("payment_hash") or "").strip().lower()
+    if not payment_hash and isinstance(params.get("invoice"), str):
+        try:
+            payment_hash = decode_bolt11(params["invoice"]).payment_hash
+        except (Bolt11Exception, ValueError, TypeError):
+            pass
+    if not re.fullmatch(r"[0-9a-f]{64}", payment_hash):
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Missing or invalid payment hash")
         return
 
     if backend_id != 'lnd-default':
@@ -1049,6 +1315,7 @@ async def _handle_lookup_invoice_request(
         current is None
         or current.get("id") != matched.get("id")
         or current.get("backend_id", "lnd-default") != backend_id
+        or not _server_key_for_pair(current.get("wallet_service_pubkey", ""))
         or not bool((current.get("permissions") or {}).get("get_balance", False))
     ):
         await _send_nwc_error(ws, event, "RESTRICTED", "lookup_invoice not allowed")
@@ -1059,40 +1326,20 @@ async def _handle_lookup_invoice_request(
         f"payment_hash={_short_identifier(payment_hash)}"
     )
 
-    tx = None
-
-    for item in list_tx_history(500, backend_id=backend_id):
-        if str(item.get("payment_hash") or "") == payment_hash:
-            tx = item
-            break
+    tx = _lookup_wallet_transaction(backend_id, payment_hash)
 
     if tx is None:
         _log(f"request {_short_identifier(event_id)} invoice lookup: not found")
         await _send_nwc_error(ws, event, "NOT_FOUND", "Invoice not found")
         return
 
-    raw = tx.get("raw_json") or {}
-    settled = tx.get("status") == "settled"
-
-    result = {
-        "type": "incoming" if tx.get("direction") == "incoming" else "outgoing",
-        "invoice": raw.get("payment_request", ""),
-        "payment_hash": tx.get("payment_hash", ""),
-        "amount": int(tx.get("amount_sat") or 0) * 1000,
-        "fees_paid": int(tx.get("fee_sat") or 0) * 1000,
-        "created_at": int(tx.get("created_at") or 0),
-        "expires_at": int(tx.get("created_at") or 0) + int(raw.get("expiry") or 3600),
-        "settled_at": int(tx.get("settled_at") or 0) if tx.get("settled_at") else None,
-        "settled": settled,
-        "description": tx.get("memo") or "",
-        "description_hash": raw.get("description_hash", ""),
-        "preimage": raw.get("r_preimage", ""),
-    }
+    result = _nwc_transaction(tx)
     _log(
         f"request {_short_identifier(event_id)} invoice lookup completed: "
         f"status={tx.get('status')} method={tx.get('method')} direction={tx.get('direction')}"
     )
-    await _send_nwc_success(ws, event, "lookup_invoice", result)
+    await _send_nwc_success(ws, event, "lookup_invoice", result,
+                            wallet_read=(matched.get("id"), backend_id))
 
 async def _handle_get_info_request(
     ws,
@@ -1105,40 +1352,32 @@ async def _handle_get_info_request(
         await _send_nwc_error(ws, event, "RESTRICTED", "get_info not allowed")
         return
 
+    # Kind 13194 advertises the wallet service's capabilities to every pair.
+    # This encrypted reply describes the permissions of the requesting pair.
+    methods = ["get_info", "make_invoice"]
+    if permissions.get("get_balance"):
+        methods.extend(("get_balance", "lookup_invoice", "list_transactions"))
+    if permissions.get("pay_invoice"):
+        methods.append("pay_invoice")
     result = {
         "alias": "BOLT12 Pay",
         "network": "mainnet",
         "block_height": 0,
-        "methods": [
-            "pay_invoice",
-            "make_invoice",
-            "lookup_invoice",
-            "list_transactions",
-            "get_info",
-            "get_balance",
-         ],
+        "methods": methods,
     }
     await _send_nwc_success(ws, event, "get_info", result)
 
 
 def _get_virtual_nwc_balance_msat(conn: dict[str, Any]) -> int:
     limits = conn.get("limits") or {}
-    usage = conn.get("usage") or {}
-
-    budget_period = str(limits.get("budget_period") or "none").strip().lower()
-    budget_amount_sat = int(limits.get("budget_amount_sat") or 0)
-    max_payment_sat = int(limits.get("max_payment_sat") or 0)
-
-    if budget_period != "none" and budget_amount_sat > 0:
+    limit = nwc_budget.periodic_limit_sat(limits)
+    if limit == 0:
+        return 0
+    if limit is not None:
         spent_sat = _budget_store().summary(conn)['spent_sat']
+        return max(limit - spent_sat, 0) * 1000
 
-        remaining_sat = max(budget_amount_sat - spent_sat, 0)
-        return remaining_sat * 1000
-
-    if max_payment_sat > 0:
-        return max_payment_sat * 1000
-
-    return 0
+    return max(int(limits.get("max_payment_sat") or 0), 0) * 1000
 
 
 async def _handle_get_balance_request(
@@ -1165,7 +1404,7 @@ async def _handle_list_transactions_request(
     matched: dict[str, Any],
     params: dict[str, Any],
 ) -> None:
-    from .app import list_tx_history
+    from .app import _db_conn, _decode_history_row
 
     permissions = matched.get("permissions") or {}
 
@@ -1173,29 +1412,48 @@ async def _handle_list_transactions_request(
         await _send_nwc_error(ws, event, "RESTRICTED", "list_transactions not allowed")
         return
 
-    limit = int(params.get("limit") or 50)
-    history = list_tx_history(limit, backend_id=matched.get('backend_id', 'lnd-default'))
+    if not isinstance(params, dict):
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", "Invalid history parameters")
+        return
+    backend_id = matched.get("backend_id", "lnd-default")
+    started = time.monotonic()
 
-    transactions = []
+    def page():
+        with closing(_db_conn()) as conn:
+            rows, total = nwc_history.read_page(conn, backend_id, params, int(time.time()))
+        transactions = []
+        for row in rows:
+            transaction = _nwc_transaction(_decode_history_row(row, include_nwc_metadata=True))
+            transaction.pop("preimage", None)
+            transactions.append(transaction)
+        return {"transactions": transactions, "total_count": total}
 
-    for item in history:
-        transactions.append({
-            "type": "incoming" if item["direction"] == "incoming" else "outgoing",
-            "invoice": item.get("raw_json", {}).get("payment_request", ""),
-            "payment_hash": item.get("payment_hash", ""),
-            "amount": int(item.get("amount_sat") or 0) * 1000,
-            "fees_paid": int(item.get("fee_sat") or 0) * 1000,
-            "created_at": int(item.get("created_at") or 0),
-            "settled_at": int(item.get("settled_at") or 0) if item.get("settled_at") else None,
-            "description": item.get("memo") or "",
-        })
+    try:
+        result = await asyncio.to_thread(page)
+    except ValueError as exc:
+        await _send_nwc_error(ws, event, "INVALID_REQUEST", str(exc))
+        return
+    except sqlite3.Error:
+        await _send_nwc_error(ws, event, "INTERNAL", "Wallet history unavailable")
+        return
 
-    await _send_nwc_success(
-        ws,
-        event,
-        "list_transactions",
-        {"transactions": transactions},
-    )
+    if not _can_retry_nwc_response({
+        "client_pubkey": str(event.get("pubkey") or ""),
+        "wallet_service_pubkey": _extract_first_p_tag(event.get("tags") or []),
+        "wallet_read": (matched.get("id"), backend_id),
+    }):
+        await _send_nwc_error(ws, event, "RESTRICTED", "list_transactions not allowed")
+        return
+
+    size = len(_build_nwc_success_content("list_transactions", result).encode("utf-8"))
+    nwc_history.trace_runtime("history", offset=params.get("offset") or 0, limit=params.get("limit") or 50,
+                              returned=len(result["transactions"]), total=result["total_count"],
+                              plaintext_bytes=size, ms=round(1000 * (time.monotonic() - started)))
+    if size > nwc_history.MAX_HISTORY_PLAINTEXT:
+        await _send_nwc_error(ws, event, "OTHER", "History response too large. Request a smaller page.")
+        return
+    await _send_nwc_success(ws, event, "list_transactions", result,
+                            wallet_read=(matched.get("id"), backend_id))
 
 # ---------------------------------------------------------------------------
 # Relay message handling
@@ -1393,6 +1651,9 @@ async def handle_nwc_relay_message(
     relay: str,
     connections: list[dict[str, Any]],
     msg: str,
+    *,
+    enqueue=None,
+    retry_in_place=False,
 ) -> int | None:
     try:
         data = json.loads(msg)
@@ -1426,7 +1687,10 @@ async def handle_nwc_relay_message(
             f"EVENT on {relay} accepted: conn={matched.get('name')} "
             f"event_id={_short_identifier(event.get('id'))}"
         )
-        await _handle_request_event(ws, matched, event)
+        if enqueue is not None:
+            await enqueue((matched, event))
+        else:
+            await _handle_request_event(ws, matched, event)
         try:
             return int(event.get("created_at") or 0) or None
         except (TypeError, ValueError):
@@ -1442,7 +1706,19 @@ async def handle_nwc_relay_message(
         _handle_notice_message(label, data)
         return None
     if msg_type == "OK":
-        _handle_ok_message(label, data)
+        try:
+            _handle_ok_message(label, data)
+        except NwcRelayPublishRejected:
+            if not retry_in_place:
+                raise
+            # A rejected publication isn't a failed transport. Retry this
+            # signed reply once without another wallet dispatch.
+            if pending := _nwc_pending_responses.get(str(data[1])):
+                nwc_history.trace_runtime("reply_throttled")
+                if pending["send_count"] == 1:
+                    await asyncio.sleep(1)
+                    if _nwc_pending_responses.get(str(data[1])) is pending:
+                        await _send_pending_nwc_response(ws, pending, retry=True)
         return None
     if msg_type == "CLOSED":
         _handle_closed_message(
@@ -1511,6 +1787,8 @@ async def nwc_connection_loop(conn: dict[str, Any]) -> None:
 async def nwc_relay_loop(
     relay: str,
     connections: list[dict[str, Any]],
+    *,
+    local_relay: LocalNwcRelay | None = None,
 ) -> None:
     names = ", ".join(
         str(conn.get("name") or "NWC Connection").strip()
@@ -1523,19 +1801,24 @@ async def nwc_relay_loop(
     while True:
         connected_at: float | None = None
         try:
+            if local_relay is not None and not await local_relay.wait_ready():
+                return
             _log(
                 f"connecting relay: {relay} "
                 f"connections={len(connections)} names={names}"
             )
-            async with websockets.connect(relay, ping_interval=20, ping_timeout=20) as ws:
+            options = {"extra_headers": local_relay.runtime_headers()} if local_relay is not None else {}
+            async with websockets.connect(relay, ping_interval=20, ping_timeout=20, **options) as ws:
                 connected_at = time.monotonic()
                 _log(
                     f"connected relay: {relay} connections={len(connections)}"
                 )
 
-                await _resend_pending_nwc_responses(ws, connections)
+                if local_relay is None:
+                    await _resend_pending_nwc_responses(ws, connections)
                 if (
-                    info_event_published_at is None
+                    local_relay is not None
+                    or info_event_published_at is None
                     or time.monotonic() - info_event_published_at
                     >= NWC_INFO_REPUBLISH_SECONDS
                 ):
@@ -1548,19 +1831,48 @@ async def nwc_relay_loop(
                     since=subscription_since,
                 )
 
-                while True:
-                    msg = await ws.recv()
-                    event_created_at = await handle_nwc_relay_message(
-                        ws,
-                        relay,
-                        connections,
-                        msg,
-                    )
-                    if event_created_at:
-                        subscription_since = max(
-                            subscription_since,
-                            event_created_at - 5,
-                        )
+                interval = LOCAL_NWC_INFO_REPUBLISH_SECONDS if local_relay is not None else NWC_INFO_REPUBLISH_SECONDS
+                transport = "integrated" if local_relay is not None else "external"
+                nwc_history.trace_runtime("worker_connected", transport=transport, pairs=len(connections))
+                inbox = asyncio.Queue(maxsize=NWC_RELAY_INBOX_LIMIT)
+
+                async def receive():
+                    nonlocal info_event_published_at
+                    while True:
+                        remaining = info_event_published_at + interval - time.monotonic()
+                        try:
+                            if remaining <= 0:
+                                raise TimeoutError
+                            msg = await asyncio.wait_for(ws.recv(), remaining)
+                        except TimeoutError:
+                            await _publish_nwc_info_event(ws, connections[0])
+                            info_event_published_at = time.monotonic()
+                            continue
+                        await handle_nwc_relay_message(ws, relay, connections, msg, enqueue=inbox.put,
+                                                       retry_in_place=local_relay is not None)
+
+                # The reader continues to consume relay acknowledgements while
+                # the serial, durable wallet dispatch is awaiting backend I/O.
+                reader = asyncio.create_task(receive())
+                retry_task = (asyncio.create_task(_resend_pending_nwc_responses(ws, connections, paced=True))
+                              if local_relay is not None else None)
+                try:
+                    while True:
+                        next_request = asyncio.create_task(inbox.get())
+                        try:
+                            await asyncio.wait((reader, next_request), return_when=asyncio.FIRST_COMPLETED)
+                            if reader.done():
+                                await reader
+                                break
+                            matched, event = next_request.result()
+                        finally:
+                            await _cancel_nwc_task(next_request)
+                        await _handle_request_event(ws, matched, event)
+                        subscription_since = max(subscription_since, event["created_at"] - 5)
+                finally:
+                    await _cancel_nwc_task(reader)
+                    if retry_task is not None:
+                        await _cancel_nwc_task(retry_task)
 
         except Exception as exc:
             if (
@@ -1570,6 +1882,9 @@ async def nwc_relay_loop(
                 failure_count = 0
             failure_count += 1
             retry_delay = _nwc_reconnect_delay(failure_count, exc)
+            nwc_history.trace_runtime("worker_reconnect", transport="integrated" if local_relay else "external",
+                                      cause=type(exc).__name__, delay_ms=round(1000 * retry_delay),
+                                      connected_ms=round(1000 * (time.monotonic() - connected_at)) if connected_at else 0)
             _log(
                 f"relay reconnect scheduled: {relay} "
                 f"connections={len(connections)} failures={failure_count} "
@@ -1631,6 +1946,7 @@ async def _stop_all_nwc_tasks() -> None:
         await _cancel_nwc_task(task)
 
     _nwc_tasks = {}
+    _nwc_task_bindings.clear()
 
 
 async def _start_nwc_tasks() -> None:
@@ -1638,45 +1954,109 @@ async def _start_nwc_tasks() -> None:
 
     if not _get_server_privkey():
         _log("server key locked, relay connections waiting for unlock")
+        await _stop_all_nwc_tasks()
         return
 
     enabled = _get_enabled_connections()
     if not enabled:
         _log("no enabled connections, runtime idle")
-        return
 
+    from .app import app
+    local_relay = getattr(app.state, "local_nwc_relay", None)
     connections_by_relay: dict[str, list[dict[str, Any]]] = {}
     for conn in enabled:
         relay = str(conn.get("relay_url") or "").strip()
+        if conn.get("relay_source") == "integrated":
+            continue
         if not relay:
             _log(f"skipping {conn.get('name')}: no relay URL configured")
             continue
         _log_scheduled_connection(conn)
         connections_by_relay.setdefault(relay, []).append(conn)
 
+    for key in set(_nwc_tasks) - set(connections_by_relay) - {None}:
+        await _cancel_nwc_task(_nwc_tasks.pop(key))
+        _nwc_task_bindings.pop(key, None)
+
     for relay, relay_connections in connections_by_relay.items():
         _log(
             f"scheduling shared relay connection: relay={relay} "
             f"logical_connections={len(relay_connections)}"
         )
-        _nwc_tasks[relay] = asyncio.create_task(
-            nwc_relay_loop(relay, relay_connections)
-        )
+        await _reconcile_nwc_task(relay, relay, relay_connections)
+
+    await _schedule_local_nwc(local_relay, enabled)
 
 
-async def _restart_nwc_tasks() -> None:
-    await _stop_all_nwc_tasks()
-    await _start_nwc_tasks()
+async def _reconcile_nwc_task(key, url, connections, *, local_relay=None):
+    bindings = (id(local_relay), frozenset(
+        (conn.get("id"), conn.get("wallet_service_pubkey"), conn.get("client_pubkey"), conn.get("backend_id"))
+        for conn in connections
+    ))
+    current = _nwc_tasks.get(key)
+    if connections and current and not current.done() and _nwc_task_bindings.get(key) == bindings:
+        return
+    if current is not None:
+        await _cancel_nwc_task(_nwc_tasks.pop(key))
+        _nwc_task_bindings.pop(key, None)
+    if connections and url:
+        options = {"local_relay": local_relay} if local_relay is not None else {}
+        _nwc_tasks[key] = asyncio.create_task(nwc_relay_loop(url, connections, **options))
+        _nwc_task_bindings[key] = bindings
+
+
+async def _schedule_local_nwc(relay: LocalNwcRelay | None, connections: list[dict[str, Any]]) -> None:
+    local = ([conn for conn in connections if relay.owns_connection(conn)]
+             if relay and relay.enabled and relay.supervising else [])
+    await _reconcile_nwc_task(None, relay.url if local else None, local, local_relay=relay)
+
+
+def relay_access_pairs(relay: LocalNwcRelay) -> list[dict[str, str]]:
+    """Only public pair keys and a digest leave the app through the private pipe."""
+    from .app import lightning_backends, load_config, _nostr_server_pubkey_hex
+    try:
+        signer = _nostr_server_pubkey_hex()
+        if not signer:
+            return []
+        cfg = load_config()
+        pairs = []
+        for item in load_connections():
+            if (not relay.owns_connection(item) or not item.get("enabled", True)
+                    or item.get("wallet_service_pubkey") != signer):
+                continue
+            try:
+                lightning_backends.bound(cfg, item.get("backend_id", lightning_backends.LND_ID))
+            except HTTPException:
+                continue
+            client = item["client_pubkey"]
+            if client == signer or re.fullmatch(r"[a-f0-9]{64}", client) is None:
+                continue
+            pairs.append({"wallet": signer, "client": client, "digest": hashlib.sha256(
+                relay_access_token(item).encode("ascii"),
+            ).hexdigest()})
+        return pairs
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        _log("Relay access metadata unavailable; revoking all client grants")
+        return []
+
+
+async def sync_local_nwc_runtime(relay: LocalNwcRelay) -> None:
+    """Apply a relay lifecycle change without tearing down external clients."""
+    async with _nwc_runtime_lock, _nwc_dispatch_lock:
+        await _schedule_local_nwc(relay, _get_enabled_connections() if relay.enabled and _get_server_privkey() else [])
 
 
 async def reload_nwc_runtime() -> None:
+    from .app import app
+    if relay := getattr(app.state, "local_nwc_relay", None):
+        await relay.refresh_access()
     async with _nwc_runtime_lock, _nwc_dispatch_lock:
         _log("reload requested")
-        await _restart_nwc_tasks()
+        await _start_nwc_tasks()
         _log("reload complete")
 
 
 async def start_nwc_runtime() -> None:
-    _log("runtime starting (clean)...")
+    _log("runtime starting")
     async with _nwc_runtime_lock, _nwc_dispatch_lock:
-        await _restart_nwc_tasks()
+        await _start_nwc_tasks()

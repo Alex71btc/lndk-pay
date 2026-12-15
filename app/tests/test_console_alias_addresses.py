@@ -96,4 +96,4 @@ assert.deepEqual(qr,[['alice@startos.example.com','lnurl_address'],['alice@examp
                 self.assertIn("'X-CSRF-Token'", manager[start:start + 420])
         privacy = html[html.index('function saveAddressPrivacy('):html.index('async function loadAliases()')]
         self.assertIn("method: 'PATCH'", privacy)
-        self.assertIn("'X-CSRF-Token':getCookie('csrf_token')", privacy)
+        self.assertRegex(privacy, r"'X-CSRF-Token'\s*:\s*getCookie\('csrf_token'\)")

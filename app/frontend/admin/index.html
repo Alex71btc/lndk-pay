@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script src="/assets/csrf-fetch.js?v=0.4.3"></script>
+    <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
     <script id="walletPrivacyBoot">
       (() => {
         try {
@@ -31,12 +31,12 @@
       })();
     </script>
     <meta name="theme-color" content="#0f172a" />
-    <script src="/assets/i18n/runtime.js?v=0.4.3&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.3&amp;rev=65"></script>
+    <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=79"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
-      src="/pwa-install.js?v=0.4.3"
+      src="/pwa-install.js?v=0.4.5"
       data-manifest="/pay.webmanifest"
       data-label-ready="nav.install"
       data-label-checking="nav.install_checking"
@@ -61,8 +61,8 @@
     <meta name="apple-mobile-web-app-title" content="BOLT12 Pay" />
     <meta name="application-name" content="BOLT12 Pay" />
     <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
-    <script src="/assets/qr-dialog.js?rev=1"></script>
-    <script src="/assets/shared-tools.js?rev=2"></script>
+    <script src="/assets/qr-dialog.js?rev=2"></script>
+    <script src="/assets/shared-tools.js?rev=9"></script>
     <script src="/assets/shared-offer-tools.js?rev=4"></script>
     <script defer src="/assets/dnssec-notice.js?rev=1"></script>
     <title data-i18n="title.app_wallet">Wallet Manager</title>
@@ -1358,8 +1358,8 @@
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <link rel="stylesheet" href="/assets/channel-liquidity.css?v=3">
 <script defer src="/assets/channel-liquidity.js?v=6"></script>
-<script defer src="/assets/payment-notifications.js?v=0.4.3-7"></script>
-    <script src="/assets/lightning-backend.js?v=0.4.3&amp;rev=22" defer></script>
+<script defer src="/assets/payment-notifications.js?v=0.4.5-7"></script>
+    <script src="/assets/lightning-backend.js?v=0.4.5&amp;rev=25" defer></script>
     <link rel="stylesheet" href="/assets/wallet.css?v=44">
     <script src="/assets/wallet.js?v=61" defer></script>
 
@@ -1367,7 +1367,7 @@
 <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons">
 <script defer src="/assets/header-nav.js?v=1"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
-  <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2">
+  <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
 </head>
   <body>
 
@@ -1390,6 +1390,7 @@
             <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
             <a href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="nav.console"></span></a>
             <a href="/app?setup=1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg><span data-i18n="backend.setup"></span></a>
+            <a href="/relay"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n-scope="pay" data-i18n="relay.title">Relay Manager</span></a>
             <hr id="headerNavInstallDivider" data-header-nav-divider hidden>
             <button type="button" id="headerNavInstall" data-header-nav-source="installBtn" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span data-i18n="nav.install"></span></button>
             <button type="button" id="headerNavCompanion" data-header-nav-source="androidCompanionBtn" hidden><img src="/assets/icons/android-notifications.svg" alt="" aria-hidden="true"><span data-i18n="nav.android_companion"></span></button>
@@ -1933,6 +1934,10 @@
 
       <section class="walletToolsArea" aria-labelledby="walletToolsTitle">
       <h2 class="sharedToolsHeading" id="walletToolsTitle" tabindex="-1"><span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span><span data-i18n="nav.more_tools"></span></h2>
+      <nav class="managerToolLinks" data-i18n-scope="pay" data-i18n-aria-label="nav.more_tools">
+        <a class="btn secondary btn-compact" href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" width="16" height="16" alt=""><span data-i18n="nav.console">Lightning Address Manager</span></a>
+        <a class="btn secondary btn-compact" href="/relay"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n="relay.title">Relay Manager</span></a>
+      </nav>
       <div class="managerTools">
 
       <details class="section" id="txHistorySection">
@@ -2171,6 +2176,7 @@
         <input
           id="identityAliasInput"
           type="text"
+          autocomplete="off"
           data-i18n-placeholder="ph.identity_alias"
           placeholder="z. B. alex"
         />
@@ -2183,6 +2189,8 @@
         <input
           id="identityPubkeyInput"
           type="text"
+          autocomplete="off"
+          spellcheck="false"
           data-i18n-placeholder="ph.nostr_pubkey"
           placeholder="hex... oder npub1..."
         />
@@ -2195,6 +2203,8 @@
         <input
           id="identityRelaysInput"
           type="text"
+          autocomplete="off"
+          spellcheck="false"
           data-i18n-placeholder="ph.relays"
           placeholder="wss://relay.damus.io,wss://nos.lol"
         />
@@ -2344,6 +2354,7 @@
           <span data-i18n="btn.reset_nostr_keys">Verschlüsselte Nostr-Schlüssel zurücksetzen</span>
         </button>
 
+        <form method="dialog" id="nostrNotifyCredential" autocomplete="off">
         <label class="label" for="nostrNotifyNsecInput" style="margin-top: 18px"
           ><span data-i18n="label.notification_nsec"
             >Eigener Benachrichtigungs-nsec</span
@@ -2351,12 +2362,16 @@
         >
         <input
           id="nostrNotifyNsecInput"
-          type="password"
+          type="text"
+          style="-webkit-text-security:disc"
+          disabled
           data-i18n-placeholder="ph.notification_nsec"
           placeholder="nsec1..."
           autocomplete="off"
+          autocapitalize="none"
           spellcheck="false"
         />
+        </form>
 
         <div
           id="nostrNotifyStatus"
@@ -2481,122 +2496,136 @@
           </span>
         </summary>
 
-        <label class="label" for="nwcNameInput"
-          ><span data-i18n="label.nwc_name">Connection Name</span></label
-        >
-        <input
-          id="nwcNameInput"
-          type="text"
-          data-i18n-placeholder="ph.nwc_name"
-          placeholder="e.g. Amethyst on Pixel"
-        />
+        <div class="managerToolLinks nwcRelayShortcut">
+          <a class="btn secondary btn-compact" href="/relay"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n="relay.title">Relay Manager</span></a>
+        </div>
 
-        <label class="label" for="nwcRelayInput" style="margin-top: 14px"
-          ><span data-i18n="label.nwc_relay">Relay URL</span></label
-        >
-        <input
-          id="nwcRelayInput"
-          type="text"
-          value="wss://relay.getalby.com/v1"
-          data-i18n-placeholder="ph.nwc_relay"
-          placeholder="wss://relay.getalby.com/v1"
-        />
+        <div id="nwcLockedBox">
+          <div class="hint" style="margin-top: 14px" data-i18n="hint.nwc_locked">NWC is locked.</div>
+          <div class="row" style="margin-top: 14px">
+            <button class="secondary" id="unlockNwcBtn" type="button">
+              <span data-i18n="btn.nwc_unlock">Unlock NWC</span>
+            </button>
+          </div>
+        </div>
 
-        <label class="label" for="nwcMaxPaymentInput" style="margin-top: 14px"
-          ><span data-i18n="label.nwc_max_payment"
-            >Max payment per invoice (sat)</span
-          ></label
-        >
-        <input
-          id="nwcMaxPaymentInput"
-          type="number"
-          min="1"
-          step="1"
-          value="50000"
-          data-i18n-placeholder="ph.nwc_max_payment"
-          placeholder="50000"
-        />
-        <label class="label" for="nwcBudgetPeriod" style="margin-top: 14px">
-          <span data-i18n="label.nwc_budget_period">Budget period</span>
-        </label>
+        <div id="nwcUnlockedArea" hidden>
+          <label class="label" for="nwcNameInput"
+            ><span data-i18n="label.nwc_name">Connection Name</span></label
+          >
+          <input
+            id="nwcNameInput"
+            type="text"
+            data-i18n-placeholder="ph.nwc_name"
+            placeholder="e.g. Amethyst on Pixel"
+          />
 
-        <select id="nwcBudgetPeriod">
-           <option value="none" data-i18n="opt.none">None</option>
-           <option value="day" selected data-i18n="opt.day">Per day</option>
-           <option value="week" data-i18n="opt.week">Per week</option>
-           <option value="month" data-i18n="opt.month">Per month</option>
-        </select>
+          <label class="label" for="nwcRelaySource" style="margin-top: 14px" data-i18n="relay.source">Relay type</label>
+          <select id="nwcRelaySource" aria-describedby="nwcRelayAddress nwcRelayHint nwcRelayLoopback">
+            <option value="" data-i18n="relay.choose_source" selected disabled>Choose a relay</option>
+            <option value="external" data-i18n="relay.external">Custom external relay</option>
+            <option value="integrated" data-i18n="relay.integrated" disabled>Integrated relay</option>
+          </select>
+          <p id="nwcRelayHint" class="hint" hidden></p>
+          <p id="nwcRelayAddress" class="hint" hidden>
+            <span data-i18n="relay.nwc_address">Relay address for new connections</span> <code class="mono"></code>
+          </p>
+          <p id="nwcRelayLoopback" class="hint" data-i18n="relay.nwc_loopback" hidden>Only clients on this device can use the loopback address. Open Relay Manager to configure an address for other devices.</p>
 
-        <label class="label" for="nwcBudgetAmount" style="margin-top: 14px">
-          <span data-i18n="label.nwc_budget_amount">Budget (sats)</span>
-        </label>
-        <input
-          id="nwcBudgetAmount"
-          type="number"
-          min="0"
-          step="1"
-          value="0"
-          data-i18n-placeholder="ph.nwc_budget_amount"
-          placeholder="0"
-        />
-
-        <div class="row">
-          <label style="display: flex; align-items: center; gap: 8px">
-            <input id="nwcAllowGetInfoInput" type="checkbox" checked />
-            <span data-i18n="label.nwc_allow_get_info">Allow get_info</span>
-          </label>
-
-          <label style="display: flex; align-items: center; gap: 8px">
-            <input id="nwcAllowGetBalanceInput" type="checkbox" checked />
-            <span data-i18n="label.nwc_allow_get_balance"
-              >Allow get_balance</span
+          <div id="nwcExternalRelayFields" hidden>
+            <label class="label" for="nwcRelayInput" style="margin-top: 14px"
+              ><span data-i18n="label.nwc_relay">Custom relay URL</span></label
             >
+            <input
+              id="nwcRelayInput"
+              type="text"
+              value="wss://relay.getalby.com/v1"
+              data-i18n-placeholder="ph.nwc_relay"
+              placeholder="wss://relay.getalby.com/v1"
+              aria-describedby="nwcCustomRelayHint"
+            />
+            <p id="nwcCustomRelayHint" class="hint" data-i18n="relay.custom_external_hint">You can use any compatible external NWC relay.</p>
+          </div>
+
+          <label class="label" for="nwcMaxPaymentInput" style="margin-top: 14px"
+            ><span data-i18n="label.nwc_max_payment"
+              >Max payment per invoice (sat)</span
+            ></label
+          >
+          <input
+            id="nwcMaxPaymentInput"
+            type="number"
+            min="1"
+            step="1"
+            value="50000"
+            data-i18n-placeholder="ph.nwc_max_payment"
+            placeholder="50000"
+          />
+          <label class="label" for="nwcBudgetPeriod" style="margin-top: 14px">
+            <span data-i18n="label.nwc_budget_period">Budget period</span>
           </label>
 
-          <label style="display: flex; align-items: center; gap: 8px">
-            <input id="nwcAllowPayInvoiceInput" type="checkbox" checked />
-            <span data-i18n="label.nwc_allow_pay_invoice"
-              >Allow pay_invoice</span
+          <select id="nwcBudgetPeriod">
+             <option value="none" data-i18n="nwc.no_period_limit">No period limit</option>
+             <option value="day" selected data-i18n="opt.day">Per day</option>
+             <option value="week" data-i18n="opt.week">Per week</option>
+             <option value="month" data-i18n="opt.month">Per month</option>
+          </select>
+
+          <label class="label" for="nwcBudgetAmount" style="margin-top: 14px">
+            <span data-i18n="label.nwc_budget_amount">Budget (sats)</span>
+          </label>
+          <input
+            id="nwcBudgetAmount"
+            type="number"
+            min="0"
+            step="1"
+            value="0"
+            data-i18n-placeholder="ph.nwc_budget_amount"
+            placeholder="0"
+          />
+
+          <div class="row">
+            <label style="display: flex; align-items: center; gap: 8px">
+              <input id="nwcAllowGetInfoInput" type="checkbox" checked />
+              <span data-i18n="label.nwc_allow_get_info">Allow get_info</span>
+            </label>
+
+            <label style="display: flex; align-items: center; gap: 8px">
+              <input id="nwcAllowGetBalanceInput" type="checkbox" checked />
+              <span data-i18n="label.nwc_allow_get_balance"
+                >Allow get_balance</span
+              >
+            </label>
+
+            <label style="display: flex; align-items: center; gap: 8px">
+              <input id="nwcAllowPayInvoiceInput" type="checkbox" checked />
+              <span data-i18n="label.nwc_allow_pay_invoice"
+                >Allow pay_invoice</span
+              >
+            </label>
+          </div>
+
+          <div class="row">
+            <button id="createNwcConnectionBtn" type="button">
+              <span data-i18n="btn.nwc_create">Create NWC connection</span>
+            </button>
+          </div>
+
+          <div class="hint">
+            <span data-i18n="hint.nwc"
+              >Creates a Nostr Wallet Connect connection for Zap-capable clients
+              such as Amethyst, Damus, or Primal.</span
             >
-          </label>
-        </div>
+          </div>
 
-        <div class="row">
-          <button id="createNwcConnectionBtn" type="button">
-            <span data-i18n="btn.nwc_create">Create NWC connection</span>
-          </button>
-        </div>
+          <div class="hint" data-i18n="hint.nwc_internal_key"></div>
+          <div class="row" style="margin-top: 14px">
+            <button class="secondary" id="lockNwcBtn" type="button">
+              <span data-i18n="btn.nwc_lock">Lock NWC</span>
+            </button>
+          </div>
 
-        <div class="hint">
-          <span data-i18n="hint.nwc"
-            >Creates a Nostr Wallet Connect connection for Zap-capable clients
-            such as Amethyst, Damus, or Primal.</span
-          >
-        </div>
-
-        <div class="hint" data-i18n="hint.nwc_internal_key"></div>
-        <div class="row" style="margin-top: 14px">
-          <button class="secondary" id="unlockNwcBtn" type="button">
-            <span data-i18n="btn.nwc_unlock">Unlock NWC</span>
-          </button>
-          <button
-            class="secondary"
-            id="lockNwcBtn"
-            type="button"
-            style="display: none"
-          >
-            <span data-i18n="btn.nwc_lock">Lock NWC</span>
-          </button>
-        </div>
-
-        <div id="nwcLockedBox" class="hint" style="margin-top: 14px">
-          <span data-i18n="hint.nwc_locked"
-            >NWC data is hidden. Click unlock to temporarily reveal URI, QR and
-            connections.</span
-          >
-        </div>
-
-        <div id="nwcUnlockedArea" style="display: none">
           <label class="label" for="nwcUriOutput" style="margin-top: 14px"
             ><span data-i18n="label.nwc_uri">Latest NWC URI</span></label
           >
@@ -2630,6 +2659,37 @@
             ><span data-i18n="label.nwc_connections">Connections</span></label
           >
           <div id="nwcConnectionsList" class="historyList"></div>
+          <div id="nwcEditPanel" hidden>
+            <form id="nwcEditForm" class="historyItem" aria-labelledby="nwcEditTitle">
+              <h3 id="nwcEditTitle" data-i18n="nwc.edit_title">Edit NWC connection</h3>
+
+              <label class="label" for="nwcEditName" data-i18n="label.nwc_name">Connection Name</label>
+              <input id="nwcEditName" name="name" type="text" />
+              <label class="label" for="nwcEditMax" data-i18n="label.nwc_max_payment">Max payment per invoice (sat)</label>
+              <input id="nwcEditMax" name="max_payment_sat" type="number" min="0" max="100000000" step="1" required />
+              <label class="label" for="nwcEditPeriod" data-i18n="label.nwc_budget_period">Budget period</label>
+              <select id="nwcEditPeriod" name="budget_period">
+                <option value="none" data-i18n="nwc.no_period_limit">No period limit</option>
+                <option value="day" data-i18n="opt.day">Per day</option>
+                <option value="week" data-i18n="opt.week">Per week</option>
+                <option value="month" data-i18n="opt.month">Per month</option>
+              </select>
+              <label class="label" for="nwcEditBudget" data-i18n="label.nwc_budget_amount">Budget (sats)</label>
+              <input id="nwcEditBudget" name="budget_amount_sat" type="number" min="0" max="1000000000" step="1" required />
+
+              <div class="row">
+                <label style="display:flex;align-items:center;gap:8px;"><input name="allow_get_info" type="checkbox" /> <span data-i18n="label.nwc_allow_get_info">Allow get_info</span></label>
+                <label style="display:flex;align-items:center;gap:8px;"><input name="allow_get_balance" type="checkbox" /> <span data-i18n="label.nwc_allow_get_balance">Allow get_balance</span></label>
+                <label style="display:flex;align-items:center;gap:8px;"><input name="allow_pay_invoice" type="checkbox" /> <span data-i18n="label.nwc_allow_pay_invoice">Allow pay_invoice</span></label>
+              </div>
+
+              <div class="hint" id="nwcEditError" role="alert" hidden></div>
+              <div class="row">
+                <button id="nwcEditSave" type="submit" data-i18n="nwc.edit_save">Save changes</button>
+                <button id="nwcEditCancel" class="secondary" type="button" data-i18n="contacts.cancel">Cancel</button>
+              </div>
+            </form>
+          </div>
         </div>
 
         <div
@@ -2646,6 +2706,7 @@
                 time.</span
               >
             </div>
+            <form method="dialog" id="nwcUnlockCredential" autocomplete="off">
             <input
               id="nwcUnlockPassword"
               type="password"
@@ -2653,6 +2714,7 @@
               placeholder="Pay password"
               autocomplete="current-password"
             />
+            </form>
             <div class="row" style="margin-top: 14px">
               <button id="confirmNwcUnlockBtn" type="button">
                 <span data-i18n="btn.nwc_unlock">Unlock</span>
@@ -7112,6 +7174,7 @@
           const error = new Error(message);
           if (data?.detail?.code) {
             error.message = ({
+              'error.lndk_offer_certificate_unavailable': window.__t('error.lndk_offer_certificate_unavailable'),
               no_route: window.__t('payment_error.no_route'),
               local_liquidity: window.__t('payment_error.local_liquidity'),
               no_route_local_liquidity: window.__t('payment_error.no_route_local_liquidity'),
@@ -8412,7 +8475,7 @@
         const data = await readJsonOrThrow(response);
         if (!data?.bolt12?.available) {
           const code = data?.bolt12?.error_code;
-          throw new Error(code ? window.__t("payment_error." + code) : data?.bolt12?.error || window.__t("pay.method.unavailable"));
+          throw new Error(code ? window.__t(`payment_error.${code}`) : data?.bolt12?.error || window.__t("pay.method.unavailable"));
         }
         if (!data.bolt12.requires_unsigned_confirmation) return "bolt12";
         const token = data.bolt12.unsigned_confirmation;
@@ -8658,6 +8721,7 @@
           view === 'activity' ? 'txHistorySection' :
           view === 'onchain' ? 'onchainActivitySection' :
           view === 'liquidity' ? 'liquiditySection' :
+          view === 'nwc' ? 'nwcWalletSection' :
           window.location.hash === '#android-notifications' ? 'android-notifications' : null;
         if (!sectionId) return;
         const payment = params.get('payment');

@@ -512,7 +512,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         from backend import nwc_runtime
         row=backends.history_item(self.raw('incoming'),'incoming',INSTANCE['id']);self.service.store(row)
         app_module.save_tx_history_item({**row,'backend_id':'lnd-default','memo':'LND'})
-        with patch.object(nwc_runtime,'_send_nwc_success',AsyncMock()) as send:
+        with patch.object(nwc_runtime,'_send_nwc_success',AsyncMock()) as send, \
+                patch.object(nwc_runtime, '_can_retry_nwc_response', return_value=True):
             await nwc_runtime._handle_list_transactions_request(None,{}, {'permissions':{'get_balance':True}}, {})
             transactions=send.call_args.args[-1]['transactions']
             self.assertEqual(len(transactions),1)
@@ -1179,8 +1180,11 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
     async def test_phoenix_nwc_invoice_payment_and_history_ignore_spending_selector(self):
         from backend import nwc_runtime
         from backend import nwc
+        secret = "01" * 32
+        self.enterContext(patch.object(nwc_runtime, '_get_server_privkey', return_value=secret))
         connection = {'id': 'nwc-selector-fixture', 'backend_id': INSTANCE['id'],
-            'client_pubkey': 'a' * 64, 'wallet_service_pubkey': 'b' * 64,
+            'client_pubkey': 'a' * 64, 'wallet_service_pubkey': nwc._derive_nostr_pubkey_from_privkey_hex(secret),
+            'limits': {'budget_period': 'day', 'budget_amount_sat': 1000},
             'permissions': {'get_info': True, 'pay_invoice': True, 'get_balance': True}}
         path = app_module.APP_DATA_DIR / 'config/nwc_connections.json'
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1195,7 +1199,11 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             await nwc_runtime._handle_pay_invoice_request(None, {'id': 'a' * 64}, connection, {'invoice': self.invoice})
             self.assertEqual(success.call_args.args[-1]['preimage'], PREIMAGE)
             self.assertEqual(success.call_args.args[-1]['fees_paid'], 1000)
-            await nwc_runtime._handle_list_transactions_request(None, {}, connection, {})
+            history_event = {'pubkey': connection['client_pubkey'], 'tags': [['p', connection['wallet_service_pubkey']]]}
+            await nwc_runtime._handle_list_transactions_request(None, history_event, connection, {})
+            self.assertEqual([tx['type'] for tx in success.call_args.args[-1]['transactions']],
+                             ['outgoing'])
+            await nwc_runtime._handle_list_transactions_request(None, history_event, connection, {'unpaid': True})
             self.assertEqual(len(success.call_args.args[-1]['transactions']), 2)
             self.assertEqual({tx['type'] for tx in success.call_args.args[-1]['transactions']},
                              {'incoming', 'outgoing'})
@@ -1236,7 +1244,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         with app_module._db_conn() as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM companion_push_events').fetchone()[0], 2)
 
-    async def test_phoenix_bip353_setup_publishes_dns_without_lndk(self):
+    async def test_phoenix_bip353_setup_preserves_settings_without_creating_offers(self):
         cfg = config.load_config()
         cfg['aliases'] = {}
         config.save_config(cfg)
@@ -1246,11 +1254,19 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
                    'lnurl_base_domain': 'example.com', 'dns_mode': 'cloudflare',
                    'cloudflare': {'enabled': True, 'zone_name': 'example.com',
                                   'zone_id': 'test-zone', 'api_token': 'fixture-token'}}
-        with patch.object(backends, 'checked_client', AsyncMock(return_value=(client, NODE))), patch.object(app_module, '_create_offer_internal', side_effect=AssertionError('LNDK accessed')), patch.object(app_module, '_cloudflare_lookup_txt_records', AsyncMock(return_value=[])), patch.object(app_module, '_cloudflare_upsert_txt_record', AsyncMock(return_value={})) as dns:
+        cfg['public_receiving_backend_id'] = INSTANCE['id']
+        config.save_config(cfg)
+        # Credentials are managed independently of an ordinary Setup save.
+        payload['cloudflare'].pop('api_token')
+        with (patch.object(backends, 'checked_client', AsyncMock(return_value=(client, NODE))),
+              patch.object(app_module, '_create_offer_internal', side_effect=AssertionError('LNDK accessed')),
+              patch.object(app_module, '_cloudflare_lookup_txt_records', AsyncMock()) as lookup,
+              patch.object(app_module, '_cloudflare_upsert_txt_record', AsyncMock()) as dns):
             result = await app_module.set_setup_config(payload, request())
-        self.assertTrue(result['public_bip353']['published'])
-        self.assertIn('lno1dnsoffer', dns.call_args.kwargs['content'])
-        self.assertEqual(dns.call_args.kwargs['name'], 'alice.user._bitcoin-payment.example.com')
+        self.assertEqual(result.status_code, 200)
+        lookup.assert_not_awaited()
+        dns.assert_not_awaited()
+        client.create_offer.assert_not_awaited()
         self.assertEqual(config.load_config()['public_receiving_backend_id'], INSTANCE['id'])
 
     async def test_public_bip353_repair_can_explicitly_move_removed_phoenixd_address_to_lnd(self):

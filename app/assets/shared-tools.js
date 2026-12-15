@@ -77,6 +77,9 @@
     const nostrNotifyNsecInput = document.getElementById(
       "nostrNotifyNsecInput",
     );
+    if (nostrNotifyNsecInput && !globalThis.CSS?.supports("-webkit-text-security", "disc")) {
+      nostrNotifyNsecInput.type = "password";
+    }
     const nostrNotifyStatus = document.getElementById("nostrNotifyStatus");
     const nostrNotifyPubkey = document.getElementById("nostrNotifyPubkey");
     const nostrSecretStoreStatus = document.getElementById(
@@ -129,6 +132,15 @@
 
     const nwcNameInput = document.getElementById("nwcNameInput");
     const nwcRelayInput = document.getElementById("nwcRelayInput");
+    const nwcRelaySource = document.getElementById("nwcRelaySource");
+    const nwcRelayAddress = document.getElementById("nwcRelayAddress");
+    const nwcRelayHint = document.getElementById("nwcRelayHint");
+    const nwcRelayLoopback = document.getElementById("nwcRelayLoopback");
+    const nwcExternalRelayFields = document.getElementById("nwcExternalRelayFields");
+    const nwcSection = document.getElementById("nwcWalletSection");
+    let nwcRelayStatusRequest;
+    let nwcRelayStatus;
+    let nwcRelayChosen = false;
     const nwcMaxPaymentInput = document.getElementById("nwcMaxPaymentInput");
     const nwcAllowGetInfoInput = document.getElementById(
       "nwcAllowGetInfoInput",
@@ -144,6 +156,12 @@
       document.getElementById("nwcQr") || document.getElementById("nwcQrBox");
     let renderedNwcQrValue = "";
     const nwcConnectionsList = document.getElementById("nwcConnectionsList");
+    const nwcEditPanel = document.getElementById("nwcEditPanel");
+    const nwcEditForm = document.getElementById("nwcEditForm");
+    const nwcEditError = document.getElementById("nwcEditError");
+    const nwcEditSave = document.getElementById("nwcEditSave");
+    const nwcEditCancel = document.getElementById("nwcEditCancel");
+    let nwcEditItem;
     const nwcLockedBox = document.getElementById("nwcLockedBox");
     const nwcUnlockedArea = document.getElementById("nwcUnlockedArea");
     const unlockNwcBtn = document.getElementById("unlockNwcBtn");
@@ -162,6 +180,14 @@
     // ------------------------------------------------------------------
 
     let nwcUnlocked = false;
+    let nwcStateVersion = 0;
+    let nwcUnlockDeadline = 0;
+    let nwcUnlockTimer;
+    let nwcUnlockCountdownTimer;
+    let nwcConnectionsCache = [];
+    let nwcSessionCheck;
+    let nwcLocking = false;
+    let nwcQrDialog;
 
     function escapeContactHtml(value) {
       return String(value ?? "")
@@ -516,24 +542,28 @@
     function setNwcUnlockedState(unlocked) {
       nwcUnlocked = !!unlocked;
 
-      if (nwcLockedBox) nwcLockedBox.style.display = unlocked ? "none" : "";
-      if (nwcUnlockedArea)
-        nwcUnlockedArea.style.display = unlocked ? "" : "none";
-      if (unlockNwcBtn) unlockNwcBtn.style.display = unlocked ? "none" : "";
-      if (lockNwcBtn) lockNwcBtn.style.display = unlocked ? "" : "none";
+      if (nwcLockedBox) nwcLockedBox.hidden = unlocked;
+      if (nwcUnlockedArea) nwcUnlockedArea.hidden = !unlocked;
 
       if (!unlocked) {
+        nwcStateVersion++;
+        nwcUnlockDeadline = 0;
+        clearTimeout(nwcUnlockTimer);
+        clearInterval(nwcUnlockCountdownTimer);
+        nwcConnectionsCache = [];
+        closeNwcEditor();
+        nwcQrDialog?.close();
+        nwcQrDialog = null;
         if (nwcUriOutput) nwcUriOutput.value = "";
         renderNwcQr("");
-        if (nwcConnectionsList) {
-          nwcConnectionsList.innerHTML = `<div class="emptyState" data-i18n="hint.nwc_locked">${t("hint.nwc_locked")}</div>`;
-        }
+        nwcConnectionsList?.replaceChildren();
       }
     }
 
-    let nwcConnectionsCache = [];
-    let nwcUnlockTimer = null;
-    let nwcUnlockCountdownTimer = null;
+    function isNwcUiUnlocked() {
+      if (nwcUnlocked && Date.now() >= nwcUnlockDeadline) setNwcUnlockedState(false);
+      return nwcUnlocked;
+    }
 
     function formatNwcCountdown(totalSeconds) {
       const secs = Math.max(0, Number(totalSeconds) || 0);
@@ -542,52 +572,36 @@
       return `${minutes}:${String(seconds).padStart(2, "0")}`;
     }
 
-    function stopNwcAutoLockCountdown() {
-      if (nwcUnlockCountdownTimer) {
-        clearInterval(nwcUnlockCountdownTimer);
-        nwcUnlockCountdownTimer = null;
-      }
-    }
+    function startNwcAutoLock(deadline) {
+      clearTimeout(nwcUnlockTimer);
+      clearInterval(nwcUnlockCountdownTimer);
+      nwcUnlockDeadline = deadline;
 
-    function startNwcAutoLock(seconds) {
-      if (nwcUnlockTimer) {
-        clearTimeout(nwcUnlockTimer);
-        nwcUnlockTimer = null;
-      }
-
-      stopNwcAutoLockCountdown();
-
-      let remaining = Math.max(0, Number(seconds) || 0);
-      setStatus(
-        t("toast.nwc_unlocked_countdown", {time: formatNwcCountdown(remaining)}),
-      );
-
-      nwcUnlockCountdownTimer = setInterval(() => {
-        remaining -= 1;
-        if (remaining <= 0) {
-          stopNwcAutoLockCountdown();
-          return;
+      const showCountdown = () => {
+        const remaining = Math.ceil((deadline - Date.now()) / 1000);
+        if (nwcSection?.open && remaining > 0) {
+          setStatus(t("toast.nwc_unlocked_countdown", {time: formatNwcCountdown(remaining)}));
         }
-        setStatus(
-          t("toast.nwc_unlocked_countdown", {time: formatNwcCountdown(remaining)}),
-        );
-      }, 1000);
-
+      };
+      showCountdown();
+      nwcUnlockCountdownTimer = setInterval(showCountdown, 1000);
       nwcUnlockTimer = setTimeout(() => {
-        stopNwcAutoLockCountdown();
         setNwcUnlockedState(false);
-        setStatus(t("toast.nwc_locked"));
-        nwcUnlockTimer = null;
-      }, remaining * 1000);
+        if (nwcSection?.open) setStatus(t("toast.nwc_locked"));
+      }, Math.max(0, deadline - Date.now()));
     }
 
     function openNwcUnlockModal() {
-      if (!nwcUnlockModal) return;
+      if (!nwcUnlockModal || !nwcSection?.open || nwcUnlockModal.getAttribute("aria-hidden") === "false") return;
       nwcUnlockModal.style.display = "flex";
       nwcUnlockModal.setAttribute("aria-hidden", "false");
       if (nwcUnlockPassword) {
         nwcUnlockPassword.value = "";
-        setTimeout(() => nwcUnlockPassword.focus(), 30);
+        setTimeout(() => {
+          if (nwcUnlockModal.getAttribute("aria-hidden") === "false") {
+            nwcUnlockPassword.focus({preventScroll: true});
+          }
+        }, 30);
       }
     }
 
@@ -606,6 +620,7 @@
       }
 
       const btn = confirmNwcUnlockBtn;
+      if (btn?.disabled || nwcLocking) return;
       if (btn) btn.disabled = true;
 
       try {
@@ -623,11 +638,8 @@
           );
         }
 
-        setNwcUnlockedState(true);
         closeNwcUnlockModal();
-        await loadNwcConnections();
-        startNwcAutoLock(180); // <-- wichtig
-        setStatus(t("toast.nwc_unlocked"));
+        await checkNwcSession(true);
       } catch (err) {
         setStatus(
           err.message || t("toast.nwc_unlock_failed"),
@@ -640,6 +652,9 @@
     }
 
     async function lockNwc() {
+      if (nwcLocking) return;
+      nwcLocking = true;
+      setNwcUnlockedState(false);
       try {
         await fetch("/api/admin/nwc/lock", {
           method: "POST",
@@ -647,8 +662,9 @@
         });
       } catch (err) {
         console.error("Failed to lock NWC", err);
+      } finally {
+        nwcLocking = false;
       }
-      setNwcUnlockedState(false);
       setStatus(t("toast.nwc_locked"));
     }
 
@@ -686,8 +702,8 @@
       const uri = item.uri || "";
       const relay = item.relay_url || "";
       const maxSat = limits.max_payment_sat || "";
-      const budgetPeriod = limits.budget_period || "day";
-      const budgetAmount = limits.budget_amount_sat || 0;
+      const budgetPeriod = limits.budget_period;
+      const budgetAmount = item.budget_limit_sat ?? limits.budget_amount_sat ?? 0;
       const budgetSpent = item.budget_spent_sat || 0;
       const budgetRemaining = item.budget_remaining_sat;
 
@@ -696,21 +712,19 @@
          <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
            <div>
              <div style="font-weight:700;">${esc(item.name || t("nwc.default_name"))}</div>
-             <div class="historyMeta">${state} • ${t(item.backend_id && item.backend_id !== 'lnd-default' ? 'backend.name_phoenixd' : 'backend.name_lnd')} • ${t("label.relay")}: <span class="mono">${esc(relay)}</span></div>
+             <div class="historyMeta">${state} • ${t(item.backend_id && item.backend_id !== 'lnd-default' ? 'backend.name_phoenixd' : 'backend.name_lnd')} • ${t(item.relay_source === "integrated" ? "relay.integrated" : "relay.external")} · <span class="mono">${esc(relay)}</span></div>
            </div>
            <div class="historyMeta">${t("label.max")}: ${esc(maxSat)} sats</div>
          </div>
-         ${
-           budgetAmount > 0
-             ? `
-           <div class="historyMeta">
-             ${t("label.budget")}: ${esc(budgetSpent)} / ${esc(budgetAmount)} ${t("label.sats")}
-             ${budgetRemaining !== null ? `• ${t("label.remaining")}: ${esc(budgetRemaining)} ${t("label.sats")}` : ""}
-             ${budgetPeriod !== "none" ? `• ${t(`label.period_${budgetPeriod}`)}` : ""}
-           </div>
-         `
-             : ""
-         }
+         <div class="historyMeta">
+           ${t("label.budget")}:
+           ${budgetPeriod === "none" ? t("nwc.no_period_limit") : `
+             ${esc(budgetSpent)} / ${esc(budgetAmount)} ${t("label.sats")}
+             ${budgetRemaining != null ? `• ${t("label.remaining")}: ${esc(budgetRemaining)} ${t("label.sats")}` : ""}
+             ${budgetPeriod ? `• ${t(`label.period_${budgetPeriod}`)}` : ""}
+             ${budgetAmount === 0 ? `• ${t("nwc.zero_budget")}` : ""}
+           `}
+         </div>
          ${item.signer_mismatch === true ? `
            <div class="hint" style="margin-top:8px;color:var(--warn);">
              ${esc(t("nwc.signer_mismatch"))}
@@ -750,6 +764,13 @@
            <button
              class="secondary"
              type="button"
+             data-nwc-action="edit"
+             data-nwc-id="${esc(item.id)}"
+           >${t("nwc.edit")}</button>
+
+           <button
+             class="secondary"
+             type="button"
              data-nwc-action="toggle"
              data-nwc-id="${esc(item.id)}"
            >${item.enabled ? t("btn.disable") : t("btn.enable")}</button>
@@ -780,20 +801,32 @@
     }
 
     async function loadNwcConnections() {
+      const version = nwcStateVersion;
+      const sentAt = Date.now();
       const res = await fetch("/api/admin/nwc/connections", {
         credentials: "include",
+        cache: "no-store",
       });
 
+      if (version !== nwcStateVersion) return null;
       if (res.status === 401) {
         setNwcUnlockedState(false);
-        return [];
+        return false;
       }
 
       const data = await readJsonOrThrow(res);
+      if (version !== nwcStateVersion) return null;
       if (!res.ok) {
         throw new Error(
           data.detail || data.error || t("nwc.load_failed"),
         );
+      }
+
+      const deadline = sentAt + data.expires_in * 1000;
+      if (!Number.isFinite(deadline)) throw new Error(t("nwc.load_failed"));
+      if (deadline <= Date.now()) {
+        setNwcUnlockedState(false);
+        return false;
       }
 
       const connections = data.connections || [];
@@ -801,14 +834,35 @@
       renderNwcConnections(connections);
       syncNwcUriAndQr(connections);
 
+      startNwcAutoLock(deadline);
       setNwcUnlockedState(true);
-      return connections;
+      closeNwcUnlockModal();
+      return true;
     }
 
     function initNwcUi() {
+      if (!nwcSection) return;
       setNwcUnlockedState(false);
+      nwcRelaySource?.addEventListener("change", () => {
+        nwcRelayChosen = true;
+        syncNwcRelayFields();
+      });
+      const refreshWhenOpen = () => {
+        if (nwcSection.open) refreshNwcRelayStatus();
+        if (isNwcUiUnlocked() && nwcSection.open) void checkNwcSession(false);
+      };
+      window.addEventListener("focus", refreshWhenOpen);
+      window.addEventListener("pageshow", event => {
+        refreshWhenOpen();
+        // A restored page must validate the current cookie before showing NWC data.
+        if (event.persisted && nwcSection.open) void checkNwcSession(false);
+      });
+      window.addEventListener("pagehide", () => {
+        closeNwcUnlockModal();
+        setNwcUnlockedState(false);
+      });
 
-      unlockNwcBtn?.addEventListener("click", openNwcUnlockModal);
+      unlockNwcBtn?.addEventListener("click", () => checkNwcSession(true));
       lockNwcBtn?.addEventListener("click", lockNwc);
       confirmNwcUnlockBtn?.addEventListener("click", unlockNwc);
       cancelNwcUnlockBtn?.addEventListener("click", closeNwcUnlockModal);
@@ -825,12 +879,55 @@
       });
     }
 
-    async function loadNwcConnectionsOnOpen() {
+    async function checkNwcSession(promptForPassword, refresh = false) {
+      if (nwcLocking) return;
+      // After an edit, ignore list responses started before the settings write.
+      if (refresh) nwcStateVersion++;
+      const version = nwcStateVersion;
+      if (nwcSessionCheck?.version !== version) {
+        nwcSessionCheck = {version, request: loadNwcConnections()};
+      }
+      const check = nwcSessionCheck;
       try {
-        await loadNwcConnections();
+        if (await check.request === false && promptForPassword) openNwcUnlockModal();
       } catch (err) {
-        console.error("NWC init failed", err);
-        renderNwcQr("");
+        if (version === nwcStateVersion) {
+          setNwcUnlockedState(false);
+          setStatus(err.message || t("nwc.load_failed"), "error", true);
+        }
+      } finally {
+        if (nwcSessionCheck === check) nwcSessionCheck = null;
+      }
+    }
+
+    function syncNwcRelayFields() {
+      const integrated = nwcRelaySource.value === "integrated";
+      const address = nwcRelayStatus?.nwc_client_url;
+      nwcExternalRelayFields.hidden = nwcRelaySource.value !== "external";
+      nwcRelayAddress.hidden = !integrated || !address;
+      nwcRelayAddress.querySelector("code").textContent = integrated ? (address || "") : "";
+      nwcRelayLoopback.hidden = !integrated || !nwcRelayStatus?.nwc_loopback_only;
+      nwcRelayHint.hidden = nwcRelaySource.value === "external"
+        || (integrated && !!address && nwcRelayStatus.nwc_available);
+      setUiText(nwcRelayHint, !nwcRelayStatus ? "relay.nwc_unavailable"
+        : address ? "relay.nwc_auto_start" : "relay.nwc_address_unavailable");
+    }
+
+    async function refreshNwcRelayStatus() {
+      if (!nwcRelaySource || nwcRelayStatusRequest) return;
+      const option = nwcRelaySource.querySelector('option[value="integrated"]');
+      try {
+        nwcRelayStatusRequest = fetch("/api/admin/relay/status", { cache: "no-store" });
+        const response = await nwcRelayStatusRequest;
+        if (!response.ok) throw new Error("Relay status unavailable");
+        nwcRelayStatus = await response.json();
+        option.disabled = false;
+        if (!nwcRelayChosen) nwcRelaySource.value = nwcRelayStatus.nwc_default_source;
+      } catch {
+        if (!nwcRelayStatus) option.disabled = true;
+      } finally {
+        nwcRelayStatusRequest = null;
+        syncNwcRelayFields();
       }
     }
 
@@ -839,31 +936,40 @@
     // ------------------------------------------------------------------
 
     async function sendNwcRequest(url, options = {}) {
+      const version = nwcStateVersion;
       const response = await fetch(url, {
         credentials: "include",
         ...options,
       });
 
+      if (response.status === 401 && version === nwcStateVersion) setNwcUnlockedState(false);
       const data = await readJsonOrThrow(response);
 
       if (!response.ok) {
-        throw new Error(data.detail || data.error || t("nwc.request_failed"));
+        const error = new Error(data.detail || data.error || t("nwc.request_failed"));
+        error.status = response.status;
+        throw error;
       }
 
       return data;
     }
 
     async function createNwcConnection() {
+      if (!isNwcUiUnlocked()) return;
+      const version = nwcStateVersion;
       const backendId = window.LightningBackend?.id;
       if (!backendId) {
         setStatus(t("backend.unavailable"), "error");
         return;
       }
+      if (nwcRelaySource && !nwcRelaySource.value) {
+        setStatus(t("relay.choose_source"), "error");
+        return;
+      }
       const payload = {
         backend_id: backendId,
         name: (nwcNameInput?.value || "").trim() || "NWC Connection",
-        relay_url:
-          (nwcRelayInput?.value || "").trim() || "wss://relay.getalby.com/v1",
+        relay_source: nwcRelaySource?.value || "external",
         allow_get_info: !!nwcAllowGetInfoInput?.checked,
         allow_get_balance: !!nwcAllowGetBalanceInput?.checked,
         allow_pay_invoice: !!nwcAllowPayInvoiceInput?.checked,
@@ -871,6 +977,12 @@
         budget_period: nwcBudgetPeriod?.value || "day",
         budget_amount_sat: Number(nwcBudgetAmount?.value || 0),
       };
+      if (payload.relay_source === "external") {
+        payload.relay_url = (nwcRelayInput?.value || "").trim() || "wss://relay.getalby.com/v1";
+      } else if (!nwcRelayStatus?.nwc_client_url) {
+        setStatus(t(nwcRelayStatus ? "relay.nwc_address_unavailable" : "relay.nwc_unavailable"), "error");
+        return;
+      }
 
       if (!payload.max_payment_sat || payload.max_payment_sat < 1) {
         setStatus(t("nwc.max_required"), "error");
@@ -878,7 +990,7 @@
       }
 
       if (
-        payload.budget_period !== "none" &&
+        payload.allow_pay_invoice && payload.budget_period !== "none" &&
         (!payload.budget_amount_sat || payload.budget_amount_sat < 1)
       ) {
         setStatus(t("nwc.budget_required"), "error");
@@ -887,6 +999,9 @@
 
       const btn = document.getElementById("createNwcConnectionBtn");
       if (btn) btn.disabled = true;
+      if (payload.relay_source === "integrated" && !nwcRelayStatus.nwc_available) {
+        setStatus(t("relay.nwc_preparing"));
+      }
 
       try {
         const data = await sendNwcRequest("/api/admin/nwc/connections", {
@@ -895,6 +1010,7 @@
           body: JSON.stringify(payload),
         });
 
+        if (version !== nwcStateVersion || !isNwcUiUnlocked()) return;
         const uri = data.connection?.uri || "";
         if (nwcUriOutput) nwcUriOutput.value = uri;
         renderNwcQr(uri);
@@ -903,17 +1019,118 @@
         await loadNostrStatus();
         setStatus(t("nwc.created"));
       } catch (err) {
+        const relayError = ["relay.nwc_address_unavailable", "relay.nwc_start_failed", "relay.nwc_pair_failed"]
+          .includes(err.message);
         setStatus(
-          err.message || t("nwc.create_failed"),
+          relayError ? t(err.message) : (err.message || t("nwc.create_failed")),
           "error",
           true,
         );
       } finally {
         if (btn) btn.disabled = false;
+        void refreshNwcRelayStatus();
       }
     }
 
+    function closeNwcEditor() {
+      if (!nwcEditForm) return;
+      nwcEditItem = null;
+      nwcEditForm.reset();
+      nwcEditError.hidden = true;
+      nwcEditError.textContent = "";
+      delete nwcEditError.dataset.i18n;
+      nwcEditPanel.hidden = true;
+    }
+
+    function openNwcEditor(id) {
+      if (!nwcEditForm || nwcEditSave.disabled || !isNwcUiUnlocked()) return;
+      const item = nwcConnectionsCache.find(connection => connection.id === id);
+      if (!item) return;
+      closeNwcEditor();
+      nwcEditItem = item;
+      const limits = item.limits || {};
+      const permissions = item.permissions || {};
+      const fields = nwcEditForm.elements;
+      fields.namedItem("name").value = item.name || "";
+      fields.namedItem("max_payment_sat").value = limits.max_payment_sat ?? 0;
+      fields.namedItem("budget_period").value = limits.budget_period || "day";
+      fields.namedItem("budget_amount_sat").value = limits.budget_amount_sat ?? 0;
+      for (const key of ["get_info", "get_balance", "pay_invoice"]) {
+        fields.namedItem("allow_" + key).checked = !!permissions[key];
+      }
+      nwcEditPanel.hidden = false;
+      fields.namedItem("name").focus();
+    }
+
+    function showNwcEditError(key) {
+      setUiText(nwcEditError, key);
+      nwcEditError.hidden = false;
+    }
+
+    async function saveNwcEdit(event) {
+      event.preventDefault();
+      if (!isNwcUiUnlocked() || !nwcEditItem || nwcEditSave.disabled) return;
+      const item = nwcEditItem;
+      const limits = item.limits || {};
+      const version = nwcStateVersion;
+      const form = new FormData(nwcEditForm);
+      const payload = {
+        revision: item.settings_revision ?? 0,
+        name: form.get("name"),
+        max_payment_sat: Number(form.get("max_payment_sat")),
+        budget_period: form.get("budget_period"),
+        budget_amount_sat: Number(form.get("budget_amount_sat")),
+        allow_get_info: form.has("allow_get_info"),
+        allow_get_balance: form.has("allow_get_balance"),
+        allow_pay_invoice: form.has("allow_pay_invoice"),
+      };
+      if (!payload.max_payment_sat && limits.max_payment_sat) {
+        showNwcEditError("nwc.max_required");
+        return;
+      }
+      if (payload.allow_pay_invoice && payload.budget_period !== "none" && payload.budget_amount_sat < 1) {
+        showNwcEditError("nwc.budget_required");
+        return;
+      }
+
+      nwcEditSave.disabled = nwcEditCancel.disabled = true;
+      nwcEditError.hidden = true;
+      try {
+        await sendNwcRequest(`/api/admin/nwc/connections/${encodeURIComponent(item.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch (error) {
+        if (version === nwcStateVersion && isNwcUiUnlocked()) {
+          if (error.status === 409 || error.status === 404) {
+            closeNwcEditor();
+            await checkNwcSession(false, true);
+            if (isNwcUiUnlocked()) setStatus(t("nwc.edit_conflict"), "error", true);
+          } else {
+            showNwcEditError("nwc.edit_failed");
+          }
+        }
+        return;
+      } finally {
+        nwcEditSave.disabled = nwcEditCancel.disabled = false;
+      }
+      if (version !== nwcStateVersion || !isNwcUiUnlocked()) return;
+      closeNwcEditor();
+      await checkNwcSession(false, true);
+      if (isNwcUiUnlocked()) {
+        setStatus(t("nwc.updated"));
+        focusNwcEditAction(item.id);
+      }
+    }
+
+    function focusNwcEditAction(id) {
+      nwcConnectionsList?.querySelector(`[data-nwc-action="edit"][data-nwc-id="${CSS.escape(id)}"]`)?.focus();
+    }
+
     async function toggleNwcConnection(id) {
+      if (!isNwcUiUnlocked()) return;
+      const version = nwcStateVersion;
       try {
         await sendNwcRequest(
           `/api/admin/nwc/connections/${encodeURIComponent(id)}/toggle`,
@@ -921,6 +1138,7 @@
             method: "POST",
           },
         );
+        if (version !== nwcStateVersion || !isNwcUiUnlocked()) return;
         await loadNwcConnections();
         setStatus(t("nwc.updated"));
       } catch (err) {
@@ -933,7 +1151,8 @@
     }
 
     async function deleteNwcConnection(id) {
-      if (!confirm(t("nwc.confirm_delete"))) return;
+      if (!confirm(t("nwc.confirm_delete")) || !isNwcUiUnlocked()) return;
+      const version = nwcStateVersion;
 
       try {
         await sendNwcRequest(
@@ -942,6 +1161,7 @@
             method: "DELETE",
           },
         );
+        if (version !== nwcStateVersion || !isNwcUiUnlocked()) return;
         await loadNwcConnections();
         setStatus(t("nwc.deleted"));
       } catch (err) {
@@ -1348,6 +1568,7 @@
     // ------------------------------------------------------------------
 
     nwcConnectionsList?.addEventListener("click", async (ev) => {
+      if (!isNwcUiUnlocked()) return;
       const target = ev.target.closest("[data-nwc-action]");
       if (!target) return;
 
@@ -1368,6 +1589,10 @@
         setStatus(t("toast.qr_updated"));
         return;
       }
+      if (action === "edit") {
+        openNwcEditor(target.dataset.nwcId);
+        return;
+      }
       if (action === "toggle") {
         const id = target.dataset.nwcId || "";
         if (!id) return;
@@ -1382,17 +1607,25 @@
       }
     });
 
+    nwcEditForm?.addEventListener("submit", saveNwcEdit);
+    nwcEditCancel?.addEventListener("click", () => {
+      const id = nwcEditItem?.id;
+      closeNwcEditor();
+      if (id) focusNwcEditAction(id);
+    });
+
     document
       .getElementById("createNwcConnectionBtn")
       ?.addEventListener("click", createNwcConnection);
     document
       .getElementById("copyNwcUriBtn")
-      ?.addEventListener("click", () =>
-        copyText(
+      ?.addEventListener("click", () => {
+        if (!isNwcUiUnlocked()) return;
+        return copyText(
           nwcUriOutput?.value || "",
           t("toast.nwc_uri_copied"),
-        ),
-      );
+        );
+      });
 
     document
       .getElementById("loadIdentityBtn")
@@ -1490,9 +1723,12 @@
     }
     initNwcUi();
     QrDialog.bindTrigger(nwcQrBox, t('receive.enlarge_qr'), () => {
-      QrDialog.open({
+      if (!isNwcUiUnlocked()) return;
+      nwcQrDialog = QrDialog.open({
         image: nwcQrBox.querySelector('canvas, img'), value: renderedNwcQrValue, trigger: nwcQrBox,
-        copy: value => copyText(value, t('toast.nwc_uri_copied')),
+        copy: value => {
+          if (isNwcUiUnlocked()) return copyText(value, t('toast.nwc_uri_copied'));
+        },
         closeLabel: t('wallet.close'), copyLabel: t('wallet.copy'),
       });
     });
@@ -1500,14 +1736,19 @@
       nwcQrBox.dataset.i18nAriaLabel = 'receive.enlarge_qr';
       nwcQrBox.dataset.i18nTitle = 'receive.enlarge_qr';
     }
-    onOpen(document.getElementById('nwcWalletSection'), () => {
-      if (nwcUnlocked) return loadNwcConnectionsOnOpen();
+    onOpen(nwcSection, () => {
+      refreshNwcRelayStatus();
+      isNwcUiUnlocked();
+      return checkNwcSession(true);
+    });
+    nwcSection?.addEventListener("toggle", () => {
+      if (!nwcSection.open) closeNwcUnlockModal();
     });
     onOpen(zapCard, loadNostrStatus);
     if (!companionNotice) onOpen(companionPushSection, loadCompanionCard);
     window.addEventListener('i18n:language-changed', () => {
       renderCompanionDevices(companionDevicesCache);
-      if (nwcUnlocked) renderNwcConnections(nwcConnectionsCache);
+      if (isNwcUiUnlocked()) renderNwcConnections(nwcConnectionsCache);
     });
     return {loadWalletNotifications};
   }

@@ -18,11 +18,14 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(owner, '_CLOUDFLARE_RATE_LIMITS', {}))
         self.enterContext(patch.object(owner, 'get_bip353_base_domain', return_value='example.com'))
         self.enterContext(patch.object(owner, 'get_lnurl_base_url', return_value='https://example.com'))
-        def save(cfg, *, expected_config=None):
+        def save(cfg, *, expected_config=None, strict_setup=False):
             if expected_config is not None:
-                cfg = config._merge_setup_changes(self.cfg, cfg, expected_config)
+                cfg = config._merge_setup_changes(
+                    self.cfg, cfg, expected_config, strict_setup=strict_setup,
+                )
             self.cfg.clear()
             self.cfg.update(copy.deepcopy(cfg))
+            return copy.deepcopy(self.cfg)
         self.save = self.enterContext(patch.object(owner, 'save_config', side_effect=save))
         self.dns = self.enterContext(patch.object(owner, '_cloudflare_upsert_txt_record', new_callable=AsyncMock))
 
@@ -454,6 +457,7 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
     async def test_setup_address_changes_keep_the_verified_wallet_in_all_four_combinations(self):
         self.prepare_config()
         self.enable_cloudflare()
+        self.enterContext(patch.object(owner, "CLOUDFLARE_RATE_LIMIT_MAX_REQUESTS", 8))
         records, lnd_create, phoenix_create = self.standard_dns_fixture()
         backends_ids = ('lnd-default', fixtures.PHOENIX)
         original = copy.deepcopy(self.cfg)
@@ -477,10 +481,15 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
                         self.info.offer = 'lno1stalepublicdns'
                         response = await self.client.post('/api/setup/config', json=self.setup_payload(address))
                         self.assertEqual(response.status_code, 200, response.text)
-                        outcome = response.json()['public_bip353']
-                        self.assertTrue(outcome['published'])
-                        self.assertEqual(outcome['backend_id'], target)
-                        self.assertFalse(outcome['assignment_required'])
+                        self.assertNotIn(f'{name}.user._bitcoin-payment.example.com', records)
+                        self.assertEqual(owner._public_bip353_backend_id(
+                            self.cfg, f'{name}.user._bitcoin-payment.example.com',
+                            owner._saved_cloudflare_config(self.cfg),
+                        ), target)
+                        published = await self.client.post('/api/receive/standard/republish', json={
+                            'address': address, 'backend_id': target, 'expected_backend_id': active,
+                        })
+                        self.assertEqual(published.status_code, 200, published.text)
                         self.assertEqual(self.cfg['lightning_backend'], saved_wallets)
                         self.assertEqual(self.cfg['public_receiving_backend_id'], backends_ids[1-j])
                         self.assertEqual(self.cfg['aliases']['keep']['description'], 'Keep this alias')
@@ -502,9 +511,6 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
                         '/api/setup/config', json=self.setup_payload(f'merchant{i}{j}0@example.com'),
                     )
                     self.assertEqual(returned.status_code, 200, returned.text)
-                    outcome = returned.json()['public_bip353']
-                    self.assertTrue(outcome['reused_existing'])
-                    self.assertEqual(outcome['backend_id'], target)
                     self.assertEqual(self.dns.await_count, before_reuse)
                     self.assertEqual(len(self.cfg['bip353_publications']), 3)
         self.assertEqual(lnd_create.call_count, 4)
@@ -527,7 +533,6 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
                     expected = self.dns.await_count
                     reply = await self.client.post('/api/setup/config', json=self.setup_payload(address))
                     self.assertEqual(reply.status_code, 200, reply.text)
-                    self.assertTrue(reply.json()['public_bip353']['assignment_required'])
                     self.assertEqual(self.dns.await_count, expected)
                     self.info.address = address
                     self.info.offer = 'lno1stalepublicdns'
@@ -545,46 +550,38 @@ class ReceiveBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lnd_create.call_count, 2)
         self.assertEqual(phoenix_create.await_count, 2)
 
-    async def test_setup_adopts_known_txt_but_keeps_conflicting_or_unpublished_names_out(self):
+    async def test_existing_dns_is_checked_only_by_the_explicit_publication_action(self):
         self.prepare_config()
         self.enable_cloudflare()
         records, lnd_create, phoenix_create = self.standard_dns_fixture()
         name = 'existing.user._bitcoin-payment.example.com'
         record = {'id': 'existing', 'type': 'TXT', 'name': name}
-        before = copy.deepcopy(self.cfg)
         records[name] = [{**record, 'content': '"unrelated TXT"'}]
         setup = self.setup_payload('existing@example.com')
-        conflict = await self.client.post('/api/setup/config', json=setup)
+        saved = await self.client.post('/api/setup/config', json=setup)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertNotIn('bip353_publications', self.cfg)
+        self.dns.assert_not_awaited()
+
+        endpoint = '/api/receive/standard/republish'
+        action = {'address': setup['public_bolt12_address'], 'backend_id': fixtures.PHOENIX,
+                  'expected_backend_id': 'lnd-default'}
+        conflict = await self.client.post(endpoint, json=action)
         self.assertEqual(conflict.status_code, 409, conflict.text)
         self.assertEqual(conflict.json()['detail']['code'], 'receive.standard_dns_conflict')
-        self.assertEqual(self.cfg, before)
+        self.assertNotIn('bip353_publications', self.cfg)
         records[name].append({**record, 'id': 'second', 'content': '"bitcoin:?lno=lno1second"'})
-        multiple = await self.client.post('/api/setup/config', json=setup)
+        multiple = await self.client.post(endpoint, json=action)
         self.assertEqual(multiple.json()['detail']['code'], 'receive.standard_dns_conflict')
-        self.assertEqual(self.cfg, before)
 
         records[name] = [{**record, 'content': '"bitcoin:?lno=lno1known"'}]
         with owner._db_conn() as db:
             db.execute('INSERT INTO backend_objects VALUES (?,?,?)', ('offer', 'lno1known', fixtures.PHOENIX))
-        adopted = await self.client.post('/api/setup/config', json=setup)
-        self.assertEqual(adopted.status_code, 200, adopted.text)
-        self.assertEqual(self.cfg['bip353_publications'][-1]['backend_id'], fixtures.PHOENIX)
-        self.assertEqual(self.cfg['lightning_backend']['active'], 'lnd-default')
-        wrong_backend = await self.client.post('/api/receive/standard/republish', json={
-            'address': setup['public_bolt12_address'], 'backend_id': 'lnd-default', 'expected_backend_id': 'lnd-default',
-        })
-        self.assertEqual(wrong_backend.json()['detail']['code'], 'receive.standard_offer_conflict')
+        wrong = await self.client.post(endpoint, json={**action, 'backend_id': 'lnd-default'})
+        self.assertEqual(wrong.json()['detail']['code'], 'receive.standard_offer_conflict')
         self.dns.assert_not_awaited()
-
-        before = copy.deepcopy(self.cfg)
-        self.dns.side_effect = HTTPException(502)
-        failed = await self.client.post('/api/setup/config', json=self.setup_payload('new@example.com'))
-        self.assertEqual(failed.status_code, 502, failed.text)
-        self.assertEqual(failed.json()['detail']['code'], 'receive.dns_publication_failed')
-        self.assertEqual(self.cfg, before)
-        self.assertNotIn('new.user._bitcoin-payment.example.com', records)
         lnd_create.assert_not_called()
-        phoenix_create.assert_awaited_once()
+        phoenix_create.assert_not_awaited()
 
 
 class ReceiveFrontendTests(unittest.TestCase):

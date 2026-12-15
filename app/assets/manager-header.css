@@ -93,3 +93,29 @@
   max-width: none;
   object-fit: contain;
 }
+
+.managerToolLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 0 12px;
+}
+.managerToolLinks .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  min-height: 36px;
+}
+.managerToolLinks.nwcRelayShortcut {
+  justify-content: flex-end;
+  margin-block: 10px 0;
+}
+.relayNavIcon {
+  display: inline-block;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("/assets/icons/relay.svg") center / contain no-repeat;
+}

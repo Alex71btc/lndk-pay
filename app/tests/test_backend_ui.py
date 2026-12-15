@@ -33,22 +33,29 @@ class BackendUiTests(unittest.TestCase):
         self.assertGreater(shortcuts[1].start(), html.index('id="payForm"'))
 
     def test_setup_token_hydration_ignores_even_legacy_secret_responses(self):
-        html = (APP / 'frontend/public/index.html').read_text()
-        hydrate = html[html.index('      cfZoneName.value = configData.cloudflare'):html.index('      updateDnsModeUi();', html.index('      cfZoneName.value = configData.cloudflare'))]
+        source = (APP / 'assets/setup-ui.js').read_text()
+        start = source.index('    function configure(config,')
+        hydrate = source[start:source.index('    function showErrors(', start)]
         run('''
 const assert=require('node:assert/strict');
-const cfZoneName={},cfZoneId={},cfApiToken={value:'old-synthetic-draft',dataset:{}};
 const window={__t:key=>key};
-function hydrate(configData) {
+const token={value:'',dataset:{}}, editor={}, backdrop={}, securityCheckbox={};
+const elements={};
+const byId=id=>elements[id]??={replaceChildren(){}};
+const document={querySelectorAll:()=>[]};
+const model={readServer:cfg=>({cloudflare_zone_id:cfg.cloudflare.zone_id}),suggestions:()=>[]};
+let data,initial,draft,latest;
+const setLabel=()=>{},say=()=>{},showErrors=()=>{},onDirectOffer=()=>{},syncFields=()=>{},dnsStatus=()=>{},render=()=>{};
 ''' + hydrate + '''
-}
-hydrate({cloudflare:{zone_name:'example.test',zone_id:'ab'.repeat(16),api_token:'synthetic-legacy-secret',api_token_set:true}});
-assert.equal(cfApiToken.value,'');
-assert.equal(cfZoneId.value,'ab'.repeat(16));
-assert.equal(cfApiToken.placeholder,'setup.ph.cf_api_token_saved');
-hydrate({cloudflare:{api_token_set:false}});
-assert.equal(cfApiToken.value,'');
-assert.equal(cfApiToken.placeholder,'setup.ph.cf_api_token');
+const base={revision:'test-revision',authenticated_setup:true};
+configure({...base,cloudflare:{zone_id:'ab'.repeat(16),api_token:'synthetic-legacy-secret',api_token_set:true}});
+assert.equal(token.value,'');
+assert.equal(byId('removeSetupTokenBtn').hidden,false);
+assert.equal(token.placeholder,'setup.ph.cf_api_token_saved');
+configure({...base,cloudflare:{api_token_set:false}});
+assert.equal(token.value,'');
+assert.equal(byId('removeSetupTokenBtn').hidden,true);
+assert.equal(token.placeholder,'setup.ph.cf_api_token');
 ''')
 
     def test_lifecycle_watcher_coalesces_config_reads_and_keeps_offline_distinct(self):

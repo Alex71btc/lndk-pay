@@ -26,7 +26,7 @@ TECHNICAL = {
     "BOLT12 Pay Server", "⚡ Lightning BOLT12 Pay", "bolt12",
     "WebLN", "Cloudflare", "Umbrel", "StartOS", "DNS", "TXT", "HTTPS", "QR",
     "sats", "sat", "sat/vB", "msat", "msats", "BTC", "EUR", "USD", "lnbc...", "lno...", "lnurl1...",
-    "bolt12@example.com", "lnurl@yourdomain.com", "user@domain",
+    "bolt12@example.com", "lnurl@yourdomain.com", "user@domain", "example.com",
     "Apps → lightning → data → lnd → lnd.conf",
     "[protocol] protocol.custom-message=513 protocol.custom-nodeann=39 protocol.custom-init=39",
     '"bitcoin:?lno=<offer>"', "(BOLT11)",
@@ -41,6 +41,10 @@ FAMILIES = {
     ("pay", "label.period_" + SLOT): {"label.period_day", "label.period_week", "label.period_month"},
     ("pay", "setup.repair_record." + SLOT): {"setup.repair_record.created", "setup.repair_record.exists"},
     ("console", "setup.repair_record." + SLOT): {"setup.repair_record.created", "setup.repair_record.exists"},
+    ("pay", "payment_error." + SLOT): {
+        "payment_error.bip353_" + suffix for suffix in
+        ("bogus", "insecure_unclassified", "unavailable", "missing", "invalid", "ambiguous", "invalid_record")
+    },
 }
 
 
@@ -117,24 +121,27 @@ class Markup(HTMLParser):
         self.base_line, self.inspect_events = line, inspect_events
         self.stack = []
 
-    def check(self, kind, value):
-        self.checker.check(self.path, self.scope, self.base_line + self.getpos()[0] - 1, kind, value)
+    def check(self, kind, value, scope=None):
+        active_scope = self.stack[-1][2] if self.stack else self.scope
+        self.checker.check(self.path, scope or active_scope, self.base_line + self.getpos()[0] - 1, kind, value)
 
     def handle_starttag(self, tag, pairs):
         attrs = dict(pairs)
+        parent_scope = self.stack[-1][2] if self.stack else self.scope
+        scope = attrs.get("data-i18n-scope") or parent_scope
         if tag == "script" and attrs.get("src") == "/pwa-install.js":
-            self.checker.pwa_labels[self.scope] = {k: v for k, v in pairs if k.startswith("data-label-")}
+            self.checker.pwa_labels[scope] = {k: v for k, v in pairs if k.startswith("data-label-")}
         for attr in ATTRIBUTES:
             if attrs.get(attr) and not attrs.get(f"data-i18n-{attr}"):
-                self.check("raw", attrs[attr])
+                self.check("raw", attrs[attr], scope)
         for attr, value in pairs:
             if attr == "data-i18n" or attr in {"data-i18n-" + a for a in ATTRIBUTES} or attr.startswith("data-label-"):
                 if value and SLOT not in value:
-                    self.check("key", value)
+                    self.check("key", value, scope)
             if self.inspect_events and attr.startswith("on") and value:
                 self.checker.javascript(self.path, self.scope, value, self.base_line + self.getpos()[0] - 1)
         if tag not in VOID:
-            self.stack.append((tag, "data-i18n" in attrs))
+            self.stack.append((tag, "data-i18n" in attrs, scope))
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -154,7 +161,7 @@ class Markup(HTMLParser):
         if "script" in tags:
             if self.inspect_events:
                 self.checker.javascript(self.path, self.scope, text, self.base_line + self.getpos()[0] - 1)
-        elif "style" not in tags and not any(marked for _, marked in self.stack):
+        elif "style" not in tags and not any(marked for _, marked, _ in self.stack):
             self.check("raw", text)
 
 

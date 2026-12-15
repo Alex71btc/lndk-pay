@@ -5,7 +5,7 @@ Unresolved debits carry across periods; terminal resolution is monotonic. The
 caller supplies verified backend evidence and never retries a payment here.
 """
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import re
@@ -13,6 +13,7 @@ import time
 
 MAX_SAT = 21_000_000 * 100_000_000
 PERIODS = {'none', 'day', 'week', 'month'}
+EDITABLE_PERIOD = 'editable-v1:'
 
 
 class BudgetError(ValueError):
@@ -24,6 +25,14 @@ class BudgetExceeded(BudgetError):
 
 
 class BudgetDuplicate(BudgetError):
+    pass
+
+
+class BudgetEditConflict(BudgetError):
+    pass
+
+
+class BudgetEditInvalid(BudgetError):
     pass
 
 
@@ -39,6 +48,22 @@ def period_key(period, now=None):
     if period == 'none':
         return ''
     raise BudgetError('Invalid NWC budget period')
+
+
+def _period_window(key):
+    """First and last UTC day covered by a recorded period key."""
+    if len(key) == 10:
+        day = date.fromisoformat(key)
+        return day, day
+    if len(key) == 8 and '-W' in key:
+        year, week = key.split('-W')
+        first = date.fromisocalendar(int(year), int(week), 1)
+        return first, first + timedelta(days=6)
+    if len(key) == 7:
+        first = date.fromisoformat(key + '-01')
+        next_month = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+        return first, next_month - timedelta(days=1)
+    raise BudgetError('Invalid recorded NWC budget period')
 
 
 def init_db(conn):
@@ -71,6 +96,21 @@ def _integer(value):
     if type(value) is not int or not 0 <= value <= MAX_SAT:
         raise BudgetError('Invalid NWC budget amount')
     return value
+
+
+def periodic_limit_sat(limits):
+    """Return no limit only for an explicitly unlimited connection."""
+    period = limits.get('budget_period')
+    if period == 'none':
+        return None
+    if period not in PERIODS:
+        return 0
+    return _integer(limits.get('budget_amount_sat') or 0)
+
+
+def validate_payment_budget(allow_pay, limits):
+    if allow_pay and periodic_limit_sat(limits) == 0:
+        raise BudgetEditInvalid('A recurring budget requires a positive amount when payments are allowed')
 
 
 class BudgetStore:
@@ -106,7 +146,14 @@ class BudgetStore:
                 raise BudgetError('Invalid NWC budget identity')
             account = conn.execute('SELECT * FROM nwc_budget_accounts WHERE connection_id=?', (ident,)).fetchone()
             if account:
-                if account['backend_id'] != backend or account['period'] != period:
+                stored_period = account['period']
+                if account['backend_id'] != backend or stored_period.removeprefix(EDITABLE_PERIOD) not in PERIODS:
+                    raise BudgetError('NWC budget binding changed')
+                if stored_period.startswith(EDITABLE_PERIOD):
+                    if stored_period != EDITABLE_PERIOD + period:
+                        conn.execute('UPDATE nwc_budget_accounts SET period=? WHERE connection_id=?',
+                                     (EDITABLE_PERIOD + period, ident))
+                elif stored_period != period:
                     raise BudgetError('NWC budget binding changed')
                 continue
             conn.execute('INSERT INTO nwc_budget_accounts VALUES (?,?,?,?)', (ident, backend, period, now))
@@ -162,6 +209,67 @@ class BudgetStore:
         with self.transaction() as conn:
             self._ensure(conn, int(time.time()))
 
+    def _date_unlimited_usage(self, conn, account, now):
+        ident, backend = account['connection_id'], account['backend_id']
+        legacy = conn.execute("SELECT spent_sat FROM nwc_budget_usage WHERE connection_id=? AND period_key=''",
+                              (ident,)).fetchone()
+        if not legacy or not legacy['spent_sat']:
+            return
+        dated = conn.execute(
+            "SELECT date(updated_at,'unixepoch') AS day,SUM(amount_sat) AS spent "
+            "FROM nwc_budget_reservations WHERE state='settled' "
+            "AND (connection_id=? OR (connection_id IS NULL AND backend_id=? AND updated_at>=?)) "
+            "GROUP BY day", (ident, backend, account['created_at']),
+        ).fetchall()
+        if any(not row['day'] for row in dated) or sum(row['spent'] for row in dated) != legacy['spent_sat']:
+            # Where legacy attribution is ambiguous, carry the recorded total
+            # from today rather than risk discarding part of the wallet debit.
+            dated = [{'day': period_key('day', now), 'spent': legacy['spent_sat']}]
+        conn.executemany('INSERT INTO nwc_budget_usage VALUES (?,?,?,?)',
+                         ((ident, backend, row['day'] + ':', row['spent']) for row in dated))
+
+    def edit_connection(self, connection_id, *, name, permissions, limits, revision, now=None):
+        from backend.nwc import edit_nwc_connection
+
+        now = int(time.time()) if now is None else now
+        with self.transaction() as conn:
+            items = self._ensure(conn, now)
+            item = next((item for item in items if item['id'] == connection_id), None)
+            if item is None:
+                raise KeyError(connection_id)
+            if item.get('settings_revision', 0) != revision:
+                raise BudgetEditConflict('NWC settings changed')
+            previous = item.get('limits') or {}
+            old_period = previous.get('budget_period') or 'none'
+            if not limits['max_payment_sat'] and previous.get('max_payment_sat'):
+                raise BudgetEditInvalid('A positive per-payment limit is required')
+            validate_payment_budget(permissions.get('pay_invoice'), limits)
+            carry = item.get('budget_carry_windows') or {}
+            if old_period != limits['budget_period']:
+                today = period_key('day', now)
+                carry = {key: through for key, through in carry.items()
+                         if _period_window(key)[1].isoformat() >= today}
+                if old_period != 'none':
+                    carry[period_key(old_period, now)] = today
+                account = conn.execute('SELECT * FROM nwc_budget_accounts WHERE connection_id=?',
+                                       (connection_id,)).fetchone()
+                if account['period'] == 'none':
+                    self._date_unlimited_usage(conn, account, now)
+                # Commit the ledger mode before replacing the JSON policy.
+                # Either policy is safe after a crash between these writes.
+                # Older binaries fail closed on the new account marker.
+                conn.execute('UPDATE nwc_budget_accounts SET period=? WHERE connection_id=?',
+                             (EDITABLE_PERIOD + old_period, connection_id))
+
+        # Legacy import is durable before a possible rename. Serialize the file
+        # replacement with reservations, settlements and budget reads.
+        with self.transaction() as conn:
+            self._ensure(conn, now)
+            edit_nwc_connection(connection_id, name=name, permissions=permissions, limits=limits,
+                                revision=revision, carry=carry)
+            conn.execute('UPDATE nwc_budget_accounts SET period=? WHERE connection_id=? AND period LIKE ?',
+                         (EDITABLE_PERIOD + limits['budget_period'], connection_id, EDITABLE_PERIOD + '%'))
+
     def recover_at_startup(self):
         # Called before any worker starts in the supported single-instance app.
         # A process interrupted between reservation and response cannot retry.
@@ -173,23 +281,64 @@ class BudgetStore:
         with self.transaction() as conn:
             conn.execute("UPDATE nwc_budget_reservations SET in_flight=0 WHERE event_id=? AND state='reserved'", (event_id,))
 
+    def _edited_spend(self, conn, item, key, now):
+        today = date.fromisoformat(period_key('day', now))
+        windows = [_period_window(key) if key else (today, today)]
+        for carried, through in (item.get('budget_carry_windows') or {}).items():
+            first, last = _period_window(carried)
+            if last >= today:
+                windows.append((first, min(last, date.fromisoformat(through))))
+        current_keys = {period_key(period, now) for period in PERIODS - {'none'}}
+        # Even the longest window and its overlapping ISO weeks are within
+        # these two calendar years. The empty legacy key has dated copies.
+        rows = conn.execute('''SELECT period_key,spent_sat FROM nwc_budget_usage
+            WHERE connection_id=? AND period_key>=?''',
+            (item['id'], f'{today.year - 1:04d}'))
+        spent = 0
+        for row in rows:
+            recorded = row['period_key']
+            day, separator, charged_window = recorded.partition(':')
+            if separator:
+                # A debit is counted once when its original window is still
+                # active OR it belongs to the currently selected window.
+                settled = date.fromisoformat(day)
+                if (charged_window and charged_window in current_keys) or any(
+                    first <= settled <= last for first, last in windows
+                ):
+                    spent += row['spent_sat']
+            elif recorded in current_keys:
+                spent += row['spent_sat']
+            else:
+                # Older aggregate rows have no per-payment day. Retain the
+                # whole total if that window overlaps the selected window.
+                first, last = _period_window(recorded)
+                if any(first <= end and start <= last for start, end in windows):
+                    spent += row['spent_sat']
+        return spent
+
     def _summary(self, conn, item, now):
         ident, backend = item['id'], item.get('backend_id', 'lnd-default')
         limits = item.get('limits') or {}
         key = period_key(limits.get('budget_period') or 'none', now)
-        spent = conn.execute('SELECT spent_sat FROM nwc_budget_usage WHERE connection_id=? AND period_key=?',
-                             (ident, key)).fetchone()
+        account = conn.execute('SELECT period FROM nwc_budget_accounts WHERE connection_id=?', (ident,)).fetchone()
+        if account and account['period'].startswith(EDITABLE_PERIOD):
+            spent = self._edited_spend(conn, item, key, now)
+        else:
+            row = conn.execute('SELECT spent_sat FROM nwc_budget_usage WHERE connection_id=? AND period_key=?',
+                               (ident, key)).fetchone()
+            spent = row['spent_sat'] if row else 0
         reserved = conn.execute('''SELECT COALESCE(SUM(amount_sat),0) FROM nwc_budget_reservations
             WHERE state='reserved' AND (connection_id=? OR (connection_id IS NULL AND backend_id=?))''',
             (ident, backend)).fetchone()[0]
-        used = (spent[0] if spent else 0) + reserved
+        used = spent + reserved
         return {'period_key': key, 'spent_sat': used, 'reserved_sat': reserved}
 
     def summary(self, item, *, now=None):
         now = int(time.time()) if now is None else now
         with self.transaction() as conn:
-            self._ensure(conn, now)
-            return self._summary(conn, item, now)
+            items = self._ensure(conn, now)
+            current = next((saved for saved in items if saved['id'] == item['id']), item)
+            return self._summary(conn, current, now)
 
     def reserve(self, matched, event_id, payment_hash, amount_sat, node_id, network, failure_baseline='unverifiable', *, now=None):
         now = int(time.time()) if now is None else now
@@ -219,8 +368,8 @@ class BudgetStore:
             if previous or history:
                 raise BudgetDuplicate('Payment already submitted; no automatic retry')
             usage = self._summary(conn, item, now)
-            limit = _integer(limits.get('budget_amount_sat') or 0)
-            if (limits.get('budget_period') or 'none') != 'none' and limit and usage['spent_sat'] + amount_sat > limit:
+            limit = periodic_limit_sat(limits)
+            if limit is not None and usage['spent_sat'] + amount_sat > limit:
                 raise BudgetExceeded('Budget exceeded, including unresolved payments from earlier periods')
             conn.execute('''INSERT INTO nwc_budget_reservations VALUES (?,?,?,?,?,?,?,?, 'reserved',?,?,?,1)''',
                 (event_id, item['id'], backend, payment_hash, amount_sat, node_id, network,
@@ -243,10 +392,21 @@ class BudgetStore:
             if state == 'settled':
                 accounts = conn.execute('''SELECT * FROM nwc_budget_accounts WHERE connection_id=? OR
                     (? IS NULL AND backend_id=?)''', (row['connection_id'], row['connection_id'], row['backend_id'])).fetchall()
+                # Editable accounts read the published JSON policy. This also
+                # covers a crash after the file replace but before the SQL commit.
+                periods = {}
+                if any(account['period'].startswith(EDITABLE_PERIOD) for account in accounts):
+                    periods = {item['id']: (item.get('limits') or {}).get('budget_period') or 'none'
+                               for item in self.connections()}
                 for account in accounts:
                     # A late success replaces its carried reservation with one
                     # debit in the resolution period. No reset or double charge.
-                    key = period_key(account['period'], now)
+                    period = account['period']
+                    if period.startswith(EDITABLE_PERIOD):
+                        current = periods.get(account['connection_id'], period.removeprefix(EDITABLE_PERIOD))
+                        key = f"{period_key('day', now)}:{period_key(current, now)}"
+                    else:
+                        key = period_key(period, now)
                     conn.execute('''INSERT INTO nwc_budget_usage VALUES (?,?,?,?)
                         ON CONFLICT(connection_id,period_key) DO UPDATE SET spent_sat=spent_sat+excluded.spent_sat''',
                         (account['connection_id'], row['backend_id'], key, row['amount_sat']))

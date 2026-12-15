@@ -5,16 +5,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "app/frontend/admin/index.html"
-VERSION = ROOT / "app/VERSION"
 
 
 class ActivityQuickRepayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.html = PAGE.read_text(encoding="utf-8")
-
-    def test_version(self):
-        self.assertEqual(VERSION.read_text().strip(), "0.4.3")
 
     def test_success_opens_and_syncs_activity(self):
         start = self.html.index("function renderSuccessOutput(")

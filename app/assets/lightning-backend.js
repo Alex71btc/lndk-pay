@@ -8,6 +8,11 @@
   };
   const cookie = () => document.cookie.split('; ').find(x => x.startsWith('csrf_token='))?.split('=')[1] || '';
   const api = async (path, payload) => {
+    const setupMutation = payload !== undefined && path.startsWith("/api/setup/lightning-backend")
+      && !path.endsWith("/test");
+    if (setupMutation && window.Bolt12SetupBackendGuard?.allow() === false) {
+      throw new Error(window.__t("setup.draft.action_blocked"));
+    }
     const response = await fetch(path, payload === undefined ? {cache: 'no-store'} : {
       method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': cookie()},
       body: JSON.stringify(payload),
@@ -23,6 +28,7 @@
       error.translationKey = localized && localized !== key ? key : null;
       throw error;
     }
+    if (setupMutation) window.Bolt12SetupBackendGuard?.changed();
     return result;
   };
   window.LightningBackend = {
@@ -59,6 +65,7 @@
   let switching = false;
   let refreshSequence = 0;
   let selectionDirty = false;
+  let openedInitialSetup = false;
   let urlDirty = false;
   const lndEnabled = () => Boolean(current?.lnd_configured && current.lnd?.enabled !== false && !current.lnd?.removed);
   const lndAvailable = () => Boolean(current?.lnd_configured || current?.lnd_access_managed);
@@ -129,6 +136,16 @@
       el.disabled = !available;
     });
     const label = available ? (phoenix ? 'Phoenixd' : 'LND') : t(current ? 'no_wallet' : 'unavailable');
+    const offline = available && (phoenix ? current.phoenixd_reachable === false : current.lnd_reachable === false);
+    const setupStatus = document.getElementById('setupBackendStatus');
+    if (setupStatus) {
+      const summary = available ? `${t('active')}: ${label}${offline ? ' · ' + t('offline') : ''}` : label;
+      if (setupStatus.textContent !== summary) setupStatus.textContent = summary;
+      if (!openedInitialSetup && choosingMode()) {
+        setupStatus.closest('details').open = true;
+        openedInitialSetup = true;
+      }
+    }
     document.querySelectorAll('[data-lightning-backend-label]').forEach(el => {
       if (el.dataset.backendSwitchOnly !== undefined) {
         el.hidden = !canSwitch();
@@ -162,7 +179,6 @@
       }
       if (!available || phoenix) identity.append(document.createTextNode(label));
       el.append(caption, identity);
-      const offline = available && (phoenix ? current.phoenixd_reachable === false : current.lnd_reachable === false);
       if (offline) {
         const status = document.createElement('span');
         status.textContent = t('offline');
@@ -494,8 +510,11 @@
         <div style="display:grid;gap:10px">
         <label for="phoenixdUrl" data-backend-text="url"></label>
         <input id="phoenixdUrl" type="url" placeholder="http://host.docker.internal:9740" autocomplete="off">
-        <label for="phoenixdPassword" data-backend-text="password"></label>
-        <input id="phoenixdPassword" type="password" autocomplete="new-password">
+        <form method="dialog" id="phoenixdCredential" autocomplete="off" style="display:contents">
+          <label for="phoenixdPassword" data-backend-text="password"></label>
+          <input id="phoenixdPassword" type="text" style="-webkit-text-security:disc" disabled
+            autocomplete="off" autocapitalize="none" spellcheck="false">
+        </form>
         <small data-backend-text="keep_password"></small>
         <div class="row"><button id="testPhoenixdBtn" type="button" data-backend-text="test"></button></div>
         </div></fieldset>
@@ -526,10 +545,17 @@
             </div>
           </form>
         </dialog>`;
+      if (!globalThis.CSS?.supports('-webkit-text-security', 'disc')) {
+        panel.querySelector('#phoenixdPassword').type = 'password';
+      }
       // Backend choice comes before domain/DNS settings on a fresh installation.
       // Keep both Save buttons independent; do not reset the selected wallet.
       const generalSetup = setup.querySelector(':scope > section.section');
-      if (generalSetup) setup.insertBefore(panel, generalSetup);
+      const backendGroup = document.getElementById('setupBackendGroup');
+      if (backendGroup) {
+        panel.querySelector('h2')?.remove();
+        backendGroup.querySelector('summary').after(panel);
+      } else if (generalSetup) setup.insertBefore(panel, generalSetup);
       else setup.append(panel);
       const result = panel.querySelector('#backendResult');
       const activityLink = panel.querySelector('#backendActivityLink');
@@ -819,7 +845,12 @@
       if (setup) {
         updateSelection();
         if (location.hash === '#lightningBackendPanel') {
-          const scrollToBackend = () => requestAnimationFrame(() => document.getElementById('lightningBackendPanel').scrollIntoView({block: 'start'}));
+          const scrollToBackend = () => requestAnimationFrame(() => {
+            const panel = document.getElementById('lightningBackendPanel');
+            const details = panel.closest('details');
+            if (details) details.open = true;
+            panel.scrollIntoView({block: 'start'});
+          });
           if (setup.hidden) {
             const observer = new MutationObserver(() => {
               if (!setup.hidden) { observer.disconnect(); scrollToBackend(); }

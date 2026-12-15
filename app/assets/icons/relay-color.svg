@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#087E9B" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+  <style>
+    @media (prefers-color-scheme: dark) { svg { stroke: #63cee4; } }
+  </style>
+  <path d="M9.0416 8.9271L6.2829 6.0448 M13.9650 8.7546L16.4340 5.7841 M15.1920 12.4874L17.9642 13.1723 M13.1250 14.9711L14.3696 17.7222 M8.7364 13.9430L5.8349 16.3169"/>
+  <circle cx="11.6" cy="11.6" r="3.6"/>
+  <circle cx="4.9" cy="4.6" r="1.9"/>
+  <circle cx="18" cy="3.9" r="2.35"/>
+  <circle cx="20.1" cy="13.7" r="2.1"/>
+  <circle cx="15.4" cy="20" r="2.4"/>
+  <circle cx="3.9" cy="17.9" r="2.4"/>
+</svg>

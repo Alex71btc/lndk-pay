@@ -6,18 +6,21 @@
   <title data-i18n="console.title">Lightning Address Manager</title>
   <meta name="theme-color" content="#0f172a" />
   <link rel="manifest" href="/pay.webmanifest" />
-  <script src="/assets/qr-dialog.js?rev=1"></script>
-  <script src="/assets/csrf-fetch.js?v=0.4.3"></script>
-  <script src="/assets/i18n/runtime.js?v=0.4.3&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.3&amp;rev=23"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.3&amp;rev=64"></script>
+  <script src="/assets/qr-dialog.js?rev=2"></script>
+  <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
+  <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
+  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=30"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=79"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
-  <script src="/assets/shared-tools.js?rev=2"></script>
+  <script src="/assets/shared-tools.js?rev=9"></script>
   <script src="/assets/shared-offer-tools.js?rev=4"></script>
   <script defer src="/assets/dnssec-notice.js?rev=1"></script>
+  <script src="/assets/setup-draft.js?rev=2"></script>
+  <script src="/assets/setup-ui.js?rev=7"></script>
+  <script src="/assets/zap-activation.js?rev=3"></script>
   <script
-    src="/pwa-install.js?v=0.4.3"
+    src="/pwa-install.js?v=0.4.5"
     data-manifest="/pay.webmanifest"
     data-label-ready="console.btn.install"
     data-label-checking="console.btn.install_checking"
@@ -319,11 +322,28 @@
       margin-top: 16px;
     }
 
-    .paymentModeLabel {
-      margin-top: 14px;
-      margin-bottom: 6px;
-      font-size: 1.05rem;
-      font-weight: 700;
+    .setupAddressGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    .setupGroup { margin:12px 0; padding:10px 12px; border:1px solid var(--border); border-radius:12px; }
+    .setupGroup > summary, #setupPrivacyForm summary { cursor:pointer; font-weight:650; }
+    #setupCard summary small { margin-inline-start:.5rem; color:var(--muted); font-weight:500; }
+    #setupSecurityGuide { color:var(--accent); }
+    .setupDomainRow { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px; align-items:center; margin:12px 0; }
+    .setupDomainRow > input, .setupDomainRow > output { grid-column:1 / -1; }
+    .setupAddressPreview, .setupDomainRow > output { display:block; min-height:1em; margin-top:4px; overflow-wrap:anywhere; }
+    .setupFullAddress { margin-block:8px; }
+    #setupBackendStatus { margin-inline-start:.55em; color:var(--muted); font-weight:400; }
+    #setupDomainImpact dl { margin-bottom:0; }
+    #setupDomainImpact dd { margin:2px 0 8px; overflow-wrap:anywhere; }
+    .setupFullAddress label { display:flex; flex-wrap:wrap; gap:.3em; align-items:center; }
+    .setupFullAddress input[type="checkbox"] { width:auto; }
+    #setupCard [aria-invalid="true"] { border-color:#ff7b72; }
+    .setupErrors { color:#ff9e96; overflow-wrap:anywhere; }
+    .setupState { margin-block:8px; }
+    #setupConflict dd { margin:4px 0 12px; overflow-wrap:anywhere; }
+    #setupCard [hidden] { display:none !important; }
+    @media (max-width:520px) {
+      .setupAddressGrid, .setupDomainRow { grid-template-columns:minmax(0,1fr); }
+      .setupGroup { padding-inline:9px; }
     }
     .paymentModeCards {
       display: grid;
@@ -331,7 +351,7 @@
       margin-top: 12px;
     }
 
-    .paymentModeCard {
+    #setupPaymentModeGroup .paymentModeCard {
       position: relative;
       display: block;
       padding: 20px 16px 20px 52px;
@@ -349,6 +369,7 @@
       position: absolute;
       left: 18px;
       top: 22px;
+      accent-color: var(--accent);
       width: auto;
       min-width: 0;
       height: auto;
@@ -356,6 +377,7 @@
       padding: 0;
       transform: scale(1.15);
     }
+    .paymentModeTitle, .paymentModeDesc, .paymentModeHint { display:block; }
     .paymentModeTitle {
       font-weight: 700;
       font-size: 1rem;
@@ -424,6 +446,17 @@
       color: var(--warn);
       border-color: rgba(255, 209, 102, .35);
       background: rgba(255, 209, 102, .08);
+    }
+
+    #zapActivationDialog { text-align: start; }
+    #zapActivationDialog dd { margin: 0 0 8px; overflow-wrap: anywhere; }
+    #zapActivationDialog output { display: block; overflow-wrap: anywhere; }
+    #zapActivationDialog .managerQrDialogControls { justify-content: flex-end; }
+    #zapActivationDialog .zapActivationOption {
+      display: flex; align-items: center; gap: 8px; margin-block: 8px; cursor: pointer;
+    }
+    #zapActivationDialog .zapActivationOption input[type="checkbox"] {
+      flex: none; width: auto; height: auto; margin: 0; padding: 0; accent-color: var(--accent);
     }
 
     .offerPreview {
@@ -722,29 +755,29 @@
     <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=15" />
     <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons" />
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
-<script defer src="/assets/payment-notifications.js?v=0.4.3-7"></script>
-  <script src="/assets/lightning-backend.js?v=0.4.3&amp;rev=22" defer></script>
+<script defer src="/assets/payment-notifications.js?v=0.4.5-7"></script>
+  <script src="/assets/lightning-backend.js?v=0.4.5&amp;rev=25" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
-  <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2">
+  <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
 </head>
 <body>
 <main class="card" id="setupCard" hidden style="position:relative;">
 
   <div class="pageHeaderTools" data-header-nav>
-    <div class="pill" data-i18n="setup.pill"></div>
+    <div class="pill" id="setupPill" data-i18n="nav.setup"></div>
     <div class="langSwitch">
       <button class="secondary headerIconAction" id="setupNavToggle" type="button" aria-expanded="false" aria-controls="setupNavPanel" data-i18n-title="nav.menu" data-i18n-aria-label="nav.menu" title="Navigation" aria-label="Navigation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-      <button class="secondary headerIconAction headerLogout" id="setupLogoutBtn" type="button" data-header-configured hidden data-i18n-title="console.btn.logout" data-i18n-aria-label="console.btn.logout" title="Logout" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg></button>
+      <button class="secondary headerIconAction headerLogout" id="setupLogoutBtn" type="button" data-setup-authenticated hidden data-i18n-title="console.btn.logout" data-i18n-aria-label="console.btn.logout" title="Logout" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg></button>
       <select data-i18n-language data-i18n-aria-label="ui.language"></select>
     </div>
     <nav id="setupNavPanel" class="headerNavPanel"
          data-i18n-aria-label="nav.menu"
          aria-label="Navigation" hidden>
       <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
-      <a data-header-configured hidden href="/pay"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n="console.btn.go_pay"></span></a>
+      <a data-setup-authenticated hidden href="/pay"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n-scope="pay" data-i18n="title.app_wallet"></span></a>
       <a data-header-configured hidden href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="nav.console"></span></a>
     </nav>
   </div>
@@ -764,6 +797,45 @@
    <div class="sub" data-i18n="setup.subtitle"></div>
 
 
+
+
+</div>
+</div>
+    <section class="section">
+      <details class="setupGroup" id="setupPasswordGroup">
+        <summary data-i18n="setup.security.password_title"></summary>
+      <form method="dialog" id="setupPasswordFields">
+      <div id="setupCurrentPasswordRow">
+      <label class="label" for="setupCurrentPassword" style="margin-top:14px;" data-i18n="setup.label.current_password"></label>
+      <input id="setupCurrentPassword" type="password" autocomplete="current-password" data-i18n-placeholder="setup.ph.current_password" />
+      </div>
+      <label class="label" for="setupPassword" style="margin-top:14px;" data-i18n="setup.label.password"></label>
+      <input id="setupPassword" type="password" autocomplete="new-password" data-i18n-placeholder="setup.ph.password" />
+      <label class="label" for="setupPasswordConfirm" style="margin-top:14px;" data-i18n="setup.label.password_confirm"></label>
+      <input id="setupPasswordConfirm" type="password" autocomplete="new-password" data-i18n-placeholder="setup.ph.password_confirm" />
+      </form>
+
+      <button id="saveSetupPasswordBtn" type="button" data-i18n="setup.label.password"></button>
+      <p class="hint" id="setupPasswordStatus" role="status"></p>
+
+      <div class="hint" style="margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:rgba(255,255,255,0.02);">
+        <div style="font-weight:700;color:var(--text);margin-bottom:6px;" data-i18n="setup.security.title"></div>
+        <div data-i18n="setup.security.text"></div>
+        <p data-i18n="setup.security.routes"></p>
+        <a
+          id="setupSecurityGuide"
+          href="https://github.com/Alex71btc/lndk-pay?tab=readme-ov-file#recommended-setup-cloudflare-access"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="setup.security.link"
+        ></a>
+      </div>
+
+      </details>
+
+      <p class="hint" id="setupPasswordFirst" data-i18n="setup.security.password_first" hidden></p>
+    <details class="setupGroup" id="setupBackendGroup" hidden>
+      <summary><span data-i18n="backend.title"></span><span id="setupBackendStatus" role="status"></span></summary>
 <div id="legacyOnionConfig">
 <div class="bolt12-onion-warning">
   <div class="bolt12-onion-warning__title" data-i18n="setup.onionWarningTitle"></div>
@@ -827,24 +899,176 @@ protocol.custom-init=39</pre>
        data-i18n="setup.nativeOnionReady"></div>
 
 </div>
+    </details>
+      <div id="setupConfigEditor" hidden>
+        <details class="setupGroup" id="setupPaymentModeGroup" open hidden>
+          <summary id="setupPaymentModeTitle" tabindex="-1"><span data-i18n="setup.paymentModeTitle"></span>
+            <small data-setup-dirty="mode" data-i18n="setup.draft.unsaved" hidden></small></summary>
+          <p class="hint" data-i18n="setup.paymentModeHint"></p>
+          <div class="paymentModeCards" role="radiogroup" aria-labelledby="setupPaymentModeTitle">
+            <label class="paymentModeCard">
+              <input type="radio" name="paymentMode" value="compatibility" checked>
+              <span class="paymentModeTitle" data-i18n="setup.paymentMode.compatibility.title"></span>
+              <span class="paymentModeDesc" data-i18n="setup.paymentMode.compatibility.desc"></span>
+              <span class="paymentModeHint" data-i18n="setup.paymentMode.compatibility.hint"></span>
+            </label>
+            <label class="paymentModeCard">
+              <input type="radio" name="paymentMode" value="privacy">
+              <span class="paymentModeTitle" data-i18n="setup.paymentMode.privacy.title"></span>
+              <span class="paymentModeDesc" data-i18n="setup.paymentMode.privacy.desc"></span>
+              <span class="paymentModeHint" data-i18n="setup.paymentMode.privacy.hint"></span>
+            </label>
+          </div>
+        </details>
+        <label class="label" for="setupBaseDomain" data-i18n="setup.label.base_domain"></label>
+        <input id="setupBaseDomain" type="text" maxlength="254" data-field="base_domain" placeholder="example.com"
+          autocapitalize="none" spellcheck="false" list="setupBaseDomainOptions"
+          aria-describedby="setupBaseHint setupBaseSuggestions setupExistingDomainsHint">
+        <datalist id="setupBaseDomainOptions"></datalist>
+        <p id="setupBaseHint" class="hint" data-i18n="setup.base_hint"></p>
+        <p id="setupExistingDomainsHint" class="hint" data-i18n="setup.domains.existing_hint" hidden></p>
+        <p id="setupBaseSuggestions" class="hint" hidden></p>
+        <div class="row">
+          <button type="button" class="secondary" id="adoptSetupDomainsBtn" data-i18n="setup.domains.adopt" disabled></button>
+          <button type="button" class="secondary" id="restoreSetupDomainsBtn" data-i18n="setup.domains.restore" disabled></button>
+        </div>
+        <p class="hint" data-setup-dirty="all" data-i18n="setup.draft.unsaved" hidden></p>
+        <div class="setupAddressGrid">
+          <div>
+            <label class="label" for="setupBolt12LocalName" data-i18n="setup.label.bolt12_address"></label>
+            <div data-address-local-row="public_bolt12_address">
+              <input id="setupBolt12LocalName" type="text" maxlength="64" data-address-local="public_bolt12_address"
+                aria-describedby="setupBolt12LocalNamePreview" data-i18n-placeholder="setup.label.local_name" autocapitalize="none" spellcheck="false">
+            </div>
+            <output id="setupBolt12LocalNamePreview" class="mono setupAddressPreview" data-effective="public_bolt12_address" aria-live="polite"></output>
+          </div>
+          <div>
+            <label class="label" for="setupLnurlLocalName" data-i18n="setup.label.lnurl_address"></label>
+            <div data-address-local-row="public_lnurl_address">
+              <input id="setupLnurlLocalName" type="text" maxlength="64" data-address-local="public_lnurl_address"
+                aria-describedby="setupLnurlLocalNamePreview" data-i18n-placeholder="setup.label.local_name" autocapitalize="none" spellcheck="false">
+            </div>
+            <output id="setupLnurlLocalNamePreview" class="mono setupAddressPreview" data-effective="public_lnurl_address" aria-live="polite"></output>
+          </div>
+        </div>
 
-</div>
-</div>
-    <section class="section">
-      <label class="label" for="setupBip353Domain" data-i18n="setup.label.bip353_base_domain"></label>
-      <input id="setupBip353Domain" type="text" autocapitalize="none" spellcheck="false"
-        aria-describedby="setupBip353DomainHint setupBip353Examples"
-        data-i18n-placeholder="setup.ph.bip353_base_domain" />
-      <div id="setupBip353DomainHint" class="hint" data-i18n="setup.bip353_domain_hint"></div>
-      <div id="setupBip353Examples" class="hint"></div>
+        <div id="setupDomainImpact" class="setupGroup" hidden>
+          <strong data-i18n="setup.domains.impact_title"></strong>
+          <dl id="setupDomainImpactValues"></dl>
+        </div>
 
-      <label class="label" for="setupBolt12Address" style="margin-top:14px;" data-i18n="setup.label.bolt12_address"></label>
-      <input id="setupBolt12Address" type="text" autocapitalize="none" spellcheck="false"
-        aria-describedby="setupBolt12AddressHint setupBip353Mismatch"
-        data-i18n-placeholder="setup.ph.bolt12_address" />
-      <div id="setupBolt12AddressHint" class="hint" data-i18n="setup.bolt12_address_hint"></div>
-      <div id="setupBip353Mismatch" class="hint" role="status" hidden style="color:#ff7b72;"></div>
-      <div class="hint" data-i18n="setup.bip353_domain_change_hint"></div>
+        <details class="setupGroup">
+          <summary><span data-i18n="setup.domains.advanced"></span>
+            <small data-setup-dirty="domains" data-i18n="setup.draft.unsaved" hidden></small></summary>
+          <p class="hint" data-i18n="setup.domains.source_hint"></p>
+          <div class="setupDomainRow" data-domain-row="bip353_base_domain">
+            <label class="label" for="setupBip353Domain" data-i18n="setup.label.bip353_base_domain"></label>
+            <select id="setupBip353DomainSource" data-domain-source="bip353_base_domain" aria-labelledby="setupBip353DomainLabel">
+              <option value="legacy" data-i18n="setup.source.legacy"></option>
+              <option value="inherited" data-i18n="setup.source.inherited"></option>
+              <option value="custom" data-i18n="setup.source.custom"></option>
+            </select>
+            <span id="setupBip353DomainLabel" hidden data-i18n="setup.label.bip353_base_domain"></span>
+            <input id="setupBip353Domain" data-field="bip353_base_domain" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+            <output class="mono" data-effective="bip353_base_domain" aria-live="polite"></output>
+          </div>
+          <div class="setupDomainRow" data-domain-row="lnurl_base_domain">
+            <label class="label" for="setupLnurlBaseDomain" data-i18n="setup.label.lnurl_base_domain"></label>
+            <select id="setupLnurlBaseDomainSource" data-domain-source="lnurl_base_domain" aria-labelledby="setupLnurlBaseDomainLabel">
+              <option value="legacy" data-i18n="setup.source.legacy"></option>
+              <option value="inherited" data-i18n="setup.source.inherited"></option>
+              <option value="custom" data-i18n="setup.source.custom"></option>
+            </select>
+            <span id="setupLnurlBaseDomainLabel" hidden data-i18n="setup.label.lnurl_base_domain"></span>
+            <input id="setupLnurlBaseDomain" data-field="lnurl_base_domain" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+            <output class="mono" data-effective="lnurl_base_domain" aria-live="polite"></output>
+          </div>
+          <div class="setupDomainRow" data-domain-row="lnurl_base_url">
+            <label class="label" for="setupLnurlBaseUrl" data-i18n="setup.label.lnurl_base_url"></label>
+            <select id="setupLnurlBaseUrlSource" data-domain-source="lnurl_base_url" aria-labelledby="setupLnurlBaseUrlLabel">
+              <option value="legacy" data-i18n="setup.source.legacy"></option>
+              <option value="inherited" data-i18n="setup.source.inherited"></option>
+              <option value="custom" data-i18n="setup.source.custom"></option>
+            </select>
+            <span id="setupLnurlBaseUrlLabel" hidden data-i18n="setup.label.lnurl_base_url"></span>
+            <input id="setupLnurlBaseUrl" data-field="lnurl_base_url" type="text" maxlength="2048" autocapitalize="none" spellcheck="false">
+            <output class="mono" data-effective="lnurl_base_url" aria-live="polite"></output>
+          </div>
+          <div class="setupDomainRow" data-domain-row="nip05_domain">
+            <label class="label" for="setupNip05Domain" data-i18n="setup.label.nip05_domain"></label>
+            <select id="setupNip05DomainSource" data-domain-source="nip05_domain" aria-labelledby="setupNip05DomainLabel">
+              <option value="legacy" data-i18n="setup.source.legacy"></option>
+              <option value="inherited" data-i18n="setup.source.inherited"></option>
+              <option value="custom" data-i18n="setup.source.custom"></option>
+            </select>
+            <span id="setupNip05DomainLabel" hidden data-i18n="setup.label.nip05_domain"></span>
+            <input id="setupNip05Domain" data-field="nip05_domain" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+            <output class="mono" data-effective="nip05_domain" aria-live="polite"></output>
+          </div>
+          <div class="setupDomainRow" data-domain-row="cloudflare_zone_name">
+            <label class="label" for="cfZoneName" data-i18n="setup.label.cf_zone_name"></label>
+            <select id="cfZoneNameSource" data-domain-source="cloudflare_zone_name" aria-labelledby="cfZoneNameLabel">
+              <option value="legacy" data-i18n="setup.source.legacy"></option>
+              <option value="inherited" data-i18n="setup.source.inherited"></option>
+              <option value="custom" data-i18n="setup.source.custom"></option>
+            </select>
+            <span id="cfZoneNameLabel" hidden data-i18n="setup.label.cf_zone_name"></span>
+            <input id="cfZoneName" data-field="cloudflare_zone_name" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+            <output class="mono" data-effective="cloudflare_zone_name" aria-live="polite"></output>
+          </div>
+          <p class="hint" data-i18n="setup.cf_zone_hint"></p>
+          <p class="hint" data-i18n="setup.domains.nip05_hint"></p>
+          <div class="setupFullAddress">
+            <label><input type="checkbox" data-address-custom="public_bolt12_address">
+              <span data-i18n="setup.address.custom_bolt12"></span></label>
+            <input id="setupBolt12Address" type="text" maxlength="320" aria-label="setup.label.bolt12_address" data-i18n-aria-label="setup.label.bolt12_address" data-address-full="public_bolt12_address" autocapitalize="none" spellcheck="false" hidden>
+          </div>
+          <div class="setupFullAddress">
+            <label><input type="checkbox" data-address-custom="public_lnurl_address">
+              <span data-i18n="setup.address.custom_lnurl"></span></label>
+            <input id="setupLnurlAddress" type="text" maxlength="320" aria-label="setup.label.lnurl_address" data-i18n-aria-label="setup.label.lnurl_address" data-address-full="public_lnurl_address" autocapitalize="none" spellcheck="false" hidden>
+          </div>
+        </details>
+
+        <details class="setupGroup">
+          <summary><span data-i18n="setup.dns.title"></span>
+            <small data-setup-dirty="dns" data-i18n="setup.draft.unsaved" hidden></small></summary>
+      <label class="label" for="setupDnsMode" style="margin-top:14px;" data-i18n="setup.label.dns_mode"></label>
+      <select id="setupDnsMode" data-field="dns_mode">
+        <option value="none" data-i18n="dns.none"></option>
+        <option value="manual" data-i18n="dns.manual"></option>
+        <option value="cloudflare" data-i18n="dns.cloudflare"></option>
+      </select>
+
+      <div id="manualDnsHint" class="hint" hidden>
+        <strong data-i18n="setup.manual_dns.title"></strong><br />
+        <span data-i18n="setup.manual_dns.line1"></span><br />
+        <span data-i18n="setup.manual_dns.schema"></span>
+        <span class="mono">name.user._bitcoin-payment.domain.tld</span><br />
+        <span data-i18n="setup.manual_dns.example"></span>
+        <span class="mono" id="manualDnsExampleName">bolt12.user._bitcoin-payment.pay.example.com</span><br />
+        <span data-i18n="setup.manual_dns.content"></span>
+        <span class="mono">"bitcoin:?lno=&lt;offer&gt;"</span><br />
+        <span data-i18n="setup.manual_dns.line2"></span>
+      </div>
+
+      <div id="cloudflareFields" class="section" hidden>
+        <label class="label" for="setupDnsZoneName" data-i18n="setup.label.cf_zone_name"></label>
+        <input id="setupDnsZoneName" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+        <label class="label" for="cfZoneId" data-i18n="setup.label.cf_zone_id"></label>
+        <input id="cfZoneId" type="text" maxlength="128" data-field="cloudflare_zone_id" data-i18n-placeholder="setup.ph.cf_zone_id">
+
+        <form method="dialog" id="cfApiTokenField" autocomplete="off">
+          <label class="label" for="cfApiToken" data-i18n="setup.label.cf_api_token"></label>
+          <input id="cfApiToken" type="text" style="-webkit-text-security:disc" disabled autocomplete="off"
+                 spellcheck="false" autocapitalize="none" data-i18n-placeholder="setup.ph.cf_api_token">
+        </form>
+        <button id="saveSetupCloudflareBtn" type="button" class="secondary" data-i18n="setup.btn.save_cf_config" disabled></button>
+        <button id="removeSetupTokenBtn" type="button" class="secondary" data-i18n="setup.security.remove_token" hidden></button>
+      </div>
+
+      <div class="hint" data-i18n="setup.cloudflare_optional_hint"></div>
+
       <aside class="hint dnssecNotice" data-dnssec-setup style="margin:10px 0;font-size:.85rem;line-height:1.45;">
         <div data-dnssec-status role="status" hidden></div>
         <details>
@@ -858,11 +1082,31 @@ protocol.custom-init=39</pre>
       <div style="margin:12px 0;">
         <label class="label" style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="setupAllowUnsignedBip353" style="width:auto;margin:0;accent-color:var(--accent);" aria-describedby="setupUnsignedBip353Hint"> <span data-i18n="setup.dnssec.allow_unsigned"></span></label>
         <div id="setupUnsignedBip353Hint" class="hint" data-i18n="setup.dnssec.allow_unsigned_hint"></div>
+        <button id="saveSetupDnssecBtn" type="button" class="secondary" data-i18n="setup.security.save_policy"></button>
       </div>
 
+          <p class="hint" id="setupDnsStatus" role="status" data-i18n="setup.dns.unchecked"></p>
+          <div class="row">
+            <button type="button" class="secondary" id="setupCheckDnsBtn" data-i18n="setup.dns.check"></button>
+            <button type="button" class="secondary" id="setupPublishDnsBtn" data-i18n="setup.dns.publish" hidden></button>
+            <button type="button" class="secondary" id="deletePreviousSetupDnsBtn" data-i18n="setup.delete_old_record.delete" hidden></button>
+          </div>
+          <button type="button" class="secondary" id="reassignSetupReceivingBtn" data-i18n="setup.security.reassign" hidden></button>
+        </details>
+
+        <details class="setupGroup">
+          <summary><span id="setupWssLabel" data-i18n="setup.label.wss"></span>
+            <small data-setup-dirty="relay" data-i18n="setup.draft.unsaved" hidden></small></summary>
+          <input id="setupPublicWss" data-field="public_wss_url" type="text" maxlength="300"
+            aria-labelledby="setupWssLabel" aria-describedby="setupWssHint"
+            autocapitalize="none" spellcheck="false">
+          <p id="setupWssHint" class="hint" data-i18n="setup.relay.hint"></p>
+        </details>
+
       <form id="setupPrivacyForm" class="setupPrivacy setupAddressSettings" hidden>
-        <details open>
-          <summary id="setupAddressSettingsTitle" data-i18n="privacy.section_title"></summary>
+        <details>
+          <summary id="setupAddressSettingsTitle"><span data-i18n="privacy.section_title"></span>
+            <small data-setup-dirty="receive" data-i18n="setup.draft.unsaved" hidden></small></summary>
         <fieldset aria-labelledby="setupAddressSettingsTitle">
           <p class="hint" data-i18n="privacy.section_hint"></p>
           <div id="setupWildcardSetting">
@@ -886,124 +1130,21 @@ protocol.custom-init=39</pre>
           <p class="hint" id="setupDirectOfferStatus" data-i18n="privacy.direct_offer_none"></p>
           <button type="button" class="secondary" id="setupCreateDirectOffer" data-i18n="privacy.direct_offer_create"></button>
           <button type="button" class="secondary" id="setupRemoveDirectOffer" data-i18n="privacy.direct_offer_remove" hidden></button>
-          <p class="hint" data-i18n="privacy.separate_save_hint"></p>
-          <button type="submit" data-i18n="privacy.save"></button>
         </fieldset>
         </details>
       </form>
 
-<div class="paymentModeLabel"
-     data-i18n="setup.paymentModeTitle"></div>
-
-<div class="hint"
-     style="margin-bottom:12px;"
-     data-i18n="setup.paymentModeHint"></div>
-
-   <div class="paymentModeCards">
-        <label class="paymentModeCard">
-          <input
-            type="radio"
-            name="paymentMode"
-            value="compatibility"
-            checked
-          />
-
-          <div class="paymentModeTitle"
-     data-i18n="setup.paymentMode.compatibility.title"></div>
-
-<div class="paymentModeDesc"
-     data-i18n="setup.paymentMode.compatibility.desc"></div>
-
-<div class="paymentModeHint"
-     data-i18n="setup.paymentMode.compatibility.hint"></div>
-        </label>
-
-        <label class="paymentModeCard">
-          <input
-            type="radio"
-            name="paymentMode"
-            value="privacy"
-          />
-
-<div class="paymentModeTitle"
-     data-i18n="setup.paymentMode.privacy.title"></div>
-
-<div class="paymentModeDesc"
-     data-i18n="setup.paymentMode.privacy.desc"></div>
-
-<div class="paymentModeHint"
-     data-i18n="setup.paymentMode.privacy.hint"></div>
-        </label>
-
-      </div>
-      <div id="lnurlSettingsBlock">
-
-        <label class="label" for="setupLnurlAddress" style="margin-top:14px;" data-i18n="setup.label.lnurl_address"></label>
-        <input id="setupLnurlAddress" type="text" data-i18n-placeholder="setup.ph.lnurl_address" />
-
-        <label class="label" for="setupLnurlBaseDomain" style="margin-top:14px;" data-i18n="setup.label.lnurl_base_domain"></label>
-        <input id="setupLnurlBaseDomain" type="text" data-i18n-placeholder="setup.ph.lnurl_base_domain" />
-        <div class="hint" data-i18n="setup.lnurl_domain_hint"></div>
-
-        <label class="label" for="setupLnurlBaseUrl" style="margin-top:14px;" data-i18n="setup.label.lnurl_base_url"></label>
-        <input id="setupLnurlBaseUrl" type="text" data-i18n-placeholder="setup.ph.lnurl_base_url" />
-
-      </div>
-
-      <label class="label" for="setupCurrentPassword" style="margin-top:14px;" data-i18n="setup.label.current_password"></label>
-      <input id="setupCurrentPassword" type="password" autocomplete="current-password" data-i18n-placeholder="setup.ph.current_password" />
-      <label class="label" for="setupPassword" style="margin-top:14px;" data-i18n="setup.label.password"></label>
-      <input id="setupPassword" type="password" data-i18n-placeholder="setup.ph.password" />
-      <label class="label" for="setupPasswordConfirm" style="margin-top:14px;" data-i18n="setup.label.password_confirm"></label>
-      <input id="setupPasswordConfirm" type="password" data-i18n-placeholder="setup.ph.password_confirm" />
-
-      <div class="hint" style="margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-radius:14px;background:rgba(255,255,255,0.02);">
-        <div style="font-weight:700;color:var(--text);margin-bottom:6px;" data-i18n="setup.security.title"></div>
-        <div data-i18n="setup.security.text"></div>
-        <p data-i18n="setup.security.routes"></p>
-        <a
-          href="https://github.com/Alex71btc/lndk-pay?tab=readme-ov-file#recommended-setup-cloudflare-access"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-i18n="setup.security.link"
-        ></a>
-      </div>
-
-      <label class="label" for="setupDnsMode" style="margin-top:14px;" data-i18n="setup.label.dns_mode"></label>
-      <select id="setupDnsMode">
-        <option value="none" data-i18n="dns.none"></option>
-        <option value="manual" data-i18n="dns.manual"></option>
-        <option value="cloudflare" data-i18n="dns.cloudflare"></option>
-      </select>
-
-      <div id="manualDnsHint" class="hint" hidden>
-        <strong data-i18n="setup.manual_dns.title"></strong><br />
-        <span data-i18n="setup.manual_dns.line1"></span><br />
-        <span data-i18n="setup.manual_dns.schema"></span>
-        <span class="mono">name.user._bitcoin-payment.domain.tld</span><br />
-        <span data-i18n="setup.manual_dns.example"></span>
-        <span class="mono" id="manualDnsExampleName">bolt12.user._bitcoin-payment.pay.example.com</span><br />
-        <span data-i18n="setup.manual_dns.content"></span>
-        <span class="mono">"bitcoin:?lno=&lt;offer&gt;"</span><br />
-        <span data-i18n="setup.manual_dns.line2"></span>
-      </div>
-
-      <div id="cloudflareFields" class="section" hidden>
-        <label class="label" data-i18n="setup.label.cf_zone_name"></label>
-        <input id="cfZoneName" type="text" data-i18n-placeholder="setup.ph.cf_zone_name">
-        <div class="hint" data-i18n="setup.cf_zone_hint"></div>
-
-        <label class="label" style="margin-top:10px;" data-i18n="setup.label.cf_zone_id"></label>
-        <input id="cfZoneId" type="text" data-i18n-placeholder="setup.ph.cf_zone_id">
-
-        <label class="label" style="margin-top:10px;" data-i18n="setup.label.cf_api_token"></label>
-        <input id="cfApiToken" type="password" data-i18n-placeholder="setup.ph.cf_api_token">
-      </div>
-
-      <div class="hint" data-i18n="setup.cloudflare_optional_hint"></div>
-
-      <div class="row">
-        <button id="saveSetupBtn" type="button" data-i18n="setup.btn.save"></button>
+        <div id="setupConflict" class="setupGroup" hidden>
+          <p data-i18n="setup.conflict.hint"></p>
+          <dl id="setupConflictValues"></dl>
+          <button type="button" class="secondary" id="rebaseSetupBtn" data-i18n="setup.conflict.keep"></button>
+        </div>
+        <p id="setupStatus" class="setupState" role="status" aria-live="polite"></p>
+        <ul id="setupErrors" class="setupErrors" aria-live="polite" hidden></ul>
+        <div class="row">
+          <button id="saveSetupBtn" type="button" data-i18n="setup.btn.save" disabled></button>
+          <button id="discardSetupBtn" type="button" class="secondary" data-i18n="setup.draft.discard" hidden></button>
+        </div>
       </div>
     </section>
     <div class="appVersion" data-app-version hidden>
@@ -1128,6 +1269,7 @@ protocol.custom-init=39</pre>
       <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
       <button type="button" id="goPayBtn"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n="console.btn.go_pay"></span></button>
       <button type="button" id="openSetupBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg><span data-i18n="nav.setup"></span></button>
+      <a href="/relay"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n-scope="pay" data-i18n="relay.title">Relay Manager</span></a>
       <hr data-header-nav-divider hidden>
       <button type="button" id="consoleNavInstall" data-header-nav-source="installBtn" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span data-i18n="console.btn.install"></span></button>
     </nav>
@@ -1159,6 +1301,49 @@ protocol.custom-init=39</pre>
     <div class="managerQrDialogControls">
       <button id="managerQrCopyBtn" type="button" class="secondary" data-i18n="console.btn.copy_content"></button>
       <button id="managerQrCloseBtn" type="button" class="secondary" data-i18n="manager.close" autofocus></button>
+    </div>
+  </dialog>
+
+  <dialog id="zapActivationDialog" class="managerQrDialog" aria-labelledby="zapActivationTitle">
+    <h2 class="managerHeading" id="zapActivationTitle" data-i18n="zap.activation.title"></h2>
+    <div id="zapActivationDetails" hidden>
+      <dl>
+        <dt data-i18n="manager.lnurl_label"></dt>
+        <dd id="zapActivationAddress" class="mono"></dd>
+        <dt data-i18n="zap.activation.wallet"></dt>
+        <dd id="zapActivationWallet"></dd>
+        <dt id="zapActivationNip05Label" data-i18n="zap.activation.nip05"></dt>
+        <dd id="zapActivationNip05"><button id="zapActivationCopyNip05" type="button" class="mono aliasAddressValue"
+              data-i18n-title="manager.click_to_copy"></button></dd>
+      </dl>
+      <p class="hint" data-i18n="zap.activation.separate"></p>
+      <div id="zapActivationChoose" hidden>
+        <label class="label" for="zapActivationIdentity" data-i18n="zap.activation.identity"></label>
+        <select id="zapActivationIdentity"></select>
+      </div>
+      <div id="zapActivationNew" hidden>
+        <label class="label" for="zapActivationPubkey" data-i18n="zap.activation.public_key"></label>
+        <input id="zapActivationPubkey" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128">
+      </div>
+      <div id="zapActivationProfile" hidden>
+        <p id="zapActivationIdentitySource" class="hint"></p>
+        <output id="zapActivationNpub" class="mono"></output>
+        <p id="zapActivationRelays" class="hint" style="overflow-wrap:anywhere"></p>
+      </div>
+      <p id="zapActivationSignerHint" class="hint" data-i18n="zap.activation.signer_hint" hidden></p>
+      <div>
+        <label class="zapActivationOption"><input id="zapActivationZapOption" type="checkbox"><span data-i18n="zap.activation.enable"></span></label>
+      </div>
+      <div>
+        <label class="zapActivationOption"><input id="zapActivationNip05Option" type="checkbox"><span data-i18n="zap.activation.enable_nip05"></span></label>
+      </div>
+      <p id="zapActivationNip05Verification" class="hint" data-i18n="zap.activation.nip05_unverified" hidden></p>
+    </div>
+    <p id="zapActivationStatus" role="status" aria-live="polite"></p>
+    <div class="managerQrDialogControls">
+      <button id="zapActivationClose" type="button" class="secondary" data-i18n="manager.close" autofocus></button>
+      <button id="zapActivationSigner" type="button" class="secondary" data-i18n="zap.activation.create_signer" hidden></button>
+      <button id="zapActivationEnable" type="button" data-i18n="zap.activation.save" hidden></button>
     </div>
   </dialog>
 
@@ -1199,6 +1384,7 @@ protocol.custom-init=39</pre>
         <div class="managerAdditionalActions">
           <button class="secondary" id="createBip353DraftBtn" data-i18n="alias.create_bip353_draft" type="button"></button>
           <button class="secondary" id="refreshAliasBtn" data-i18n="alias.refresh" type="button"></button>
+          <a class="btn secondary" id="managerPrivacySettings" href="/app?setup=1#setupPaymentModeTitle" data-i18n="manager.privacy_settings"></a>
         </div>
       </details>
     </div>
@@ -1246,6 +1432,10 @@ protocol.custom-init=39</pre>
               </div>
               <button id="fallbackAddressBox" type="button" data-i18n="ui.loading_address" class="mono standardAddressValue"
                       data-i18n-title="manager.click_to_copy" disabled></button>
+              <div id="standardZapActions" class="managerQrActions" hidden>
+                <button id="standardZapButton" type="button" class="secondary"></button>
+                <span id="standardZapStatus" class="hint"></span>
+              </div>
             </div>
             <div class="managerQrActions">
               <button class="secondary" id="copyActiveBtn" type="button" data-i18n="manager.copy" data-i18n-title="console.btn.copy_content" disabled></button>
@@ -1306,7 +1496,11 @@ protocol.custom-init=39</pre>
 
   <section class="managerToolArea" aria-labelledby="managerToolsTitle">
     <h2 class="sharedToolsHeading" id="managerToolsTitle" tabindex="-1"><span class="lightningToolsIcon" aria-hidden="true"><img src="/assets/icons/lightning-tools.svg?v=2" alt=""></span><span data-i18n="manager.tools"></span></h2>
-    <div class="managerTools">
+    <nav class="managerToolLinks" data-i18n-scope="pay" data-i18n-aria-label="nav.more_tools">
+        <a class="btn secondary btn-compact" href="/pay"><img src="/assets/icons/bolt.svg" width="16" height="16" alt=""><span data-i18n="title.app_wallet">Wallet Manager</span></a>
+        <a class="btn secondary btn-compact" href="/relay"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n="relay.title">Relay Manager</span></a>
+      </nav>
+      <div class="managerTools">
     <!-- manager-tool:all -->
     </div>
   </section>
@@ -1392,16 +1586,6 @@ function getCookie(name) {
     const invoiceBox = document.getElementById('invoiceBox');
     const setupCard = document.getElementById('setupCard');
     const payCard = document.getElementById('payCard');
-    const setupBolt12Address = document.getElementById('setupBolt12Address');
-    const setupBip353Domain = document.getElementById('setupBip353Domain');
-    const setupAllowUnsignedBip353 = document.getElementById('setupAllowUnsignedBip353');
-    const setupBip353Examples = document.getElementById('setupBip353Examples');
-    const setupBip353Mismatch = document.getElementById('setupBip353Mismatch');
-    const setupLnurlAddress = document.getElementById('setupLnurlAddress');
-    const setupLnurlBaseDomain = document.getElementById('setupLnurlBaseDomain');
-    const setupLnurlBaseUrl = document.getElementById('setupLnurlBaseUrl');
-    const setupDnsMode = document.getElementById('setupDnsMode');
-    const saveSetupBtn = document.getElementById('saveSetupBtn');
     const setupDeleteRecordModal = document.getElementById('setupDeleteRecordModal');
     const setupDeleteRecordAddress = document.getElementById('setupDeleteRecordAddress');
     const setupKeepOldRecordBtn = document.getElementById('setupKeepOldRecordBtn');
@@ -1411,18 +1595,7 @@ function getCookie(name) {
     const setupRepairRecordLaterBtn = document.getElementById('setupRepairRecordLaterBtn');
     const setupRepairRecordNowBtn = document.getElementById('setupRepairRecordNowBtn');
     const setupRepairRecordLndBtn = document.getElementById('setupRepairRecordLndBtn');
-    const manualDnsHint = document.getElementById('manualDnsHint');
-    const manualDnsExampleName = document.getElementById('manualDnsExampleName');
-    const lnurlSettingsBlock = document.getElementById('lnurlSettingsBlock');
 
-    const cloudflareFields = document.getElementById('cloudflareFields');
-    const cfZoneName = document.getElementById('cfZoneName');
-    const cfZoneId = document.getElementById('cfZoneId');
-    const cfApiToken = document.getElementById('cfApiToken');
-    const setupPassword = document.getElementById('setupPassword');
-    const setupPasswordConfirm = document.getElementById('setupPasswordConfirm');
-    const setupCurrentPassword = document.getElementById('setupCurrentPassword');
-    const paymentModeInputs = document.querySelectorAll('input[name="paymentMode"]');
 
     const aliasNameInput = document.getElementById('aliasNameInput');
     const aliasDescriptionInput = document.getElementById('aliasDescriptionInput');
@@ -1472,8 +1645,6 @@ function getCookie(name) {
     let activeQrValue = '';
     let dialogQr = null;
     let currentInvoice = '';
-    let loadedSetupBolt12Address = '';
-    let publicReceivingUnassigned = false;
     let loadedSetupDnsMode = 'none';
     let setupDeleteRecordResolver = null;
     let setupDeleteRecordPreviousFocus = null;
@@ -1711,56 +1882,6 @@ function getCookie(name) {
       payCard.hidden = false;
     }
 
-    function loadBip353SetupFields(configData) {
-      publicReceivingUnassigned = configData.public_receiving_backend_id === 'unassigned';
-      setupBolt12Address.value = configData.public_bolt12_address || '';
-      loadedSetupBolt12Address = setupBolt12Address.value.trim().toLowerCase();
-      // Existing installations need no domain change or migration step.
-      setupBip353Domain.value = configData.bip353_base_domain ||
-        (loadedSetupBolt12Address.includes('@') ? loadedSetupBolt12Address.split('@')[1] : '');
-      if (configData.dns_mode === 'none' && loadedSetupBolt12Address === 'bolt12@pay.local' &&
-          setupBip353Domain.value === 'pay.local') {
-        loadedSetupBolt12Address = '';
-        setupBolt12Address.value = '';
-        setupBip353Domain.value = '';
-      }
-      updateBip353SetupUi();
-    }
-
-    function updateBip353SetupUi(syncAddress = false) {
-      const domain = setupBip353Domain.value.trim().toLowerCase().replace(/\.$/, '');
-      if (syncAddress && domain) {
-        const name = setupBolt12Address.value.trim().split('@')[0] || 'bolt12';
-        setupBolt12Address.value = name + '@' + domain;
-      }
-      setLabel(setupBip353Examples, 'setup.bip353_domain_examples', {domain: domain || 'example.com'});
-      const address = setupBolt12Address.value.trim().toLowerCase();
-      const mismatch = Boolean(domain && address.includes('@') && address.split('@')[1] !== domain);
-      setupBip353Mismatch.hidden = !mismatch;
-      setLabel(setupBip353Mismatch, 'error.bip353_domain_mismatch', {domain});
-      setupBolt12Address.setCustomValidity?.(mismatch ? window.__t('error.bip353_domain_mismatch', {domain}) : '');
-      updateDnsModeUi();
-    }
-
-    function updateDnsModeUi() {
-      const domain = (setupBip353Domain.value || 'example.com').trim().toLowerCase().replace(/\.$/, '');
-      const bolt12Address = (setupBolt12Address.value || 'bolt12@pay.example.com').trim().toLowerCase();
-      const user = bolt12Address.includes('@') ? bolt12Address.split('@')[0] : 'bolt12';
-
-      manualDnsExampleName.textContent = `${user}.user._bitcoin-payment.${domain}`;
-      manualDnsHint.hidden = setupDnsMode.value !== 'manual';
-      cloudflareFields.hidden = setupDnsMode.value !== 'cloudflare';
-    }
-
-    function updatePaymentModeUi() {
-      const privacy =
-        document.querySelector(
-          'input[name="paymentMode"]:checked'
-        )?.value === 'privacy';
-
-      lnurlSettingsBlock.hidden = privacy;
-    }
-
     function closeSetupDeleteRecordModal(deleteOldRecord) {
       if (!setupDeleteRecordResolver) return;
 
@@ -1918,7 +2039,7 @@ function getCookie(name) {
     });
 
     async function recreatePublicBip353Record(useLnd) {
-      if (setupRepairInProgress) return;
+      if (setupRepairInProgress || !setupUi.guard()) return;
 
       const button = useLnd ? setupRepairRecordLndBtn : setupRepairRecordNowBtn;
       setupRepairInProgress = true;
@@ -1982,7 +2103,7 @@ function getCookie(name) {
     // ------------------------------------------------------------------
     // Data loading helpers
     // ------------------------------------------------------------------
-    async function loadPublicBip353Status() {
+    async function loadPublicBip353Status(showRepair) {
       const response = await fetch('/api/setup/public-bip353-status', {
         cache: 'no-store',
         credentials: 'same-origin'
@@ -1995,7 +2116,8 @@ function getCookie(name) {
         renderQrForValue(currentAddress, 'address');
       }
 
-      if (data.status === 'missing') {
+      setupUi.dnsStatus(data);
+      if (data.status === 'missing' && showRepair) {
         showSetupRepairRecordModal(data);
       } else if (data.status === 'invalid') {
         setStatus('setup.repair_record.invalid', 'warn', true);
@@ -2052,26 +2174,10 @@ function getCookie(name) {
         }
       }
 
-     let configData = {};
-
-     try {
-       const configResponse = await fetch('/api/setup/config', {
-         cache: 'no-store'
-       });
-
-       if (configResponse.ok) {
-         configData = await readJsonOrThrow(configResponse);
-        }
-      } catch (e) {
-        console.log('Setup config unavailable', e);
-      }
-      loadBip353SetupFields(configData);
-      setupAllowUnsignedBip353.checked = configData.allow_unsigned_bip353 === true;
-      if (configData.address_privacy) {
-        setPrivacyInputs(setupPrivacyForm, configData.address_privacy);
-        setupPrivacyForm.hidden = false;
-        updateDirectOfferStatus(configData.public_standard_offer || {});
-      }
+      const configData = await readJsonOrThrow(await fetch('/api/setup/config', {cache: 'no-store'}));
+      if (!configData?.revision) throw translatedError('error.load_setup');
+      setupUi.configure(configData);
+      loadedSetupDnsMode = configData.dns_mode || 'none';
       const receiving = configData.receiving_addresses || {};
       standardLnurlBinding = receiving.lnurl || {};
       currentAddress = receiving.bip353_address ?? configData.public_bolt12_address ?? '';
@@ -2084,28 +2190,7 @@ function getCookie(name) {
         renderQrForValue(standardLnurlAddress, 'standard_lnurl');
       }
       
-      const paymentMode =
-        configData.payment_mode || 'compatibility';
-
-      paymentModeInputs.forEach(el => {
-        el.checked = el.value === paymentMode;
-      });
-      updatePaymentModeUi();
-      setupLnurlAddress.value = configData.public_lnurl_address || '';
-      setupLnurlBaseDomain.value = configData.lnurl_base_domain || '';
-      setupLnurlBaseUrl.value = configData.lnurl_base_url || '';
-      setupDnsMode.value = configData.dns_mode || 'none';
-      loadedSetupDnsMode = setupDnsMode.value.trim().toLowerCase();
-      cfZoneName.value = configData.cloudflare?.zone_name || '';
-      cfZoneId.value = configData.cloudflare?.zone_id || '';
-      cfApiToken.value = '';
-      cfApiToken.dataset.i18nPlaceholder = configData.cloudflare?.api_token_set
-        ? 'setup.ph.cf_api_token_saved' : 'setup.ph.cf_api_token';
-      cfApiToken.placeholder = window.__t(cfApiToken.dataset.i18nPlaceholder);
-
-      updateDnsModeUi();
-
-      if (!statusData.configured) {
+      if (!statusData.configured || !configData.authenticated_setup) {
         showSetupCard();
         return false;
       }
@@ -2114,118 +2199,6 @@ function getCookie(name) {
       return true;
     }
 
-async function saveSetup() {
-  let requireRelogin = false;
-
-  try {
-    saveSetupBtn.disabled = true;
-    setLabel(saveSetupBtn, 'ui.saving');
-
-    const password = (setupPassword?.value || '').trim();
-    const passwordConfirm = (setupPasswordConfirm?.value || '').trim();
-
-    if (password && password !== passwordConfirm) {
-      throw translatedError('error.password_mismatch');
-    }
-
-    const nextBolt12Address = (setupBolt12Address.value || '').trim().toLowerCase();
-    const nextBip353Domain = (setupBip353Domain.value || '').trim().toLowerCase().replace(/\.$/, '');
-    const nextDnsMode = (setupDnsMode.value || 'none').trim().toLowerCase();
-    if (loadedSetupBolt12Address || nextDnsMode !== 'none' || nextBolt12Address || nextBip353Domain) {
-      if (!nextBip353Domain) throw translatedError('error.bip353_domain_required');
-      if (!nextBolt12Address.includes('@') || nextBolt12Address.split('@')[1] !== nextBip353Domain) {
-        throw translatedError('error.bip353_domain_mismatch', {domain: nextBip353Domain});
-      }
-    }
-    let deletePreviousBip353Record = false;
-
-    if (
-      loadedSetupDnsMode === 'cloudflare' &&
-      nextDnsMode === 'cloudflare' &&
-      loadedSetupBolt12Address &&
-      loadedSetupBolt12Address !== nextBolt12Address
-    ) {
-      deletePreviousBip353Record = await askDeletePreviousBip353Record(
-        loadedSetupBolt12Address
-      );
-    }
-
-    if (publicReceivingUnassigned && !window.confirm(window.__t('backend.privacy_reassign_confirm'))) return;
-    const payload = {
-      reassign_public_receiving: publicReceivingUnassigned,
-      public_bolt12_address: nextBolt12Address,
-      bip353_base_domain: nextBip353Domain,
-      allow_unsigned_bip353: setupAllowUnsignedBip353.checked === true,
-      payment_mode:
-        document.querySelector(
-          'input[name="paymentMode"]:checked'
-        )?.value || 'compatibility',
-      public_lnurl_address: (setupLnurlAddress.value || '').trim(),
-      lnurl_base_domain: (setupLnurlBaseDomain.value || '').trim().toLowerCase(),
-      lnurl_base_url: (setupLnurlBaseUrl.value || '').trim(),
-      dns_mode: nextDnsMode,
-      delete_previous_bip353_record: deletePreviousBip353Record,
-      cloudflare: {
-        zone_name: (cfZoneName.value || '').trim(),
-        zone_id: (cfZoneId.value || '').trim(),
-        api_token: (cfApiToken.value || '').trim(),
-      },
-      password: password,
-      // Changing the password requires the current one (ignored on first run).
-      current_password: password ? (setupCurrentPassword?.value || '') : ''
-    };
-
-    const response = await fetch('/api/setup/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    const data = await readJsonOrThrow(response);
-
-    if (!response.ok) {
-      throw data?.detail
-        ? new Error(data.detail)
-        : translatedError('error.setup_save_failed');
-    }
-
-    if (password) {
-      requireRelogin = true;
-
-      setStatus('toast.setup_saved_relogin', 'success');
-
-      saveSetupBtn.disabled = false;
-      setLabel(saveSetupBtn, 'btn.relogin');
-
-      saveSetupBtn.onclick = async () => {
-        try {
-          await fetch('/api/auth/logout', {
-            method: 'POST',
-            credentials: 'same-origin',
-            cache: 'no-store'
-          });
-        } catch {}
-
-        window.location.href = '/pay-login?next=%2Fapp%3Fsetup%3D1';
-      };
-
-      return;
-    }
-
-    setStatus('toast.setup_saved');
-    window.location.reload();
-
-  } catch (error) {
-    setStatus('toast.setup_error_prefix_detail', 'error', true, {detail: errorDetail(error)});
-
-  } finally {
-    if (!requireRelogin) {
-      saveSetupBtn.disabled = false;
-      setLabel(saveSetupBtn, 'setup.btn.save');
-      saveSetupBtn.onclick = saveSetup;
-    }
-  }
-}
     function showStandardAddresses(bip353Wallet, sameReceivingWallet = false) {
       setValueOrLabel(addressBox, currentAddress, 'state.no_address');
       addressBox.disabled = !currentAddress;
@@ -2246,6 +2219,11 @@ async function saveSetup() {
       if (group) renderWalletBadge(shared, bip353Wallet);
       if (!bip353.hidden) renderWalletBadge(bip353, bip353Wallet);
       if (!lnurl.hidden) renderWalletBadge(lnurl, lnurlWallet, lnurlAvailable);
+      const zaps = matching ? standardLnurlBinding.zap_status : null;
+      document.getElementById('standardZapActions').hidden = !zaps;
+      if (zaps) zapActivation.bind(document.getElementById('standardZapButton'),
+        document.getElementById('standardZapStatus'), standardLnurlAddress, zaps,
+        status => { standardLnurlBinding.zap_status = status; });
     }
 
     async function loadPublicInfo() {
@@ -2410,13 +2388,20 @@ function renderAliasList(items) {
       } else {
         setLabel(button, key);
       }
-      button.addEventListener('click', handler);
+      if (handler) button.addEventListener('click', handler);
       (danger ? card.querySelector('.aliasDestructiveActions') : secondary ? moreActions : actions).appendChild(button);
       return button;
     }
     if (usableLnurl) {
       addAction('list.lightning_qr', () => showAliasAddressQr(item.name, lightningAddress), {icon:'qr'});
       addAction('list.copy_lightning', () => copyAliasAddress(lightningAddress), {icon:'copy'});
+      if (item.zap_status) {
+        const zapStatus = document.createElement('span');
+        zapStatus.className = 'hint';
+        const zapButton = addAction('zap.activation.enable');
+        actions.appendChild(zapStatus);
+        zapActivation.bind(zapButton, zapStatus, lightningAddress, item.zap_status);
+      }
     }
     if (bip353Address) {
       addAction('list.bip353_qr', () => showAliasAddressQr(item.name, bip353Address, 'bip353_address'), {icon:'qr'});
@@ -2468,20 +2453,12 @@ function renderAliasList(items) {
   window.applyTranslations(aliasList);
 }
 
-    function setPrivacyInputs(form, settings) {
-      for (const input of form.querySelectorAll('input[type="checkbox"]')) {
-        input.checked = settings[input.name] === true;
-      }
-    }
-
     async function saveAddressPrivacy(endpoint, settings) {
-      const response = await fetch(endpoint, {
+      return readJsonOrThrow(await fetch(endpoint, {
         method: 'PATCH',
-        headers: {'Content-Type':'application/json', 'X-CSRF-Token':getCookie('csrf_token') || ''},
-        body: JSON.stringify(settings),
-      });
-      if (!response.ok) throw translatedError('privacy.save_failed');
-      return readJsonOrThrow(response);
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': getCookie('csrf_token') || ''},
+        body: JSON.stringify(settings)
+      }));
     }
 
     const setupPrivacyForm = document.getElementById('setupPrivacyForm');
@@ -2496,7 +2473,7 @@ function renderAliasList(items) {
     }
     async function changeDirectOffer(action) {
       const section = setupPrivacyForm.querySelector('fieldset');
-      if (section.disabled) return;
+      if (section.disabled || !setupUi.guard()) return;
       const backendId = window.LightningBackend?.id;
       if (action === 'create' && !backendId) {
         setStatus('backend.unavailable', 'error');
@@ -2507,37 +2484,28 @@ function renderAliasList(items) {
       try {
         const response = await fetch('/api/receive/standard/direct-offer', {
           method: 'POST',
-          headers: {'Content-Type':'application/json', 'X-CSRF-Token':getCookie('csrf_token') || ''},
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': getCookie('csrf_token') || '',
+            'X-Setup-Revision': setupUi.revision() || ''
+          },
           body: JSON.stringify({action, backend_id: backendId || null}),
         });
-        if (!response.ok) throw translatedError('privacy.direct_offer_failed');
+        if (response.status === 409) {
+          const data = await response.clone().json().catch(() => ({}));
+          if (data.detail === "Configuration changed. Reload Setup before saving.") await setupUi.refresh();
+        }
         updateDirectOfferStatus(await readJsonOrThrow(response));
+        await setupUi.refresh();
         setStatus('privacy.saved');
-      } catch {
-        setStatus('privacy.direct_offer_failed', 'error');
+      } catch (error) {
+        setStatus('toast.setup_error_prefix_detail', 'error', true, {detail: errorDetail(error)});
       } finally {
         section.disabled = false;
       }
     }
     setupCreateDirectOffer.addEventListener('click', () => changeDirectOffer('create'));
     setupRemoveDirectOffer.addEventListener('click', () => changeDirectOffer('remove'));
-    setupPrivacyForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const section = setupPrivacyForm.querySelector('fieldset');
-      if (section.disabled) return;
-      const settings = Object.fromEntries(Array.from(setupPrivacyForm.querySelectorAll('input[type="checkbox"]'),
-        input => [input.name, input.checked]));
-      section.disabled = true;
-      try {
-        setPrivacyInputs(setupPrivacyForm, await saveAddressPrivacy('/api/address-privacy', settings));
-        setStatus('privacy.saved');
-      } catch {
-        setStatus('privacy.save_failed', 'error');
-      } finally {
-        section.disabled = false;
-      }
-    });
-
     async function loadAliases() {
       try {
         const response = await fetch('/api/alias', { cache: 'no-store' });
@@ -3261,15 +3229,20 @@ logoutBtn?.addEventListener('click', async () => {
   window.location.href = '/pay-login';
 });
 
-    saveSetupBtn.addEventListener('click', saveSetup);
-    paymentModeInputs.forEach(el => {
-      el.addEventListener('change', updatePaymentModeUi);
+    const zapActivation = Bolt12ZapActivation.connect({setLabel, readJsonOrThrow});
+    const setupUi = Bolt12SetupUi.connect({
+      setLabel, getCookie, onDirectOffer: updateDirectOfferStatus,
+      onDns: showSetupRepairRecordModal, confirmDelete: askDeletePreviousBip353Record,
+      onSaved(config, {checkDns = true} = {}) {
+        loadedSetupDnsMode = config.dns_mode || 'none';
+        document.querySelectorAll('[data-header-configured]').forEach(element => { element.hidden = false; });
+        if (checkDns && config.dns_mode === 'cloudflare') void setupUi.checkDns();
+      }
     });
-    setupDnsMode.addEventListener('change', updateDnsModeUi);
-    setupLnurlBaseDomain.addEventListener('input', updateDnsModeUi);
-    setupBolt12Address.addEventListener('input', () => { updateBip353SetupUi(); window.Bolt12DnssecNotice?.clearSetup(); });
-    setupBip353Domain.addEventListener('input', () => { updateBip353SetupUi(true); window.Bolt12DnssecNotice?.clearSetup(); });
-    window.addEventListener('i18n:language-changed', () => updateBip353SetupUi());
+    window.Bolt12SetupBackendGuard = {
+      allow: () => setupCard.hidden || setupUi.guard(),
+      changed: () => { if (!setupCard.hidden) void setupUi.refresh(); }
+    };
     createInvoiceBtn.addEventListener('click', createInvoice);
     showInvoiceQrBtn.addEventListener('click', showInvoiceQr);
     copyInvoiceBtn.addEventListener('click', copyInvoice);
@@ -3322,6 +3295,17 @@ logoutBtn?.addEventListener('click', async () => {
         document.querySelectorAll('[data-header-configured]')
           .forEach(element => { element.hidden = !configured; });
 
+        if (forceSetup && window.location.hash === '#setupPaymentModeTitle') {
+          showSetupCard();
+          if (!document.getElementById('setupPaymentModeGroup').hidden) {
+            const heading = document.getElementById('setupPaymentModeTitle');
+            heading.closest('details').open = true;
+            heading.focus({preventScroll: true});
+            heading.scrollIntoView({block: 'start'});
+          }
+          return;
+        }
+
         const managerReady = configured && !forceSetup ? loadAliases().then(() => {
           if (window.location.hash === '#aliasManagerTitle') {
             document.getElementById('aliasManagerTitle').scrollIntoView({block:'start'});
@@ -3330,7 +3314,7 @@ logoutBtn?.addEventListener('click', async () => {
         let bip353Status = null;
 
         if (configured) {
-          bip353Status = await loadPublicBip353Status().catch(error => {
+          bip353Status = await loadPublicBip353Status(!forceSetup).catch(error => {
             console.warn('Standard BIP353 check failed:', error);
             return null;
           });

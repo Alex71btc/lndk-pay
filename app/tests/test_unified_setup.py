@@ -1,0 +1,413 @@
+"""WP4c.2a uses synthetic config only and rejects network side effects."""
+
+import asyncio
+import copy
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from fastapi import HTTPException
+
+from backend import app as backend, config
+
+
+class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file = self.root / "config.json"
+        self.enterContext(patch.object(config, "CONFIG_PATH", self.file))
+        self.enterContext(patch.multiple(
+            backend, APP_DATA_DIR=self.root, DB_PATH=self.root / "wallet.db",
+            PAY_UI_PASSWORD="", PAY_SESSIONS={}, NWC_SESSIONS={},
+            LNURL_BASE_DOMAIN="", LNURL_BASE_URL="",
+            PUBLIC_BIP353_ADDRESS="", PUBLIC_LNURL_ADDRESS="",
+        ))
+        self.enterContext(patch.dict(backend.os.environ, {"BIP353_BASE_DOMAIN": ""}))
+        backend.init_db()
+        for name in ("_load_standard_txt", "_create_bound_offer", "_publish_standard_txt",
+                     "_cloudflare_upsert_txt_record", "_cloudflare_delete_txt_record",
+                     "_cloudflare_lookup_txt_records"):
+            self.enterContext(patch.object(backend, name, AsyncMock(side_effect=AssertionError(name))))
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=backend.app), base_url="https://setup.invalid",
+        ))
+        self.headers = {}
+
+    async def login(self):
+        config.initialize_ui_password("synthetic-setup-password")
+        response = await self.client.post("/api/auth/login", json={"password": "synthetic-setup-password"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.headers = {"X-CSRF-Token": self.client.cookies["csrf_token"]}
+
+    async def view(self):
+        response = await self.client.get("/api/setup/config")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    async def change(self, **fields):
+        if "revision" not in fields:
+            fields["revision"] = (await self.view())["revision"]
+        return await self.client.patch("/api/setup/config", json=fields, headers=self.headers)
+
+    async def test_old_fields_and_environment_keep_their_precedence(self):
+        config.save_config({
+            "public_bolt12_address": "merchant@example.com",
+            "public_lnurl_address": "name@old.example.com",
+            "lnurl_base_domain": "example.com",
+            "cloudflare": {"zone_name": "example.com", "zone_id": "original", "api_token": "fixture-token"},
+            "identity_map": {"name": {"pubkey": "fixture"}},
+            "public_receiving_backend_id": "lnd-default",
+        })
+        await self.login()
+        with patch.object(backend, "LNURL_BASE_URL", "https://proxy.example.net/legacy"):
+            result = await self.change(base_domain="example.com")
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(all(source == "custom" for source in result.json()["domain_sources"].values()))
+            self.assertEqual(backend.get_lnurl_base_url(), "https://proxy.example.net/legacy")
+        saved = config.load_config()
+        self.assertEqual(saved["lnurl_base_url"], "")
+        self.assertEqual(saved["public_bolt12_address"], "merchant@example.com")
+        self.assertEqual(saved["public_lnurl_address"], "name@old.example.com")
+        self.assertEqual(saved["cloudflare"]["api_token"], "fixture-token")
+        self.assertEqual(saved["identity_map"], {"name": {"pubkey": "fixture"}})
+        self.assertEqual(saved["public_receiving_backend_id"], "lnd-default")
+
+    async def test_guided_defaults_and_overrides_are_saved_together(self):
+        await self.login()
+        with patch.object(config, "_write_config", wraps=config._write_config) as write:
+            result = await self.change(base_domain="Pay.Example.COM.", dns_mode="cloudflare",
+                cloudflare={"zone_name": "example.com"}, address_privacy={"lnurl_wildcard": True})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(write.call_count, 1)
+        data = result.json()
+        self.assertEqual(data["effective_domains"], {
+            "bip353_base_domain": "pay.example.com", "lnurl_base_domain": "pay.example.com",
+            "lnurl_base_url": "https://pay.example.com", "cloudflare_zone_name": "example.com",
+            "nip05_domain": "pay.example.com",
+        })
+        self.assertEqual(data["domain_sources"]["cloudflare_zone_name"], "custom")
+        self.assertEqual(data["public_bolt12_address"], "bolt12@pay.example.com")
+        self.assertEqual(data["public_lnurl_address"], "lnurl@pay.example.com")
+        self.assertTrue(data["address_privacy"]["lnurl_wildcard"])
+
+        failure = await self.change(domain_sources={"lnurl_base_domain": "custom"},
+                                    lnurl_base_domain="ln.example.net")
+        self.assertEqual(failure.status_code, 409)
+        updated = await self.change(confirm_public_address_change=True,
+            domain_sources={"lnurl_base_domain": "custom"}, lnurl_base_domain="ln.example.net")
+        self.assertEqual(updated.json()["effective_domains"]["lnurl_base_url"], "https://ln.example.net")
+        result = await self.change(confirm_public_address_change=True,
+            domain_sources={"lnurl_base_url": "custom"}, lnurl_base_url="https://other.example.net:8443/path")
+        self.assertEqual(result.status_code, 200, result.text)
+        result = await self.change(confirm_public_address_change=True, lnurl_base_domain="new.example.net")
+        self.assertEqual(result.json()["effective_domains"]["lnurl_base_url"], "https://other.example.net:8443/path")
+
+    async def test_errors_are_atomic_and_revision_sees_other_writers(self):
+        await self.login()
+        await self.change(base_domain="example.com")
+        before = self.file.read_bytes()
+        for fields in (
+            {"payment_mode": "privacy", "base_domain": "https://bad.example.com"},
+            {"dns_mode": "cloudflare", "domain_sources": {"cloudflare_zone_name": "custom"},
+             "cloudflare": {"zone_name": "unrelated.example.net"}},
+            {"base_domain": None},
+            {"public_wss_url": "https://relay.example.com", "payment_mode": "privacy"},
+            {"cloudflare": {"api_token": "fixture-must-not-echo"}},
+        ):
+            result = await self.change(**fields)
+            self.assertIn(result.status_code, (400, 422), result.text)
+            self.assertEqual(self.file.read_bytes(), before)
+            self.assertNotIn("fixture-must-not-echo", result.text)
+
+        snapshot = (await self.view())["revision"]
+        backend._save_local_relay_fields({backend.RELAY_PUBLIC_URL_KEY: "wss://old.example.com/"})
+        result = await self.change(revision=snapshot, payment_mode="privacy")
+        self.assertEqual(result.status_code, 409)
+        revision = (await self.view())["revision"]
+        original = backend.save_config
+
+        def concurrent(cfg, **kwargs):
+            config.mutate_runtime_config(lambda latest: latest.update(
+                {backend.RELAY_PUBLIC_URL_KEY: "wss://new.example.com/"}) or True)
+            return original(cfg, **kwargs)
+
+        with patch.object(backend, "save_config", side_effect=concurrent):
+            result = await self.change(revision=revision, payment_mode="privacy")
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(config.load_config()["payment_mode"], "compatibility")
+        self.assertEqual(config.load_config()[backend.RELAY_PUBLIC_URL_KEY], "wss://new.example.com/")
+
+    async def test_correct_saved_cloudflare_zone_without_dns_writes(self):
+        await self.login()
+        initial = await self.change(base_domain="pay.example.com", dns_mode="cloudflare",
+                                    cloudflare={"zone_id": "fixture-zone"})
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertEqual(initial.json()["cloudflare"]["zone_name"], "pay.example.com")
+        saved = await self.client.post("/api/setup/cloudflare-token", json={
+            "revision": initial.json()["revision"], "api_token": "fixture-token",
+        }, headers=self.headers)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        publication = [{"record_id": "fixture-record", "zone_id": "fixture-zone",
+                        "dns_name": "bolt12.user._bitcoin-payment.pay.example.com"}]
+        config.mutate_runtime_config(lambda cfg: cfg.update(bip353_publications=publication) or True)
+
+        for source, fields, expected in (
+            ("custom", {"cloudflare": {"zone_name": "example.com"}}, "example.com"),
+            ("inherited", {}, "pay.example.com"),
+        ):
+            response = await self.change(domain_sources={"cloudflare_zone_name": source}, **fields)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["cloudflare"]["zone_name"], expected)
+            cfg = config.load_config()
+            self.assertEqual(cfg["cloudflare"]["zone_id"], "fixture-zone")
+            self.assertEqual(cfg["cloudflare"]["api_token"], "fixture-token")
+            self.assertEqual(cfg["bip353_publications"], publication)
+
+    async def test_cloudflare_setup_commits_configuration_and_token_together(self):
+        await self.login()
+        initial = await self.change(base_domain="pay.example.com")
+        self.assertEqual(initial.status_code, 200, initial.text)
+        revision = initial.json()["revision"]
+        old = config.load_config()
+        token = "fixture-new-token"
+        with patch.object(config, "_write_config", wraps=config._write_config) as write:
+            saved = await self.change(
+                revision=revision, dns_mode="cloudflare", cloudflare={"zone_id": "new-zone", "zone_name": "example.com"},
+                domain_sources={"cloudflare_zone_name": "custom"}, cloudflare_api_token=token,
+            )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(write.call_count, 1)
+        self.assertNotIn(token, saved.text)
+        self.assertNotIn(token, str(await self.view()))
+        self.assertTrue(saved.json()["cloudflare"]["api_token_set"])
+        self.assertNotEqual(saved.json()["revision"], revision)
+        new = config.load_config()
+        self.assertEqual(new["cloudflare"]["api_token"], token)
+        self.assertEqual(new["cloudflare"]["zone_id"], "new-zone")
+        self.assertEqual(new["cloudflare"]["zone_name"], "example.com")
+        self.assertEqual({key for key, value in new.items() if old.get(key) != value},
+                         {"dns_mode", "cloudflare", "setup_domains"})
+
+        zone_id_only = await self.change(cloudflare={"zone_id": "another-zone"}, cloudflare_api_token="  ")
+        self.assertEqual(zone_id_only.status_code, 200, zone_id_only.text)
+        self.assertEqual(zone_id_only.json()["cloudflare"]["zone_id"], "another-zone")
+        self.assertEqual(zone_id_only.json()["cloudflare"]["zone_name"], "example.com")
+        self.assertEqual(config.load_config()["cloudflare"]["api_token"], token)
+        removed = await self.client.post("/api/setup/cloudflare-token", headers=self.headers, json={
+            "revision": zone_id_only.json()["revision"], "api_token": None,
+        })
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertFalse(removed.json()["cloudflare"]["api_token_set"])
+        self.assertEqual(removed.json()["cloudflare"]["zone_id"], "another-zone")
+
+    async def test_cloudflare_setup_rejects_invalid_or_stale_token_updates_without_writes(self):
+        await self.login()
+        initial = await self.change(base_domain="pay.example.com", dns_mode="cloudflare")
+        self.assertEqual(initial.status_code, 200, initial.text)
+        before = self.file.read_bytes()
+        revision = initial.json()["revision"]
+        token = "fixture-must-not-echo"
+        for expected, fields in (
+            (409, {"revision": "0" * 64}),
+            (400, {"cloudflare": {"zone_id": "invalid zone"}}),
+            (400, {"cloudflare": {"zone_name": "other.example.net"},
+                   "domain_sources": {"cloudflare_zone_name": "custom"}}),
+            (422, {"dns_mode": "none"}),
+            (422, {"cloudflare_api_token": token * 300}),
+        ):
+            response = await self.change(**({"revision": revision, "cloudflare_api_token": token} | fields))
+            self.assertEqual(response.status_code, expected, response.text)
+            self.assertNotIn(token, response.text)
+            self.assertEqual(self.file.read_bytes(), before)
+
+        response = await self.client.patch("/api/setup/config", json={"revision": revision, "cloudflare_api_token": token})
+        self.assertEqual(response.status_code, 403)
+        await self.client.post("/api/auth/logout", headers=self.headers)
+        response = await self.client.patch("/api/setup/config", json={"revision": revision, "cloudflare_api_token": token})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    async def test_missing_lndk_certificate_stops_offer_before_cli(self):
+        with patch.object(backend, "LNDK_CERT_PATH", str(self.root / "missing.pem")), \
+             patch.object(backend, "_run_command_retry") as run:
+            with self.assertRaises(HTTPException) as failure:
+                backend._create_offer_internal(backend.OfferRequest(description="fixture"))
+        self.assertEqual(failure.exception.status_code, 503)
+        self.assertEqual(failure.exception.detail, {"code": backend.LNDK_OFFER_CERT_ERROR})
+        run.assert_not_called()
+
+        with patch.object(backend, "_available_receiving_backends", return_value=[{"id": "lnd-default"}]), \
+             patch.object(backend.lightning_backends, "bound", return_value=None), \
+             patch.object(backend, "_lnd_getinfo", AsyncMock()), \
+             patch.object(backend, "_lnd_node_id"), \
+             patch.object(backend, "_create_bound_offer", AsyncMock(side_effect=failure.exception)):
+            with self.assertRaises(HTTPException) as publication_failure:
+                await backend._standard_offer_for_backend({}, "bolt12@example.com", "lnd-default")
+        self.assertIs(publication_failure.exception, failure.exception)
+
+    async def test_setup_wss_shares_relay_field_and_preserves_selection(self):
+        config.save_config({
+            backend.RELAY_ENABLED_KEY: False, backend.RELAY_USE_PUBLIC_ADDRESS_KEY: False,
+            backend.RELAY_CLIENT_URL_KEY: "ws://localhost:8787/", "nwc_fixture": {"paired": True},
+        })
+        await self.login()
+        relay = self.enterContext(patch.object(backend.app.state, "local_nwc_relay",
+            backend.LocalNwcRelay(config.load_config(), lambda: []), create=True))
+        self.enterContext(patch.object(backend.app.state, "relay_control_lock", asyncio.Lock(), create=True))
+        relay_revision = backend._setup_revision(config.load_config())
+        result = await self.change(public_wss_url="wss://relay.example.com/")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(relay.public_wss_url, "wss://relay.example.com/")
+        self.assertFalse(relay.enabled)
+        self.assertFalse(relay.use_public_address)
+        cfg = config.load_config()
+        self.assertEqual(cfg[backend.RELAY_CLIENT_URL_KEY], "ws://localhost:8787/")
+        self.assertEqual(cfg["nwc_fixture"], {"paired": True})
+        stale = await self.client.put("/api/admin/relay/address", json={
+            "public_wss_url": "wss://old.example.com/", "use_public_address": False,
+            "revision": relay_revision,
+        }, headers=self.headers)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(relay.public_wss_url, "wss://relay.example.com/")
+        result = await self.change(public_wss_url=None)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIsNone(relay.public_wss_url)
+
+    async def test_disabled_notifications_do_not_require_setup_wss(self):
+        config.save_config({backend.RELAY_ENABLED_KEY: False,
+                            backend.RELAY_USE_PUBLIC_ADDRESS_KEY: False,
+                            backend.zap_notifications.POLICY_KEY: {"mode": "disabled"}})
+        await self.login()
+        relay = self.enterContext(patch.object(backend.app.state, "local_nwc_relay",
+            backend.LocalNwcRelay(config.load_config(), lambda: []), create=True))
+        self.enterContext(patch.object(backend.app.state, "relay_control_lock", asyncio.Lock(), create=True))
+        result = await self.change(public_wss_url="wss://relay.example.com/")
+        self.assertEqual(result.status_code, 200, result.text)
+        result = await self.change(public_wss_url=None)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIsNone(relay.public_wss_url)
+        self.assertEqual(config.load_config()[backend.zap_notifications.POLICY_KEY], {"mode": "disabled"})
+
+    async def test_auth_csrf_bootstrap_and_pending_cleanup(self):
+        revision = (await self.view())["revision"]
+        endpoint = "/api/setup/config"
+        result = await self.client.patch(endpoint, json={"revision": revision, "base_domain": "example.com"})
+        self.assertEqual(result.status_code, 403)
+        result = await self.client.post("/api/setup/password", json={
+            "revision": revision, "password": "synthetic-setup-password",
+        }, headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual((await self.client.post("/api/setup/password", json={
+            "revision": revision, "password": "synthetic-setup-password",
+        })).status_code, 200)
+        self.assertEqual((await self.client.patch(endpoint, json={"revision": revision})).status_code, 401)
+        await self.login()
+        revision = (await self.view())["revision"]
+        self.assertEqual((await self.client.patch(endpoint, json={"revision": revision})).status_code, 403)
+        before = self.file.read_bytes()
+        with patch.object(backend, "_privacy_store") as store:
+            store.return_value.pending.return_value = True
+            response = await self.change(payment_mode="privacy")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    async def test_legacy_post_saves_without_dns_even_with_valid_credentials(self):
+        await self.login()
+        token_result = await self.client.post("/api/setup/cloudflare-token", json={
+            "revision": (await self.view())["revision"], "api_token": "fixture-token",
+        }, headers=self.headers)
+        self.assertEqual(token_result.status_code, 200, token_result.text)
+        response = await self.client.post("/api/setup/config", json={
+            "dns_mode": "cloudflare", "public_bolt12_address": "merchant@example.com",
+            "cloudflare": {"zone_name": "example.com", "zone_id": "fixture-zone"},
+            "revision": token_result.json()["revision"],
+        }, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        cfg = config.load_config()
+        self.assertEqual(cfg["cloudflare"]["api_token"], "fixture-token")
+        self.assertNotIn("bip353_publications", cfg)
+        self.assertNotIn("fixture-token", response.text)
+        before = copy.deepcopy(cfg)
+        response = await self.client.post("/api/setup/config", json={
+            "delete_previous_bip353_record": True, "payment_mode": "privacy",
+        }, headers=self.headers)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(config.load_config(), before)
+
+
+    async def test_previous_dns_removal_requires_confirmed_current_publication(self):
+        config.save_config({
+            "dns_mode": "cloudflare", "public_bolt12_address": "current@example.com",
+            "cloudflare": {"zone_name": "example.com", "zone_id": "test", "api_token": "fixture-token"},
+            "bip353_publications": [{
+                "dns_name": "old.user._bitcoin-payment.example.com",
+                "offer": "lno1old", "backend_id": "lnd-default", "zone_id": "test",
+            }],
+        })
+        await self.login()
+        endpoint = "/api/setup/previous-bip353-record/delete"
+        action = {"address": "old@example.com", "revision": (await self.view())["revision"]}
+        before = await self.client.post(endpoint, json=action, headers=self.headers)
+        self.assertEqual(before.status_code, 409)
+
+        cfg = config.load_config()
+        cfg["bip353_publications"].append({
+            "dns_name": "current.user._bitcoin-payment.example.com",
+            "offer": "lno1current", "backend_id": "lnd-default", "zone_id": "test",
+        })
+        config.save_config(cfg)
+        state = await self.view()
+        self.assertEqual(state["previous_bip353_address"], "old@example.com")
+        action["revision"] = state["revision"]
+        with (patch.object(backend, "_known_offer_backend_id", return_value="lnd-default"),
+              patch.object(backend, "_load_standard_txt", AsyncMock(return_value=([], "lno1other"))) as lookup,
+              patch.object(backend, "_cloudflare_delete_txt_record",
+                           AsyncMock(return_value={"deleted_record_ids": ["synthetic"]})) as delete):
+            mismatch = await self.client.post(endpoint, json=action, headers=self.headers)
+            self.assertEqual(mismatch.status_code, 409)
+            delete.assert_not_awaited()
+            lookup.return_value = ([], "lno1current")
+            removed = await self.client.post(endpoint, json=action, headers=self.headers)
+            self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertTrue(removed.json()["deleted"])
+            self.assertEqual(delete.await_args.kwargs["expected_offers"], {"lno1old"})
+            self.assertTrue(delete.await_args.kwargs["recheck"])
+
+    async def test_setup_ui_contract_reports_field_errors_and_requires_an_address_confirmation(self):
+        await self.login()
+        fresh = await self.view()
+        self.assertTrue(fresh["guided_defaults"])
+        self.assertTrue(fresh["authenticated_setup"])
+        self.assertFalse(fresh["cloudflare"]["api_token_set"])
+        first = await self.change(base_domain="wallet.example.com", public_lnurl_address="tips@wallet.example.com",
+                                  address_privacy={"lnurl_wildcard": True})
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["domain_overrides"]["lnurl_base_url"], "https://wallet.example.com")
+        self.assertEqual(first.json()["effective_addresses"]["public_lnurl_address"], "tips@wallet.example.com")
+
+        before = self.file.read_bytes()
+        denied = await self.change(base_domain="renamed.example.net", public_wss_url="wss://relay.example.net/")
+        self.assertEqual(denied.json()["detail"]["code"], "setup.confirm_public_address_change")
+        invalid = await self.change(base_domain="https://invalid.example.com")
+        self.assertEqual(invalid.json()["detail"]["field"], "base_domain")
+        self.assertEqual(self.file.read_bytes(), before)
+        applied = await self.change(base_domain="renamed.example.net", confirm_public_address_change=True)
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.assertTrue(applied.json()["address_privacy"]["lnurl_wildcard"])
+        stale = await self.change(revision=fresh["revision"], public_wss_url="wss://relay.example.net/")
+        self.assertEqual(stale.json()["detail"]["code"], "setup.revision_conflict")
+
+    async def test_individual_lnurl_settings_can_be_configured_before_any_base_domain(self):
+        await self.login()
+        saved = await self.change(domain_sources={"lnurl_base_domain": "custom", "lnurl_base_url": "custom"},
+                                  lnurl_base_domain="receive.example.com", lnurl_base_url="https://proxy.example.net",
+                                  public_lnurl_address="tips@receive.example.com")
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIsNone(saved.json()["base_domain"])
+        self.assertEqual(saved.json()["domain_sources"]["lnurl_base_url"], "custom")
+        adopted = await self.change(base_domain="other.example.com")
+        self.assertEqual(adopted.status_code, 200, adopted.text)
+        self.assertEqual(adopted.json()["effective_domains"]["lnurl_base_url"], "https://proxy.example.net")
+        self.assertEqual(adopted.json()["public_lnurl_address"], "tips@receive.example.com")

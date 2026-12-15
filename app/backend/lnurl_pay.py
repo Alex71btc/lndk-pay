@@ -5,8 +5,8 @@ import time
 
 from bech32 import CHARSET, bech32_decode
 from bolt11 import decode
-from coincurve.ecdsa import deserialize_compact, signature_normalize
 
+from backend.bolt11_signatures import verify_invoice_signature
 from backend.payment_outcomes import PaymentRejected
 
 
@@ -48,7 +48,7 @@ def callback_invoice_response(response):
 
 
 def _check_encoding(payment_request):
-    """Reject ambiguities/truncation hidden by bolt11 2.0.0's decoder."""
+    """Reject ambiguous or truncated fields before decoding an LNURL invoice."""
     hrp, words = bech32_decode(payment_request)
     match = re.fullmatch(r'ln(bcrt|bc|tb)([0-9]+[munp]?)?', hrp or '')
     if not match or words is None or len(words) < 7 + 104:
@@ -93,12 +93,7 @@ def validate_invoice(payment_request, *, amount_msat, metadata, network):
             raise ValueError('Missing invoice')
         explicit_payee = _check_encoding(payment_request)
         invoice = decode(payment_request)
-        # decode verifies against the explicit n tag or recovers the signer.
-        # Check the result explicitly, including the compact recovery id.
-        if invoice.signature.recovery_flag not in range(4) or not invoice.signature.verify(invoice.payee):
-            raise ValueError('Invalid signature')
-        if explicit_payee and signature_normalize(deserialize_compact(invoice.signature.sig))[0]:
-            raise ValueError('Explicit payee requires a low-S signature')
+        verify_invoice_signature(invoice, explicit_payee=explicit_payee)
     except Exception:
         reject('invalid')
     if type(amount_msat) is not int or amount_msat <= 0 or invoice.amount_msat != amount_msat:

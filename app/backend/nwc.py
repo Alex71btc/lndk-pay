@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 import os
 import secrets
 import time
@@ -13,6 +15,7 @@ from coincurve import PrivateKey
 
 NWC_CONNECTIONS_PATH = Path(os.getenv('APP_DATA_DIR', '/data')) / 'config/nwc_connections.json'
 DEFAULT_NWC_RELAY = "wss://relay.getalby.com/v1"
+PAIR_RELAY_ACCESS = "pair-v1"
 
 
 def _ensure_parent(path: Path) -> None:
@@ -25,7 +28,7 @@ def _derive_nostr_pubkey_from_privkey_hex(privkey_hex: str) -> str:
     return pub_uncompressed[1:33].hex()
 
 
-def _load_raw(*, metadata_only=False) -> list[dict[str, Any]]:
+def _read_store() -> list[dict[str, Any]]:
     if NWC_CONNECTIONS_PATH.is_symlink():
         raise ValueError("The NWC connection store must be a regular file")
     try:
@@ -34,6 +37,11 @@ def _load_raw(*, metadata_only=False) -> list[dict[str, Any]]:
         return []
     if not isinstance(stored, list) or not all(isinstance(item, dict) for item in stored):
         raise ValueError("Invalid NWC connection store")
+    return stored
+
+
+def _load_raw(*, metadata_only=False) -> list[dict[str, Any]]:
+    stored = _read_store()
     key = None
     for item in stored:
         if metadata_only:
@@ -79,6 +87,10 @@ def _save_raw(items: list[dict[str, Any]]) -> None:
             encoded.pop("client_secret"), key, _client_field(item)
         )
         stored.append(encoded)
+    _write_store(stored)
+
+
+def _write_store(stored: list[dict[str, Any]]) -> None:
     _ensure_parent(NWC_CONNECTIONS_PATH)
     fd, temporary = tempfile.mkstemp(prefix='.nwc-', dir=NWC_CONNECTIONS_PATH.parent)
     try:
@@ -136,6 +148,9 @@ def create_nwc_connection(
     budget_period: str,
     budget_amount_sat: int,
     backend_id: str = 'lnd-default',
+    integrated_relay: bool = False,
+    relay_runtime_url: str | None = None,
+    secured_relay: bool = False,
 ) -> dict[str, Any]:
     now = int(time.time())
     client_secret = secrets.token_hex(32)
@@ -162,11 +177,49 @@ def create_nwc_connection(
         "enabled": True,
         "created_at": now,
     }
+    if integrated_relay:
+        item["relay_source"] = "integrated"
+        if secured_relay:
+            item["relay_access"] = PAIR_RELAY_ACCESS
+        if relay_runtime_url and relay_runtime_url != item["relay_url"]:
+            item["relay_runtime_url"] = relay_runtime_url
 
     items = list_nwc_connections()
     items.append(item)
     _save_raw(items)
     return item
+
+
+def edit_nwc_connection(
+    connection_id: str, *, name: str, permissions: dict, limits: dict, revision: int, carry: dict,
+) -> None:
+    from backend.nwc_budget import BudgetEditConflict
+    # Called by BudgetStore with its write lock held. Preserve the existing
+    # secret envelope, pair identifiers, relay metadata and legacy usage.
+    items = _read_store()
+    index = _find_connection_index(items, connection_id)
+    if index < 0:
+        raise KeyError("NWC connection not found")
+    item = items[index]
+    if item.get("settings_revision", 0) != revision:
+        raise BudgetEditConflict("NWC settings changed")
+    item["settings_revision"] = revision + 1
+    if carry:
+        item["budget_carry_windows"] = carry
+    else:
+        item.pop("budget_carry_windows", None)
+    item["name"] = name.strip() or "NWC Connection"
+    item["permissions"] = {**(item.get("permissions") or {}), **permissions}
+    item["limits"] = {**(item.get("limits") or {}), **limits}
+    _write_store(items)
+
+
+def relay_access_token(item: dict[str, Any]) -> str:
+    return hmac.new(
+        bytes.fromhex(item["client_secret"]),
+        b"bolt12-pay:relay-pair:v1:" + item["id"].encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def build_nwc_uri(item: dict[str, Any]) -> str:
@@ -178,6 +231,8 @@ def build_nwc_uri(item: dict[str, Any]) -> str:
 
     if not wallet_service_pubkey or not relay_url or not client_secret:
         raise ValueError("Incomplete NWC connection")
+    if item.get("relay_source") == "integrated" and item.get("relay_access") == PAIR_RELAY_ACCESS:
+        relay_url = f"{relay_url.rstrip('/')}/nwc/{relay_access_token(item)}"
 
     return (
         f"nostr+walletconnect://{wallet_service_pubkey}"

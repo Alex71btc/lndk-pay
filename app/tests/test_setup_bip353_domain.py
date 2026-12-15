@@ -90,39 +90,9 @@ class Bip353SetupSaveTests(unittest.IsolatedAsyncioTestCase):
 
 
 class Bip353SetupUiTests(unittest.TestCase):
-    def test_domain_edit_updates_standard_address_and_dns_example_but_not_lnurl(self):
-        html = (Path(__file__).resolve().parents[1]/'frontend/public/index.html').read_text()
-        functions = html[html.index('    function loadBip353SetupFields('):html.index('    function updatePaymentModeUi(')]
-        script = r'''
-const assert=require('node:assert/strict');
-const field=(value='')=>({value,setCustomValidity(value){this.validity=value;}});
-const setupBolt12Address=field(),setupBip353Domain=field();
-const setupLnurlBaseDomain=field('startos.example.com');
-const setupBip353Examples={},setupBip353Mismatch={};
-const manualDnsExampleName={},manualDnsHint={},cloudflareFields={};
-const setupDnsMode=field('manual');
-let loadedSetupBolt12Address='';
-const window={__t:(key,params)=>key+':'+JSON.stringify(params)};
-const setLabel=(node,key,params)=>{node.textContent=window.__t(key,params);};
-'''+functions+r'''
-const legacy={public_bolt12_address:'merchant@example.com'};
-loadBip353SetupFields(legacy);
-assert.equal(setupBip353Domain.value,'example.com');
-assert.equal(setupBolt12Address.value,'merchant@example.com');
-assert.equal(manualDnsExampleName.textContent,'merchant.user._bitcoin-payment.example.com');
-assert.equal(setupBip353Mismatch.hidden,true);
-setupBip353Domain.value='wallet.example.com';updateBip353SetupUi(true);
-assert.equal(setupBolt12Address.value,'merchant@wallet.example.com');
-assert.equal(setupLnurlBaseDomain.value,'startos.example.com');
-assert.equal(manualDnsExampleName.textContent,'merchant.user._bitcoin-payment.wallet.example.com');
-assert.ok(setupBip353Examples.textContent.includes('wallet.example.com'));
-setupBolt12Address.value='newname@wrong.example.com';updateBip353SetupUi();
-assert.equal(setupBip353Mismatch.hidden,false);
-assert.ok(setupBolt12Address.validity.includes('wallet.example.com'));
-setupBolt12Address.value='newname@wallet.example.com';updateBip353SetupUi();
-assert.equal(setupBip353Mismatch.hidden,true);
-assert.equal(setupBolt12Address.validity,'');
-assert.equal(legacy.public_bolt12_address,'merchant@example.com','Editing does not save or publish');
-'''
-        result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, timeout=10)
+    def test_domain_preview_and_setup_draft_contract(self):
+        result = subprocess.run(
+            ["node", str(Path(__file__).with_name("setup_draft.cjs"))],
+            text=True, capture_output=True, timeout=10,
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

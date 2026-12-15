@@ -126,6 +126,30 @@ class BudgetStoreTests(BudgetFixture, unittest.TestCase):
         with self.assertRaises(budget.BudgetExceeded):
             self.reserve(event='b' * 64, payment='22' * 32)
 
+    def test_existing_zero_budget_blocks_each_period(self):
+        for period in ('day', 'week', 'month', None):
+            with self.subTest(period=period):
+                self.item['limits'].update(budget_period=period, budget_amount_sat=0)
+                self.save_connections()
+                with self.assertRaises(budget.BudgetExceeded):
+                    self.reserve(amount=1)
+                self.assertEqual(self.rows(), [])
+
+    def test_zero_budget_retains_an_unresolved_payment_across_restart(self):
+        event = self.reserve()
+        self.store.uncertain(event)
+        original = self.rows()
+        self.item['limits']['budget_amount_sat'] = 0
+        self.save_connections()
+        self.store = budget.BudgetStore(owner._db_conn)
+        self.store.recover_at_startup()
+        with self.assertRaises(budget.BudgetExceeded):
+            self.reserve(event='b' * 64, payment='22' * 32, amount=1)
+        self.assertEqual(self.rows(), original)
+        self.store.resolve(event, 'settled', now=NOW)
+        self.assertEqual(self.store.summary(self.item, now=NOW)['spent_sat'], 7000)
+        self.assertEqual(self.rows()[0]['state'], 'settled')
+
     def test_simultaneous_process_style_reservations_cannot_overspend(self):
         def reserve(index):
             try:
@@ -208,10 +232,87 @@ class BudgetStoreTests(BudgetFixture, unittest.TestCase):
         self.store.resolve('a' * 64, 'settled', now=NOW)
         self.assertEqual(self.store.summary(self.item, now=NOW)['spent_sat'], 10000)
 
-    def test_unlimited_budget_still_keeps_a_durable_request(self):
+    def edit(self, *, period, amount=10000, maximum=9000, allow_pay=True, revision=0, now=NOW):
+        self.store.edit_connection(
+            self.item['id'], name='Renamed fixture', revision=revision, now=now,
+            permissions={'pay_invoice': allow_pay, 'get_balance': False, 'get_info': True},
+            limits={'budget_period': period, 'budget_amount_sat': amount, 'max_payment_sat': maximum},
+        )
+
+    def test_edit_preserves_consumption_and_in_flight_or_unknown_reservation(self):
+        settled = self.reserve(amount=2000)
+        self.store.resolve(settled, 'settled', now=NOW)
+        in_flight = self.reserve(event='b' * 64, payment='22' * 32, amount=3000)
+        uncertain = self.reserve(event='c' * 64, payment='33' * 32, amount=2000)
+        self.store.uncertain(uncertain)
+        previous = self.rows()
+        self.edit(period='week', amount=8100, maximum=500)
+        self.assertEqual(self.rows(), previous)
+        self.assertEqual(self.store.summary(self.item, now=NOW), {
+            'period_key': budget.period_key('week', NOW), 'spent_sat': 8000, 'reserved_sat': 5000})
+        with self.assertRaises(budget.BudgetExceeded):
+            self.reserve(event='e' * 64, payment='55' * 32, amount=101)
+        with self.assertRaises(budget.BudgetExceeded):
+            self.reserve(event='e' * 64, payment='55' * 32, amount=501)
+
+        self.store.resolve(in_flight, 'settled', now=NOW + 86400)
+        self.store.resolve(in_flight, 'settled', now=NOW + 86400)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 86400)['spent_sat'], 8000)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 86400)['reserved_sat'], 2000)
+        self.store.resolve(uncertain, 'released', now=NOW + 86400)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 86400)['spent_sat'], 6000)
+
+    def test_period_changes_cannot_reset_an_active_windows_spend(self):
+        event = self.reserve(amount=2000)
+        self.store.resolve(event, 'settled', now=NOW)
+        self.edit(period='month', now=NOW + 86400)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 86400)['spent_sat'], 3000)
+        self.edit(period='none', revision=1, now=NOW + 86400)
+        self.edit(period='day', revision=2, now=NOW + 86400)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 86400)['spent_sat'], 3000)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 2 * 86400)['spent_sat'], 3000)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 31 * 86400)['spent_sat'], 0)
+
+    def test_initially_unlimited_payments_get_dated_when_a_budget_is_added(self):
         self.item['limits']['budget_period'] = 'none'
+        self.item['usage'] = {}
+        self.save_connections()
+        event = self.reserve(amount=4000)
+        self.store.resolve(event, 'settled', now=NOW)
+        self.edit(period='day', amount=4200)
+        self.assertEqual(self.store.summary(self.item, now=NOW)['spent_sat'], 4000)
+        with self.assertRaises(budget.BudgetExceeded):
+            self.reserve(event='b' * 64, payment='22' * 32, amount=201)
+        self.assertEqual(self.store.summary(self.item, now=NOW + 86400)['spent_sat'], 0)
+
+    def test_edit_revokes_a_stale_request_without_touching_pending_debit(self):
+        event = self.reserve(amount=100)
+        self.edit(period='day', allow_pay=False)
+        with self.assertRaises(budget.BudgetEditConflict):
+            self.edit(period='month', allow_pay=True)
+        with self.assertRaises(budget.BudgetError):
+            self.reserve(event='b' * 64, payment='22' * 32, amount=1)
+        self.assertTrue(self.rows()[0]['in_flight'])
+        self.store.resolve(event, 'settled', now=NOW)
+        self.assertEqual(self.store.summary(self.item, now=NOW)['spent_sat'], 1100)
+
+    def test_interrupted_edit_preserves_previous_policy_and_is_retryable(self):
+        self.reserve(amount=5000)
+        before = nwc.NWC_CONNECTIONS_PATH.read_bytes()
+        with patch.object(nwc, '_write_store', side_effect=OSError('synthetic disk error')):
+            with self.assertRaises(OSError):
+                self.edit(period='month')
+        self.assertEqual(nwc.NWC_CONNECTIONS_PATH.read_bytes(), before)
+        self.assertEqual(self.store.summary(self.item, now=NOW)['spent_sat'], 6000)
+        self.edit(period='month')
+        self.assertEqual(self.store.summary(self.item, now=NOW)['spent_sat'], 6000)
+
+    def test_unlimited_budget_still_keeps_a_durable_request(self):
+        self.item['limits'].update(budget_period='none', budget_amount_sat=0)
         self.save_connections()
         self.reserve()
+        with self.assertRaises(budget.BudgetExceeded):
+            self.reserve(event='b' * 64, payment='22' * 32, amount=9001)
         self.reserve(event='b' * 64, payment='22' * 32)
         self.assertEqual(len(self.rows()), 2)
 
@@ -240,6 +341,15 @@ class BudgetStoreTests(BudgetFixture, unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM nwc_budget_accounts').fetchone()[0], 0)
             self.assertEqual(db.execute('SELECT count(*) FROM nwc_budget_usage').fetchone()[0], 0)
         self.assertEqual(self.rows(), [])
+
+    def test_history_lookup_uses_exact_hash_and_the_requested_backend(self):
+        with owner._db_conn() as db:
+            db.executemany("INSERT INTO tx_history (backend_id,payment_hash,direction,type,method,"
+                           "amount_sat,status) VALUES (?,?,'incoming','invoice','nwc',?,?)",
+                           [('lnd-default', HASH, 5, 'pending'), (PHOENIX, HASH, 17, 'settled')])
+        self.assertEqual(runtime._lookup_wallet_transaction('lnd-default', HASH)['status'], 'pending')
+        self.assertEqual(runtime._lookup_wallet_transaction(PHOENIX, HASH)['amount_sat'], 17)
+        self.assertIsNone(runtime._lookup_wallet_transaction('unrelated-wallet', HASH))
 
     def test_legacy_unknown_is_imported_without_forgiving_it_at_rollover(self):
         with owner._db_conn() as db:
@@ -271,6 +381,9 @@ class BudgetStoreTests(BudgetFixture, unittest.TestCase):
 class RuntimeBudgetTests(BudgetFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
+        secret = "01" * 32
+        self.signer = self.enterContext(patch.object(runtime, '_get_server_privkey', return_value=secret))
+        self.item['wallet_service_pubkey'] = nwc._derive_nostr_pubkey_from_privkey_hex(secret)
         self.item['usage'] = {}
         self.save_connections()
         self.identity = self.enterContext(patch.object(runtime, '_nwc_payment_identity',
@@ -295,11 +408,74 @@ class RuntimeBudgetTests(BudgetFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.summary(self.item)['spent_sat'], 6000)  # Fees excluded, as before.
         self.success.assert_awaited_once()
 
+    async def test_periodic_zero_budget_blocks_wallet_handoff_and_allows_balance_read(self):
+        self.item['limits']['budget_amount_sat'] = 0
+        self.save_connections()
+        await self.submit()
+        self.pay.assert_not_awaited()
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.error.await_args.args[2], 'QUOTA_EXCEEDED')
+        self.success.assert_not_awaited()
+
+        event = {'id': 'b' * 64}
+        await runtime._handle_get_balance_request(None, event, self.item)
+        self.success.assert_awaited_once_with(None, event, 'get_balance', {'balance': 0})
+
+    async def test_edit_during_wallet_submission_keeps_exactly_one_settlement(self):
+        async def edit_while_paying(**kwargs):
+            self.store.edit_connection(
+                self.item['id'], name='Renamed during request', revision=0,
+                permissions={'pay_invoice': False, 'get_balance': True, 'get_info': True},
+                limits={'budget_period': 'week', 'budget_amount_sat': 5000, 'max_payment_sat': 500},
+            )
+            self.assertEqual(self.store.summary(self.item)['reserved_sat'], 6000)
+            self.assertTrue(self.rows()[0]['in_flight'])
+            return {'payment_hash': HASH, 'payment_preimage': PREIMAGE, 'fee_sat': 5000}
+
+        self.pay.side_effect = edit_while_paying
+        await self.submit()
+        self.assertEqual(self.rows()[0]['state'], 'settled')
+        self.assertEqual(self.store.summary(self.item)['spent_sat'], 6000)
+        self.pay.assert_awaited_once()
+        self.success.assert_awaited_once()
+
     async def test_fractional_satoshi_cannot_be_under_reserved(self):
         await self.submit(target=invoice(msat=6000001))
         self.assertEqual(self.rows()[0]['amount_sat'], 6001)
         self.assertEqual(self.store.summary(self.item)['spent_sat'], 6001)
         self.assertEqual(self.pay.await_args.kwargs['amount_sat_override'], 6000)
+
+    async def test_payment_reports_exact_fee_and_normalized_receipt(self):
+        import base64
+
+        self.pay.return_value = {
+            'payment_hash': base64.b64encode(bytes.fromhex(HASH)).decode(),
+            'payment_preimage': base64.b64encode(bytes.fromhex(PREIMAGE)).decode(),
+            'fee_sat': 0, 'fee_msat': '987',
+        }
+        await self.submit()
+        self.assertEqual(self.rows()[0]['state'], 'settled')
+        result = self.success.await_args.args[-1]
+        self.assertEqual(result, {'payment_hash': HASH, 'preimage': PREIMAGE, 'fees_paid': 987})
+        self.assertEqual(self.store.summary(self.item)['spent_sat'], 6000)
+
+    async def test_signer_change_during_wallet_identity_check_stops_new_reservation(self):
+        async def change_signer(*args):
+            self.signer.return_value = "02" * 32
+            return NODE, 'mainnet', ''
+
+        self.identity.side_effect = change_signer
+        await self.submit()
+        self.pay.assert_not_awaited()
+        self.assertEqual(self.rows(), [])
+
+    async def test_request_amount_must_match_signed_invoice(self):
+        await runtime._handle_pay_invoice_request(None, {'id': 'a' * 64}, self.item,
+            {'invoice': invoice(), 'amount': 1000})
+        self.identity.assert_not_awaited()
+        self.pay.assert_not_awaited()
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.error.await_args.args[-2], 'INVALID_REQUEST')
 
     async def test_unknown_payment_cannot_make_budget_available_again(self):
         self.pay.side_effect = httpx.ReadTimeout('accepted, response lost')

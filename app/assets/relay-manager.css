@@ -1,0 +1,162 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b1220;
+  --card: #121a2b;
+  --text: #eef2ff;
+  --muted: #a7b0c3;
+  --border: #26324a;
+  --panel: #151e30;
+  --panel2: #0c1322;
+  --accent: #63cee4;
+  --danger: #ff9a94;
+  --ok: #8fe388;
+  --surface-accent: #182f3f;
+  --button-text: #091120;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f0f4f8;
+    --card: #fff;
+    --text: #18253b;
+    --muted: #4a5970;
+    --border: #cedae5;
+    --panel: #f8fafc;
+    --panel2: #fff;
+    --accent: #087e9b;
+    --danger: #9c2821;
+    --ok: #28692c;
+    --surface-accent: #e6f4f8;
+    --button-text: #fff;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: clamp(10px, 3vw, 24px);
+  background: var(--bg);
+  color: var(--text);
+  font: 1rem/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.relayManager {
+  max-width: 930px;
+  margin-inline: auto;
+  padding: clamp(14px, 3vw, 24px);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  box-shadow: 0 20px 60px #10192a26;
+}
+.relayManager header { margin-top: 8px; }
+.relayManager .langSwitch select {
+  max-width: 76px;
+  min-height: 32px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit;
+  font-size: .85rem;
+}
+.relayManager a { color: var(--accent); }
+.relayManager a.btn, .relayManager .headerNavPanel a { color: var(--text); }
+.relayManager .headerIconAction:focus-visible,
+.relayManager .headerNavPanel a:focus-visible { outline-color: var(--accent); }
+.relayHeroIcon { flex: none; width: clamp(43px, 8vw, 58px); height: auto; }
+.relayAttribution { font-size: .86rem; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.relayCard {
+  margin-block: 0 12px;
+  padding: clamp(13px, 2.5vw, 18px);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+.relayCard h2 { margin: 0; font-size: 1.15rem; }
+.relayCardHeader { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+.relayCardHeader a { font-size: .88rem; }
+.relayStatus { padding: .18rem .6rem; border: 1px solid var(--border); border-radius: 999px; font-size: .86rem; font-weight: 650; color: var(--muted); }
+.relayStatus[data-state="ready"] { color: var(--ok); }
+.relayStatus[data-state="starting"], .relayStatus[data-state="restarting"] { color: var(--accent); }
+.relayStatus[data-state="unavailable"] { color: var(--danger); }
+.relayActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.relayActions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.relayActions button:not(.secondary) { color: var(--button-text); }
+.relayRefresh { margin-inline-start: auto; }
+.relayFeedback { margin: 8px 0 0; color: var(--muted); font-size: .9rem; }
+.relayFeedback[data-error="true"] { color: var(--danger); }
+.relayMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+}
+.relayMetrics > div { padding: 8px 10px; border-radius: 10px; background: var(--surface-accent); }
+.relayMetrics dd, .relayAddresses dd { margin: 0; min-width: 0; }
+.relayMetrics dd { font-weight: 650; }
+.relayMetrics dt { overflow-wrap: anywhere; }
+.relayTooltipTarget { position: relative; }
+.relayTooltipTarget:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.relayTooltip {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  max-inline-size: min(270px, 100%);
+  width: max-content;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel2);
+  color: var(--text);
+  font-size: .82rem;
+  overflow-wrap: anywhere;
+  visibility: hidden;
+}
+.relayTooltipTarget:focus .relayTooltip { visibility: visible; }
+@media (hover: hover) {
+  .relayTooltipTarget:hover .relayTooltip { visibility: visible; }
+}
+.relayMetrics dt, .relayAddresses dt, .relayBuild, .relayConnectionHint { font-size: .9rem; color: var(--muted); }
+.relayAddresses { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: baseline; gap: 8px 12px; margin-block: 10px 0; }
+.relayAddressValue { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.relayAddresses code, .relayAddressForm code, .relayBuild code { overflow-wrap: anywhere; }
+.relayAddressForm { display: grid; gap: 5px; margin-block: 12px 0; font-size: .9rem; }
+.relayAddressForm input[type="text"], .relayAddressForm select {
+  flex: 1 1 15rem;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit;
+}
+.relayAddressChoice { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.relayAddressChoice input { flex: 0 0 auto; margin: 0; accent-color: var(--accent); }
+.relayAddressForm :is(input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#relayAddressHint, #relayPublicHint, #relayReceiptHint, #relayNotificationHint { color: var(--muted); }
+#relayAddressMessage[data-error="true"] { color: var(--danger); }
+#relayCopyResult { font-size: .86rem; color: var(--accent); }
+.relayBuild, .relayConnectionHint { margin: 8px 0 0; }
+.relayCard table { width: 100%; margin-top: 8px; border-collapse: collapse; table-layout: fixed; font-size: .92rem; }
+.relayCard th, .relayCard td { padding: 7px 6px; text-align: start; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.relayCard th { color: var(--muted); font-weight: 600; }
+.relayCard th:first-child { width: 48%; }
+.relayCard tr:last-child td { border-bottom: 0; }
+.relayManager .managerToolLinks { margin-bottom: 0; }
+
+@media (min-width: 600px) {
+  .relayMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 560px) {
+  .relayRefresh { margin-inline-start: 0; }
+  .relayAddresses { grid-template-columns: 1fr; gap: 4px; }
+  .relayAddresses dd + dt { margin-top: 4px; }
+  .relayCard th, .relayCard td { padding-inline: 3px; }
+}

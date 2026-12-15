@@ -2,6 +2,55 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.5]
+
+*Release candidate — final security checks, platform packaging and publication pending.*
+
+### Integrated Nostr relay and NWC
+
+- Add an optional, resource-conscious Khatru relay dedicated to BOLT12 Pay,
+  with separate runtime and client listeners and pair-scoped NWC access.
+- Add Relay Manager with lifecycle controls, status metrics and private/public
+  connection address selection. New installations prefer the integrated relay;
+  existing connections retain their URLs.
+- Edit existing NWC names, per-invoice limits, budget periods, budgets and
+  permissions without re-pairing. Preserve wallet bindings and history.
+- Extend NWC wallet history with paginated transactions and verified Zap
+  metadata for compatible clients; improve relay and history handling.
+- Optionally publish eligible own Zap receipts on a separate local relay path;
+  preserve external NIP-57 delivery.
+- Add external, combined, integrated-only and disabled delivery options for
+  additional encrypted Zap notifications. Preserve normal Zap receipts and
+  Android Companion notifications.
+
+### Setup and identity
+
+- Guide first-time setup with backend selection, a prominent Compatibility /
+  Privacy choice and local browser persistence of its expanded state.
+- Derive BIP353, LNURL, LNURL HTTPS URL, NIP-05 and Cloudflare defaults from
+  one base domain, with individual overrides and explicit migration of old values.
+- Save ordinary setup changes atomically, with validation, unsaved-change
+  indicators and revision checks. Keep offer creation, DNS publication and
+  backend operations explicit.
+- Edit Cloudflare settings directly and save the zone, ID and optional new token
+  atomically without overwriting unrelated drafts or publishing DNS records.
+- Configure Zaps and NIP-05 together or independently in Lightning Address
+  Manager. Reuse an existing public identity or enter a public key; no personal
+  private key is required to enable Zaps. Preserve wallet and identity bindings.
+- Improve dialog behavior, local navigation without a domain and browser
+  password-manager handling of configuration fields.
+
+### Security and compatibility
+
+- A periodic NWC budget of zero blocks new outgoing payments; unlimited budgets
+  must be selected explicitly. Preserve outstanding payment reservations.
+- Restrict integrated relay access to authorized pairs and notification
+  recipients, with separate public receipt retrieval.
+- Retain strict DNSSEC and invoice integrity checks and existing LND/Phoenixd
+  wallet bindings. No new AMP support or external Nostr signer integration in
+  this version; those are planned for v0.4.6.
+- Android Companion remains at 1.2.2. The modified LNDK base is unchanged.
+
 ## [0.4.4]
 
 ### Historical fiat accuracy

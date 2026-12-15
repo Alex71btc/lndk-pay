@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import sqlite3
 import time
@@ -7,6 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
+from bolt11 import Bolt11, encode
+from bolt11.models.tags import Tags
 import backend.nwc_runtime as nwc_runtime
 from backend import app as backend
 
@@ -51,6 +54,14 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         nwc_runtime._nwc_pending_responses.clear()
         nwc_runtime._nwc_response_ids_by_request.clear()
 
+    def authorize_retry(self, client):
+        secret = "01" * 32
+        self.retry_signer = nwc_runtime._derive_nostr_pubkey_from_privkey_hex(secret)
+        self.enterContext(patch.object(nwc_runtime, "_get_server_privkey", return_value=secret))
+        self.enterContext(patch.object(nwc_runtime, "load_connections",
+            return_value=[{"client_pubkey": client, "wallet_service_pubkey": self.retry_signer}]))
+        return self.retry_signer
+
     async def test_shared_subscription_contains_all_wallet_keys_and_cursor(self):
         ws = FakeWebSocket()
         connections = [
@@ -72,12 +83,22 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request[2]["#p"], ["aa" * 32, "bb" * 32])
         self.assertEqual(request[2]["since"], 1234)
 
+    def test_log_formatter_drops_relay_credentials_and_pair_path(self):
+        token = "ab" * 32
+        message = f'wss://user:password@relay.example:443/nwc/{token}?token=fixture /nwc/{token}'
+        expected = "wss://relay.example:443 /nwc/[redacted]"
+        self.assertEqual(nwc_runtime._redact_relay_log(message), expected)
+        self.assertEqual(nwc_runtime._safe_log_text(message), expected)
+
     def test_info_event_advertises_all_supported_read_methods(self):
-        methods = set(nwc_runtime._build_info_event()["content"].split())
+        event = nwc_runtime._build_info_event()
+        methods = set(event["content"].split())
 
         self.assertIn("get_balance", methods)
         self.assertIn("lookup_invoice", methods)
         self.assertIn("list_transactions", methods)
+        self.assertIn(["extensions", "05 06"], event["tags"])
+        self.assertIn(["encryption", "nip04"], event["tags"])
 
     async def test_relay_only_dispatches_signed_fresh_nip47_requests(self):
         from backend.app import _sign_nostr_event_with_privkey
@@ -146,6 +167,54 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         publish_info.assert_awaited_once()
         delay.assert_awaited_once()
 
+    async def test_external_relay_republishes_info_without_reconnect(self):
+        socket = FakeReceiveWebSocket([TimeoutError(), asyncio.CancelledError()])
+        connect = Mock(return_value=FakeConnectionContext(socket))
+        publish_info = AsyncMock()
+        connection = {"client_pubkey": "11" * 32, "wallet_service_pubkey": "22" * 32}
+        with (
+            patch.object(nwc_runtime.websockets, "connect", connect),
+            patch.object(nwc_runtime, "_publish_nwc_info_event", publish_info),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await nwc_runtime.nwc_relay_loop("wss://relay.example", [connection])
+        connect.assert_called_once()
+        self.assertEqual(publish_info.await_count, 2)
+
+    async def test_relay_ack_is_read_while_wallet_dispatch_is_waiting(self):
+        wallet = self.authorize_retry("11" * 32)
+        event = {"id": "request", "created_at": int(time.time()), "pubkey": "11" * 32, "tags": [["p", wallet]]}
+        pair = {"client_pubkey": event["pubkey"], "wallet_service_pubkey": wallet}
+        begun, acknowledged = asyncio.Event(), asyncio.Event()
+        socket = FakeWebSocket()
+        socket.recv = AsyncMock()
+
+        async def receive():
+            if socket.recv.await_count == 1:
+                return json.dumps(["EVENT", "fixture", event])
+            if socket.recv.await_count == 2:
+                await begun.wait()
+                return json.dumps(["OK", "reply", True, ""])
+            await asyncio.Event().wait()
+
+        async def dispatch(*args):
+            begun.set()
+            await asyncio.wait_for(acknowledged.wait(), 1)
+            raise asyncio.CancelledError
+
+        socket.recv.side_effect = receive
+        ack = Mock(side_effect=lambda *args: acknowledged.set())
+        with (
+            patch.object(nwc_runtime.websockets, "connect", return_value=FakeConnectionContext(socket)),
+            patch.object(nwc_runtime, "_publish_nwc_info_event", new_callable=AsyncMock),
+            patch.object(nwc_runtime, "_is_verified_request_event", return_value=True),
+            patch.object(nwc_runtime, "_handle_request_event", side_effect=dispatch),
+            patch.object(nwc_runtime, "_handle_ok_message", ack),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(nwc_runtime.nwc_relay_loop("wss://relay.example", [pair]), 2)
+        ack.assert_called_once()
+
     async def test_rejected_response_forces_reconnect_and_stays_pending(self):
         request = {
             "id": "request-id",
@@ -205,7 +274,7 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         matching_request = {
             "id": "matching-request",
             "pubkey": "11" * 32,
-            "tags": [["p", "22" * 32]],
+            "tags": [["p", self.authorize_retry("11" * 32)]],
         }
         other_request = {
             "id": "other-request",
@@ -220,7 +289,7 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         await nwc_runtime._resend_pending_nwc_responses(
             ws,
-            [{"client_pubkey": "11" * 32, "wallet_service_pubkey": "22" * 32}],
+            [{"client_pubkey": "11" * 32, "wallet_service_pubkey": self.retry_signer}],
         )
 
         self.assertEqual(ws.sent, [["EVENT", matching_response]])
@@ -230,13 +299,13 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         request = {
             "id": "request-id",
             "pubkey": "11" * 32,
-            "tags": [["p", "22" * 32]],
+            "tags": [["p", self.authorize_retry("11" * 32)]],
         }
         response = {"id": "response-id", "kind": 23195}
         connections = [{
             "name": "test",
             "client_pubkey": "11" * 32,
-            "wallet_service_pubkey": "22" * 32,
+            "wallet_service_pubkey": self.retry_signer,
         }]
         nwc_runtime._register_pending_nwc_response(request, response)
 
@@ -271,7 +340,7 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
             "id": "ab" * 32,
             "created_at": int(time.time()),
             "pubkey": "11" * 32,
-            "tags": [["p", "22" * 32]],
+            "tags": [["p", self.authorize_retry("11" * 32)]],
         }
         signed_response = {"id": "response-id", "kind": 23195}
         nwc_runtime._register_pending_nwc_response(event, signed_response)
@@ -386,14 +455,17 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 class NwcLookupPermissionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        secret = "01" * 32
+        signer = nwc_runtime._derive_nostr_pubkey_from_privkey_hex(secret)
+        self.signer = self.enterContext(patch.object(nwc_runtime, "_get_server_privkey", return_value=secret))
         self.event = {"id": "ab" * 32, "pubkey": "11" * 32,
-                      "tags": [["p", "22" * 32]]}
+                      "tags": [["p", signer]]}
         self.connection = {"id": "lookup-fixture", "enabled": True,
                            "client_pubkey": self.event["pubkey"],
-                           "wallet_service_pubkey": "22" * 32,
+                           "wallet_service_pubkey": signer,
                            "backend_id": "lnd-default",
                            "permissions": {"get_balance": True}}
-        self.params = {"payment_hash": "33" * 32}
+        self.params = {"payment_hash": hashlib.sha256(bytes.fromhex("44" * 32)).hexdigest()}
         self.tx = {"payment_hash": self.params["payment_hash"],
                    "amount_sat": 123, "direction": "incoming", "status": "settled",
                    "memo": "synthetic private description", "raw_json": {"r_preimage": "44" * 32}}
@@ -405,7 +477,7 @@ class NwcLookupPermissionTests(unittest.IsolatedAsyncioTestCase):
                                                      return_value=Mock(sync=self.phoenix_sync)))
         self.bound = self.enterContext(patch.object(backend.lightning_backends, "bound", return_value=Mock()))
         self.enterContext(patch.object(backend, "load_config", return_value={}))
-        self.history = self.enterContext(patch.object(backend, "list_tx_history", return_value=[self.tx]))
+        self.history = self.enterContext(patch.object(nwc_runtime, "_lookup_wallet_transaction", return_value=self.tx))
         self.error = self.enterContext(patch.object(nwc_runtime, "_send_nwc_error", new_callable=AsyncMock))
         self.success = self.enterContext(patch.object(nwc_runtime, "_send_nwc_success", new_callable=AsyncMock))
 
@@ -440,7 +512,7 @@ class NwcLookupPermissionTests(unittest.IsolatedAsyncioTestCase):
                 self.history.reset_mock()
                 self.success.reset_mock()
                 await self.lookup()
-                self.history.assert_called_once_with(500, backend_id=backend_id)
+                self.history.assert_called_once_with(backend_id, self.params["payment_hash"])
                 self.success.assert_awaited_once()
                 args = self.success.await_args.args
                 self.assertEqual(args[:3], (None, self.event, "lookup_invoice"))
@@ -451,31 +523,93 @@ class NwcLookupPermissionTests(unittest.IsolatedAsyncioTestCase):
         self.error.assert_not_awaited()
 
     async def test_lookup_unknown_hash_does_not_read_other_wallets(self):
+        self.history.return_value = None
         await self.lookup(params={"payment_hash": "55" * 32})
-        self.history.assert_called_once_with(500, backend_id="lnd-default")
+        self.history.assert_called_once_with("lnd-default", "55" * 32)
         self.error.assert_awaited_once_with(None, self.event, "NOT_FOUND", "Invoice not found")
         self.success.assert_not_awaited()
 
     async def test_lookup_missing_hash_does_not_sync(self):
         await self.lookup(params={})
-        self.error.assert_awaited_once_with(None, self.event, "INVALID_REQUEST", "Missing payment_hash")
+        self.error.assert_awaited_once_with(None, self.event, "INVALID_REQUEST", "Missing or invalid payment hash")
         self.lnd_sync.assert_not_awaited()
         self.phoenix_sync.assert_not_awaited()
         self.history.assert_not_called()
+
+    async def test_get_info_lists_methods_of_the_current_pair(self):
+        for backend_id in ("lnd-default", "phoenix-fixture"):
+            self.connection["backend_id"] = backend_id
+            for allow_balance, allow_pay in ((True, True), (True, False), (False, True), (False, False)):
+                with self.subTest(backend=backend_id, balance=allow_balance, pay=allow_pay):
+                    self.success.reset_mock()
+                    self.connection["permissions"] = {
+                        "get_info": True, "get_balance": allow_balance, "pay_invoice": allow_pay,
+                    }
+                    await nwc_runtime._handle_get_info_request(None, self.event, self.connection)
+                    methods = set(self.success.await_args.args[-1]["methods"])
+                    self.assertEqual(methods, {"get_info", "make_invoice"} |
+                        ({"get_balance", "lookup_invoice", "list_transactions"} if allow_balance else set()) |
+                        ({"pay_invoice"} if allow_pay else set()))
+        self.connection["permissions"]["get_info"] = False
+        await nwc_runtime._handle_get_info_request(None, self.event, self.connection)
+        self.error.assert_awaited_once_with(None, self.event, "RESTRICTED", "get_info not allowed")
+        self.assertIn("pay_invoice", nwc_runtime._build_info_event()["content"].split())
 
     async def test_dispatch_uses_current_permission_not_stale_relay_snapshot(self):
         current = {**self.connection, "permissions": {"get_balance": False}}
         self.connections.return_value = [current]
         payload = {"method": "lookup_invoice", "params": self.params}
-        with (
-            patch.object(nwc_runtime, "_get_server_privkey", return_value="fixture"),
-            patch.object(nwc_runtime, "_parse_request_payload", return_value=(payload, None)),
-        ):
+        with patch.object(nwc_runtime, "_parse_request_payload", return_value=(payload, None)):
             await nwc_runtime._handle_request_event_once(None, self.connection, self.event)
         self.error.assert_awaited_once_with(None, self.event, "RESTRICTED", "lookup_invoice not allowed")
         self.lnd_sync.assert_not_awaited()
         self.history.assert_not_called()
         self.success.assert_not_awaited()
+
+    async def test_request_dispatch_requires_current_wallet_signer(self):
+        self.signer.return_value = "02" * 32
+        with patch.object(nwc_runtime, "_parse_request_payload") as parse:
+            await nwc_runtime._handle_request_event_once(None, self.connection, self.event)
+        parse.assert_not_called()
+        self.success.assert_not_awaited()
+
+    async def test_pending_invoice_does_not_expose_preimage_or_paid_amount(self):
+        self.tx["status"] = "pending"
+        self.tx["raw_json"].update(value_msat="123111", amt_paid_msat="125937", state="ACCEPTED")
+        await self.lookup()
+        result = self.success.await_args.args[-1]
+        self.assertNotIn("preimage", result)
+        self.assertEqual((result["amount"], result["state"], result["settled"]), (123111, "accepted", False))
+
+    async def test_settled_receipt_reports_verified_preimage_and_actual_msat(self):
+        self.tx["raw_json"].update(value_msat="123111", amt_paid_msat="125937")
+        await self.lookup()
+        result = self.success.await_args.args[-1]
+        self.assertEqual((result["amount"], result["state"], result["preimage"]), (125937, "settled", "44" * 32))
+
+    async def test_make_invoice_preserves_lnd_amount_and_expiry(self):
+        amount, expiry, created = 1001, 60, int(time.time())
+        payment_hash = self.params["payment_hash"]
+        request = encode(Bolt11(currency="bc", date=created, amount_msat=amount,
+            tags=Tags.from_dict({"p": payment_hash, "s": "33" * 32, "d": "fixture", "x": expiry})),
+            private_key="01" * 32)
+        connection = {**self.connection, "permissions": {"get_info": True}}
+        with patch.object(backend, "_create_bolt11_invoice", AsyncMock(
+            return_value={"payment_request": request, "payment_hash": payment_hash},
+        )) as create:
+            await nwc_runtime._handle_make_invoice_request(None, self.event, connection,
+                {"amount": amount, "expiry": expiry, "description": "fixture"})
+        self.assertEqual(create.await_args.kwargs["amount_msat"], amount)
+        self.assertEqual(create.await_args.kwargs["expiry"], expiry)
+        self.assertEqual(self.success.await_args.args[-1]["expires_at"], created + expiry)
+        self.assertEqual(self.success.await_args.args[-1]["amount"], amount)
+
+    async def test_make_invoice_rejects_unrepresentable_phoenixd_amount(self):
+        connection = {**self.connection, "backend_id": "phoenix-fixture", "permissions": {"get_info": True}}
+        with patch.object(backend, "_create_bound_invoice", AsyncMock()) as create:
+            await nwc_runtime._handle_make_invoice_request(None, self.event, connection, {"amount": 1001})
+        create.assert_not_awaited()
+        self.error.assert_awaited_once_with(None, self.event, "INVALID_REQUEST", "Phoenixd requires whole-sat invoices")
 
     async def test_lookup_rechecks_permission_and_binding_after_async_sync(self):
         for changes in ({"permissions": {"get_balance": False}}, {"enabled": False},

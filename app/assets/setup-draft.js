@@ -1,0 +1,261 @@
+/* State and PATCH payload for the Lightning Address Manager setup dialog. */
+(() => {
+  const domains = [
+    "bip353_base_domain", "lnurl_base_domain", "lnurl_base_url", "nip05_domain", "cloudflare_zone_name"
+  ];
+  const addresses = {
+    public_bolt12_address: {domain: "bip353_base_domain", name: "bolt12"},
+    public_lnurl_address: {domain: "lnurl_base_domain", name: "lnurl"}
+  };
+  const privacy = [
+    "public_listing", "lnurl_wildcard", "show_standard_receiving_qr",
+    "show_standard_offer", "show_standard_bip353", "show_standard_lnurl"
+  ];
+  const scalars = ["base_domain", "dns_mode", "payment_mode", "cloudflare_zone_id", "public_wss_url"];
+  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const cleanDomain = value => value.trim().toLowerCase().replace(/\.$/, "");
+  const normalizeDomain = value => {
+    const host = cleanDomain(value);
+    if (!host || /[\s\/@:#?%\\\[\]]/.test(host)) return "";
+    try {
+      const normalized = new URL("https://" + host).hostname;
+      return normalized.includes(".") && normalized.split(".").every(
+        label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
+      ) ? normalized : "";
+    } catch { return ""; }
+  };
+
+  function readServer(data) {
+    const draft = {
+      base_domain: data.base_domain || "",
+      dns_mode: data.dns_mode || "none",
+      payment_mode: data.payment_mode || "compatibility",
+      cloudflare_zone_id: data.cloudflare?.zone_id || "",
+      public_wss_url: data.public_wss_url || ""
+    };
+    for (const key of domains) {
+      draft[key] = {
+        source: data.guided_defaults ? "inherited" : data.domain_sources[key] || "legacy",
+        value: data.domain_overrides[key] || ""
+      };
+    }
+    for (const [key, spec] of Object.entries(addresses)) {
+      const full = data.effective_addresses?.[key] || data[key] || "";
+      const [name, host] = full.split("@");
+      const domain = data.effective_domains[spec.domain];
+      const placeholder = full === spec.name + "@pay.local" && data.dns_mode === "none" &&
+        !data.base_domain && !data.domain_overrides[spec.domain] && (!domain || domain === "pay.local");
+      // A configured domain with a different full address is an override, even
+      // when the full address happens to match a factory placeholder.
+      const individual = Boolean(full && !placeholder && host !== domain);
+      draft[key] = {
+        full: individual,
+        local: name || (data.guided_defaults ? spec.name : ""),
+        custom: individual ? full : null
+      };
+    }
+    for (const key of privacy) draft[key] = data.address_privacy?.[key] === true;
+    return draft;
+  }
+
+  function effective(data, draft) {
+    const result = {};
+    for (const key of domains) {
+      const {source, value} = draft[key];
+      const inherited = draft.base_domain && source === "inherited" &&
+        (key !== "cloudflare_zone_name" || draft.dns_mode === "cloudflare");
+      if (inherited) {
+        result[key] = key === "lnurl_base_url"
+          ? (result.lnurl_base_domain && "https://" + result.lnurl_base_domain)
+          : normalizeDomain(draft.base_domain);
+      } else if (value && value === data.domain_overrides[key]) {
+        result[key] = data.effective_domains[key] || value;
+      } else if (value) {
+        result[key] = key === "lnurl_base_url" ? value.trim().replace(/\/+$/, "") : normalizeDomain(value);
+      } else {
+        const previous = data.domain_overrides[key];
+        result[key] = previous ? (data.domain_fallbacks?.[key] || "") : data.effective_domains[key] || "";
+        if (!data.base_domain && !previous && result[key] === "pay.local" &&
+            data.public_bolt12_address === "bolt12@pay.local" && data.dns_mode === "none") result[key] = "";
+      }
+    }
+    for (const [key, {domain}] of Object.entries(addresses)) {
+      const address = draft[key];
+      const name = address.local.trim().toLowerCase();
+      result[key] = address.full ? (address.custom || "").trim() :
+        (name && result[domain] ? name + "@" + result[domain] : "");
+    }
+    return result;
+  }
+
+  function suggestions(data, initial) {
+    if (initial.base_domain || data.guided_defaults) return [];
+    const unique = values => [...new Set(values.map(value => normalizeDomain(value || ""))
+      .filter(value => value && value !== "pay.local"))];
+    const {bip353_base_domain, lnurl_base_domain, nip05_domain, lnurl_base_url, cloudflare_zone_name} =
+      data.effective_domains;
+    const receiving = unique([bip353_base_domain, lnurl_base_domain]);
+    if (receiving.length) return receiving;
+    let httpsHost = "";
+    try {
+      const url = new URL(lnurl_base_url);
+      if (url.protocol === "https:") httpsHost = url.hostname;
+    } catch { /* No usable HTTPS target. */ }
+    return unique([nip05_domain, httpsHost, cloudflare_zone_name]);
+  }
+
+  function toggleAddress(data, draft, key, full) {
+    const address = draft[key];
+    if (full === address.full) return;
+    if (full && address.custom === null) address.custom = effective(data, draft)[key] || null;
+    address.full = full;
+  }
+
+  function editAddress(draft, key, full, value) {
+    const address = draft[key];
+    if (!full) {
+      address.local = value;
+      return;
+    }
+    const previousName = (address.custom || "").trim().split("@")[0];
+    const name = value.trim().split("@")[0];
+    if (name !== previousName && /^[a-z0-9._-]{1,64}$/i.test(name)) address.local = name;
+    address.custom = value;
+  }
+
+  function adoptAll(data, draft, suggestion = "") {
+    if (!normalizeDomain(draft.base_domain || suggestion)) return;
+    if (!draft.base_domain) draft.base_domain = suggestion;
+    for (const key of domains) draft[key].source = "inherited";
+    for (const key of Object.keys(addresses)) toggleAddress(data, draft, key, false);
+  }
+
+  function restoreDomains(initial, draft) {
+    for (const key of ["base_domain", ...domains, ...Object.keys(addresses)]) {
+      draft[key] = structuredClone(initial[key]);
+    }
+  }
+
+  function selectDomainSource(initial, draft, key, source) {
+    if (source === "legacy") draft[key] = {...initial[key], source};
+    else draft[key].source = source;
+  }
+
+  function changed(initial, draft) {
+    return Object.keys(initial).filter(key => {
+      const before = initial[key], after = draft[key];
+      if (key in addresses) {
+        return before.full !== after.full || (after.full ? before.custom !== after.custom : before.local !== after.local);
+      }
+      if (domains.includes(key) && before.source === "custom" && after.source === "legacy") {
+        return before.value !== after.value;
+      }
+      return !equal(before, after);
+    });
+  }
+
+  function payload(data, initial, draft) {
+    const patch = {revision: data.revision};
+    const values = effective(data, draft);
+    const original = effective(data, initial);
+    const edits = changed(initial, draft);
+    const cf = {};
+    const privacyPatch = {};
+    const policy = {};
+    for (const key of edits) {
+      if (domains.includes(key)) {
+        const source = draft[key].source;
+        if (source !== "legacy" && (source !== initial[key].source || draft.base_domain !== initial.base_domain)) {
+          policy[key] = source;
+        } else if (source === "legacy" && initial[key].source === "inherited") {
+          // The API persists inherited or custom. Holding an originally
+          // inherited value while changing the base is an explicit override.
+          policy[key] = "custom";
+        }
+        if (draft[key].source !== "inherited" && draft[key].value !== initial[key].value) {
+          if (key === "cloudflare_zone_name") cf.zone_name = draft[key].value.trim();
+          else patch[key] = draft[key].value.trim();
+        }
+      } else if (privacy.includes(key)) {
+        privacyPatch[key] = draft[key];
+      } else if (key === "cloudflare_zone_id") {
+        cf.zone_id = draft[key].trim();
+      } else if (scalars.includes(key)) {
+        patch[key] = typeof draft[key] === "string" ? draft[key].trim() : draft[key];
+        if (key === "base_domain" || key === "public_wss_url") patch[key] ||= null;
+      }
+    }
+    // Send full addresses when their visible value changes; an untouched
+    // placeholder or legacy address is never sent as an empty replacement.
+    for (const key of Object.keys(addresses)) {
+      if (values[key] !== original[key]) patch[key] = values[key];
+    }
+    if (Object.keys(cf).length) patch.cloudflare = cf;
+    if (Object.keys(privacyPatch).length) patch.address_privacy = privacyPatch;
+    if (Object.keys(policy).length) patch.domain_sources = policy;
+    return patch;
+  }
+
+  function issues(data, initial, draft) {
+    const errors = {};
+    const edits = changed(initial, draft);
+    const values = effective(data, draft);
+    const original = effective(data, initial);
+    const patch = payload(data, initial, draft);
+    if (draft.base_domain.trim() && !normalizeDomain(draft.base_domain)) errors.base_domain = "invalid_domain";
+    for (const key of domains) {
+      if (!edits.includes(key) || draft[key].source === "inherited" || !draft[key].value.trim()) continue;
+      if (key === "lnurl_base_url") {
+        try {
+          const url = new URL(draft[key].value.trim());
+          if (url.protocol !== "https:" || url.username || url.password || /[?\#\\\s]/.test(draft[key].value.trim())) throw Error();
+        } catch { errors[key] = "invalid_https"; }
+      } else if (!normalizeDomain(draft[key].value)) errors[key] = "invalid_domain";
+    }
+    for (const [key, spec] of Object.entries(addresses)) {
+      if (!(key in patch) && !edits.includes(key) && values[spec.domain] === original[spec.domain]) continue;
+      const {full, local, custom} = draft[key];
+      const value = full ? custom || "" : local;
+      if (!full && value && !/^[a-z0-9._-]{1,64}$/i.test(value.trim())) errors[key] = "invalid_name";
+      else if (full && value && !/^[a-z0-9._-]{1,64}@[^@\s]+$/i.test(value.trim())) errors[key] = "invalid_address";
+      else if (full && value && !normalizeDomain(value.split("@")[1])) errors[key] = "invalid_address";
+      else if (value && !values[key]) errors[key] = "address_domain_required";
+      else if (key === "public_bolt12_address" && full && value && values[spec.domain] &&
+          normalizeDomain(value.split("@")[1]) !== values[spec.domain]) errors[key] = "address_domain_mismatch";
+    }
+    if (draft.dns_mode !== "none" && !values.public_bolt12_address &&
+        (patch.dns_mode || "public_bolt12_address" in patch)) errors.public_bolt12_address = "address_domain_required";
+    if (draft.dns_mode === "cloudflare" && !errors.public_bolt12_address &&
+        (patch.dns_mode || patch.cloudflare?.zone_name !== undefined || patch.base_domain !== undefined ||
+          patch.public_bolt12_address || patch.domain_sources?.cloudflare_zone_name)) {
+      const zone = values.cloudflare_zone_name;
+      const domain = values.public_bolt12_address.split("@")[1];
+      if (!zone || (domain && domain !== zone && !domain.endsWith("." + zone))) errors.cloudflare_zone_name = "zone_mismatch";
+    }
+    if (edits.includes("cloudflare_zone_id") && draft.cloudflare_zone_id.trim() &&
+        !/^[a-z0-9_-]+$/i.test(draft.cloudflare_zone_id.trim())) errors.cloudflare_zone_id = "invalid_zone_id";
+    if (edits.includes("public_wss_url") && draft.public_wss_url.trim()) {
+      try {
+        const value = draft.public_wss_url.trim();
+        const url = new URL(value);
+        if (url.protocol !== "wss:" || url.username || url.password || /[?#\\\s]/.test(value)) throw Error();
+      } catch { errors.public_wss_url = "invalid_wss"; }
+    }
+    return errors;
+  }
+
+  function rebase(initial, draft, latest) {
+    const rebased = {...latest, ...Object.fromEntries(changed(initial, draft).map(key => [key, draft[key]]))};
+    for (const key of Object.keys(addresses)) {
+      if (draft[key].full !== rebased[key].full) continue;
+      const inactive = draft[key].full ? "local" : "custom";
+      if (draft[key][inactive] !== initial[key][inactive]) {
+        rebased[key] = {...rebased[key], [inactive]: draft[key][inactive]};
+      }
+    }
+    return rebased;
+  }
+
+  globalThis.Bolt12SetupDraft = {domains, addresses, privacy, readServer, effective, suggestions, toggleAddress, editAddress, adoptAll, restoreDomains,
+    selectDomainSource, changed, payload, issues, rebase, normalizeDomain};
+})();

@@ -24,7 +24,8 @@ function element(attrs = {}) {
     addEventListener(event, callback) { this.handlers[event] = callback; },
     replaceChildren(...children) { this.children = children; },
     appendChild(child) { this.children.push(child); },
-    querySelectorAll() { return []; },
+    querySelectorAll(selector) { return doc.querySelectorAll(selector); },
+    querySelector(selector) { return doc.querySelectorAll(selector)[0]; },
     focus() {}, select() {}, setSelectionRange() {}, remove() {},
   };
 }
@@ -36,8 +37,11 @@ const doc = {
   getElementById: byId,
   querySelector() { return null; },
   querySelectorAll(selector) {
-    const match = selector.match(/^\[(data-[\w-]+)\]$/);
-    return match ? elements.filter(el => Object.hasOwn(el.dataset, dataKey(match[1]))) : [];
+    const match = selector.match(/^\[([\w-]+)(?:="([^"]*)")?\]$/);
+    return match ? elements.filter(el => {
+      const value = match[1].startsWith("data-") ? el.dataset[dataKey(match[1])] : el.attrs[match[1]];
+      return match[2] === undefined ? value !== undefined : value === match[2];
+    }) : [];
   },
   addEventListener(event, fn) { if (event === "DOMContentLoaded") ready.push(fn); },
 };
@@ -68,8 +72,8 @@ const address = "merchant@example.test";
 const offer = "lno1fixture";
 byId("setupBolt12Address").value = address;
 byId("setupBip353Domain").value = 'example.test';
-tab.updateBip353SetupUi();
 byId("setupPassword").value = "editing in progress";
+byId("zapActivationPubkey").value = "npub1fixture";
 tab.renderQrForValue(offer, "offer");
 tab.setStatus("alias.created", "ok", true, {name: "<example>"});
 byId("verifyAliasDnsBtn").handlers.click(); // Button remains disabled while the request is pending.
@@ -82,6 +86,10 @@ for (const [code, label] of Object.entries({
   selects[0].value = code;
   selects[0].handlers.change();
   assert.equal(byId("saveSetupBtn").textContent, label);
+  assert.equal(byId("managerPrivacySettings").textContent, tab.__t("manager.privacy_settings"));
+  const modeTitle = doc.querySelectorAll('[data-i18n="setup.paymentModeTitle"]');
+  assert.equal(modeTitle.length, 1);
+  assert.equal(modeTitle[0].textContent, tab.__t("setup.paymentModeTitle"));
   assert.equal(selects[1].value, code);
   assert.equal(doc.documentElement.lang, code);
   assert.equal(byId("addressBox").getAttribute("title"), tab.__t("manager.click_to_copy"));
@@ -94,8 +102,9 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("statusBar").textContent, tab.__t("alias.created", {name: "<example>"}));
   assert.equal(byId("setupBolt12Address").value, address);
   assert.equal(byId("setupBip353Domain").value, 'example.test');
-  assert.ok(byId("setupBip353Examples").textContent.includes('example.test'));
   assert.equal(byId("setupPassword").value, "editing in progress");
+  assert.equal(byId("zapActivationPubkey").value, "npub1fixture");
+  assert.equal(byId("zapActivationEnable").textContent, tab.__t("zap.activation.save"));
 }
 
 const nestedDetail = tab.Bolt12I18n.ref("error.response_not_json", {status: 404});

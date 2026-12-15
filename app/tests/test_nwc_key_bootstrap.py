@@ -47,9 +47,12 @@ class NwcKeyBootstrapTests(unittest.IsolatedAsyncioTestCase):
     async def create(self):
         with (patch.object(backend, 'require_pay_auth'), patch.object(backend, 'require_nwc_auth'),
               patch.object(backend, 'reload_nwc_runtime', AsyncMock())):
-            return await backend.api_admin_nwc_connections_create(
-                backend.NwcConnectionCreateRequest(backend_id=self.instance['id'], name='Phoenix test',
-                    max_payment_sat=100, budget_amount_sat=50), self.request)
+            return await self.create_connection()
+
+    async def create_connection(self):
+        return await backend.api_admin_nwc_connections_create(
+            backend.NwcConnectionCreateRequest(backend_id=self.instance['id'], name='Phoenix test',
+                max_payment_sat=100, budget_amount_sat=50), self.request)
 
     async def test_first_connection_creates_encrypted_signer_without_profile_nsec_or_lnd(self):
         with patch.object(backend, '_request_lnd_nostr_shared_key', side_effect=AssertionError('LND accessed')):
@@ -97,7 +100,10 @@ class NwcKeyBootstrapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(nwc.NWC_CONNECTIONS_PATH.read_bytes(), before)
 
     async def test_simultaneous_first_connections_share_one_signer(self):
-        first, second = await asyncio.gather(self.create(), self.create())
+        # Install shared patches once so both tasks restore the real functions together.
+        with (patch.object(backend, 'require_pay_auth'), patch.object(backend, 'require_nwc_auth'),
+              patch.object(backend, 'reload_nwc_runtime', AsyncMock())):
+            first, second = await asyncio.gather(self.create_connection(), self.create_connection())
         self.assertEqual(first['connection']['wallet_service_pubkey'], second['connection']['wallet_service_pubkey'])
 
     async def initialize_lnd_store(self, values=None):
@@ -143,7 +149,7 @@ class NwcKeyBootstrapTests(unittest.IsolatedAsyncioTestCase):
             nwc.list_nwc_connections()
 
     async def test_authentication_and_stale_backend_precede_key_generation(self):
-        payload = backend.NwcConnectionCreateRequest(backend_id='lnd-default')
+        payload = backend.NwcConnectionCreateRequest(backend_id='lnd-default', budget_amount_sat=50)
         with patch.object(backend, 'require_pay_auth', side_effect=HTTPException(401)):
             with self.assertRaises(HTTPException) as error:
                 await backend.api_admin_nwc_connections_create(payload, self.request)

@@ -52,6 +52,14 @@ def payee_field(key):
     return [CHARSET.index('n'), len(words) // 32, len(words) % 32] + words
 
 
+def high_s(value):
+    _, words = bech32_decode(value)
+    signature = bytes(convertbits(words[-104:], 5, 8, False))
+    order = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+    changed = signature[:32] + (order - int.from_bytes(signature[32:64], 'big')).to_bytes(32, 'big')
+    return resign(value, signature=changed + bytes([signature[64] ^ 1]))
+
+
 class InvoiceValidationTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(lnurl_pay.time, 'time', return_value=NOW))
@@ -131,13 +139,11 @@ class InvoiceValidationTests(unittest.TestCase):
         self.assert_rejected(resign(invoice(), signature=b'\x01'*64+b'\x04'), 'invalid')
 
     def test_explicit_payee_requires_low_s_but_recovered_signatures_allow_high_s(self):
-        def high_s(value):
-            _, words = bech32_decode(value)
-            signature = bytes(convertbits(words[-104:], 5, 8, False))
-            order = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
-            changed = signature[:32] + (order - int.from_bytes(signature[32:64], 'big')).to_bytes(32, 'big')
-            return resign(value, signature=changed + bytes([signature[64] ^ 1]))
-        self.validate(high_s(invoice()))
+        value = high_s(invoice())
+        decoded = self.validate(value)
+        self.assertEqual(decoded.payee, PrivateKey(bytes.fromhex(KEY)).public_key.format().hex())
+        self.assertEqual(decoded.signature.signature_data,
+                         bytes(convertbits(bech32_decode(value)[1][-104:], 5, 8, False)))
         explicit = resign(invoice(), suffix=payee_field(PrivateKey(bytes.fromhex(KEY))))
         self.assert_rejected(high_s(explicit), 'invalid')
 
@@ -236,8 +242,9 @@ class PaymentPathTests(unittest.IsolatedAsyncioTestCase):
         self.offer.assert_not_awaited()
 
     async def test_valid_paths_preserve_invoice_wallet_method_comment_and_amount(self):
-        for description in (False, 'Wallet of Satoshi: alice', 'test comme'):
-            self.value = invoice(description=description)
+        for value in (invoice(), invoice(description='Wallet of Satoshi: alice'),
+                      invoice(description='test comme'), high_s(invoice())):
+            self.value = value
             for backend in ('lnd', 'phoenix'):
                 for path, method in (('lnurl', 'lnurl'), ('address', 'lnurl'), ('address', 'auto')):
                     with self.subTest(backend=backend, path=path, method=method):

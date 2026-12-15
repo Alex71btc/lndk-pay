@@ -124,11 +124,14 @@ class LightningAddressManagerTests(unittest.IsolatedAsyncioTestCase):
             },
         }
 
-        def save(value, *, expected_config=None):
+        def save(value, *, expected_config=None, strict_setup=False):
             if expected_config is not None:
-                value = config._merge_setup_changes(self.cfg, value, expected_config)
+                value = config._merge_setup_changes(
+                    self.cfg, value, expected_config, strict_setup=strict_setup,
+                )
             self.cfg.clear()
             self.cfg.update(copy.deepcopy(value))
+            return copy.deepcopy(self.cfg)
 
         self.enterContext(patch.object(owner, "load_config", side_effect=lambda: copy.deepcopy(self.cfg)))
         self.enterContext(patch.object(owner, "save_config", side_effect=save))

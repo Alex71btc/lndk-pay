@@ -69,6 +69,7 @@
       if (trigger.isConnected) trigger.focus({preventScroll:true});
     });
     dialog.showModal();
+    return dialog;
   }
 
   window.QrDialog = {dismissOnBackdrop, bindTrigger, open};

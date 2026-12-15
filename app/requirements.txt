@@ -5,9 +5,11 @@ httpx
 certifi
 qrcode[pil]
 bech32
-coincurve==20.0.0
+coincurve==21.0.0
 websockets==12.0
-bolt11==2.0.0
+bolt11==2.2.0
+# bolt11 still uses ConstBitStream, removed in bitstring 5.
+bitstring==4.4.0
 pycryptodome
 pywebpush==2.5.0
 aiohttp>=3.10,<4
