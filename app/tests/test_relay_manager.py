@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import json
 import os
 import unittest
@@ -28,7 +29,8 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         self.pay_session = self.enterContext(patch.object(backend, "_is_pay_session_valid", return_value=True))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=backend.app), base_url="http://127.0.0.1",
-            cookies={"csrf_token": "fixture"}, headers={"X-CSRF-Token": "fixture"},
+            cookies={"csrf_token": "fixture", backend.PAY_UI_COOKIE_NAME: "fixture-session"},
+            headers={"X-CSRF-Token": "fixture"},
         ))
 
     async def test_control_endpoints_require_pay_and_csrf(self):
@@ -38,6 +40,8 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
             ("PUT", "/api/admin/relay/settings"),
             ("PUT", "/api/admin/relay/address"),
             ("POST", "/api/admin/relay/restart"),
+            ("POST", "/api/admin/relay/probe"),
+            ("POST", "/api/admin/relay/probe/confirm"),
         ):
             self.assertEqual((await self.client.request(method, path, json={})).status_code, 401)
         page = await self.client.get("/relay")
@@ -51,6 +55,28 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
             "/api/admin/relay/settings", json={"enabled": True}, headers={"X-CSRF-Token": "mismatch"},
         )
         self.assertEqual(response.status_code, 403)
+        response = await self.client.post("/api/admin/relay/probe", headers={"X-CSRF-Token": "mismatch"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_public_proof_is_bound_to_session_url_and_lifetime(self):
+        relay = self.relay
+        relay._state = "ready"
+        relay._process = SimpleNamespace(returncode=None)
+        relay.set_public_wss_url("wss://relay.example/")
+        with patch.object(local_nwc_relay.time, "monotonic", return_value=100) as clock:
+            first = relay.begin_public_probe("own-session")
+            mac = lambda check: hmac.new(relay._probe_key, check["challenge"].encode(), "sha256").hexdigest()
+            self.assertFalse(relay.confirm_public_probe("other-session", mac(first)))
+            clock.return_value += local_nwc_relay.PROBE_LIFETIME
+            self.assertFalse(relay.confirm_public_probe("own-session", mac(first)))
+            second = relay.begin_public_probe("own-session")
+            new_url = "wss://new-relay.example/"
+            relay.set_public_wss_url(new_url)
+            self.assertFalse(relay.confirm_public_probe("own-session", mac(second)))
+            self.assertFalse(relay.public_verified)
+            third = relay.begin_public_probe("own-session")
+            self.assertTrue(relay.confirm_public_probe("own-session", mac(third)))
+            self.assertTrue(relay.public_verified)
 
     async def test_opening_relay_manager_only_reads_status_and_metrics(self):
         baseline = self.relay.status()
@@ -358,13 +384,25 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
                 "public_wss_url": public, "use_public_address": True,
             })).raise_for_status().json()
             self.assertEqual(saved["local_client_url"], tailnet)
-            self.assertEqual(saved["effective_client_url"], public)
+            self.assertIsNone(saved["effective_client_url"])
             self.assertIs(saved["use_public_address"], True)
             self.assertEqual(self.connections_path.read_bytes(), previous)
             config.save_runtime_config(stale)
             restored = local_nwc_relay.LocalNwcRelay(config.load_config())
-            self.assertEqual(restored.preferred_client_url, public)
+            self.assertIsNone(restored.preferred_client_url)
             self.assertIs(restored.use_public_address, True)
+            self.assertEqual((await self.client.post(endpoint, headers=headers,
+                json={"relay_source": "integrated", "budget_amount_sat": 100})).status_code, 409)
+            challenge = (await self.client.post("/api/admin/relay/probe")).raise_for_status().json()
+            self.assertEqual(challenge["url"], public + local_nwc_relay.PROBE_PATH)
+            self.assertNotIn("nwc/", challenge["url"])
+            proof = hmac.new(relay._probe_key, challenge["challenge"].encode(), "sha256").hexdigest()
+            confirmation = "/api/admin/relay/probe/confirm"
+            self.assertEqual((await self.client.post(confirmation, json={"proof": proof})).json(), {"verified": True})
+            self.assertEqual((await self.client.post(confirmation, json={"proof": proof})).json(), {"verified": False})
+            page = await self.client.get("/relay")
+            self.assertIn("connect-src 'self' wss://relay.example;", page.headers["content-security-policy"])
+            self.assertEqual(self.connections_path.read_bytes(), previous)
 
             new = (await self.client.post(endpoint, headers=headers,
                 json={"relay_source": "integrated", "budget_amount_sat": 100})).raise_for_status().json()["connection"]
@@ -518,15 +556,13 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
                             result = await self.client.put("/api/admin/relay/address", json={
                                 "public_wss_url": url, "use_public_address": True,
                             })
-                            if mode == "0":
-                                self.assertEqual(result.status_code, 422)
-                                self.assertFalse(self.config_path.exists())
-                            else:
-                                self.assertEqual(result.raise_for_status().json()["effective_client_url"], url)
-                                restored = local_nwc_relay.LocalNwcRelay(config.load_config())
-                                self.assertEqual(restored.preferred_client_url, url)
-                                self.assertEqual(restored.local_client_address,
-                                                 tailnet or f"ws://127.0.0.1:{relay.client_port}/")
+                            saved = result.raise_for_status().json()
+                            self.assertIsNone(saved["effective_client_url"])
+                            self.assertEqual(saved["public_wss_url"], url)
+                            restored = local_nwc_relay.LocalNwcRelay(config.load_config())
+                            self.assertIsNone(restored.preferred_client_url)
+                            self.assertEqual(restored.local_client_address,
+                                             tailnet or f"ws://127.0.0.1:{relay.client_port}/")
 
     async def test_receipt_revocation_sends_policy_without_changing_nwc_grants(self):
         grants = [{"digest": "ab" * 32, "wallet": "12" * 32, "client": "34" * 32}]
@@ -623,7 +659,7 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         }):
             relay = local_nwc_relay.LocalNwcRelay(config.load_config())
             self.assertIs(relay.use_public_address, True)
-            self.assertEqual(relay.preferred_client_url, public)
+            self.assertIsNone(relay.preferred_client_url)
             self.assertEqual(self.config_path.read_bytes(), before)
             with patch.object(backend.app.state, "local_nwc_relay", relay):
                 result = await self.client.put("/api/admin/relay/address", json={
@@ -688,10 +724,12 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         allowed = {
             "id": "wp41-fixture", "wallet_service_pubkey": wallet, "client_pubkey": "22" * 32,
             "client_secret": "ab" * 32, "relay_source": "integrated",
-            "relay_access": nwc.PAIR_RELAY_ACCESS, "relay_runtime_url": self.relay.url,
+            "relay_access": nwc.PAIR_RELAY_ACCESS, "relay_runtime_url": "ws://127.0.0.1:18479/",
         }
         items = [allowed, {**allowed, "enabled": False}, {**allowed, "wallet_service_pubkey": "33" * 32},
-                 {**allowed, "relay_access": None}, {**allowed, "backend_id": "missing-phoenix"}]
+                 {**allowed, "relay_access": None}, {**allowed, "backend_id": "missing-phoenix"},
+                 {**allowed, "relay_source": "external"},
+                 {**allowed, "relay_runtime_url": "ws://remote.example:18479/"}]
         with (
             patch.object(backend, "_nostr_server_pubkey_hex", return_value=wallet) as signer,
             patch.object(nwc_runtime, "load_connections", return_value=items),
@@ -704,7 +742,7 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
             signer.return_value = "44" * 32
             self.assertEqual(nwc_runtime.relay_access_pairs(self.relay), [])
 
-    def test_network_listener_and_wss_selection_require_explicit_test_config(self):
+    def test_network_listener_and_wss_selection_use_explicit_production_config(self):
         env = {
             "BOLT12_PAY_RELAY_CLIENT_BIND": "192.168.10.2",
             "BOLT12_PAY_RELAY_CLIENT_PORT": "19576",
@@ -712,12 +750,19 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         }
         with patch.dict(os.environ, env):
             self.assertIsNone(local_nwc_relay.LocalNwcRelay().client_port)
-            with patch.dict(os.environ, {"BOLT12_PAY_RELAY_NETWORK_TEST": "1"}):
+            with patch.dict(os.environ, {"BOLT12_PAY_RELAY_NETWORK": "1", "BOLT12_PAY_RELAY_NETWORK_TEST": "0"}):
                 relay = local_nwc_relay.LocalNwcRelay({
                     local_nwc_relay.RELAY_PUBLIC_URL_KEY: "wss://relay.example/nwc-route",
+                    config.RELAY_USE_PUBLIC_ADDRESS_KEY: True,
                 })
                 self.assertEqual(relay.local_client_address, "ws://192.168.10.2:19576/")
-                self.assertEqual(relay.advertised_client_url(local_request=False), "wss://relay.example/nwc-route")
+                self.assertIsNone(relay.advertised_client_url(local_request=False))
+                self.assertEqual(relay.status()["scope"], "network")
+                with patch.dict(os.environ, {"BOLT12_PAY_RELAY_CLIENT_BIND": "0.0.0.0"}):
+                    wildcard = local_nwc_relay.LocalNwcRelay()
+                    self.assertIsNone(wildcard.local_client_address)
+                    self.assertEqual(wildcard.client_port, 19576)
+                    self.assertEqual(urlsplit(wildcard.url).hostname, "127.0.0.1")
                 self.assertNotEqual(relay.url, relay.local_client_address)
                 private = local_nwc_relay.LocalNwcRelay({
                     config.RELAY_CLIENT_URL_KEY: "ws://192.168.10.3:8787",

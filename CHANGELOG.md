@@ -2,9 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.4.5]
+## [0.4.5.1]
 
-*Release candidate — final security checks, platform packaging and publication pending.*
+### Relay networking and upgrade compatibility
+
+- Enable dedicated relay client networking for Umbrel, StartOS and Docker.
+- Support public relay addresses through Cloudflare Tunnel and other reverse proxies.
+- Add public WebSocket connection verification and copyable proxy service URLs.
+- Restore existing integrated NWC connections after internal runtime port changes without re-pairing.
+- Preserve existing NWC credentials, wallet bindings, budgets and transaction history.
+- Add Relay Manager shortcuts to the homepage and setup navigation.
+- Retain pair-scoped access controls and separate internal runtime networking.
+- Android Companion and the modified LNDK base remain unchanged.
+
+## [0.4.5]
 
 ### Integrated Nostr relay and NWC
 

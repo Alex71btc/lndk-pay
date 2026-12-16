@@ -1,0 +1,40 @@
+--- a/startos/interfaces.ts
++++ b/startos/interfaces.ts
+@@ -23,5 +23,18 @@
+   })
+ 
+   const uiReceipt = await uiMultiOrigin.export([ui])
+-  return [uiReceipt]
++  const relayHost = sdk.MultiHost.of(effects, 'relay')
++  const relayOrigin = await relayHost.bindPort(18476, { protocol: 'http' })
++  const relay = sdk.createInterface(effects, {
++    name: 'Integrated Relay',
++    id: 'relay',
++    description: 'WebSocket client listener for approved wallet connections and Zap delivery',
++    type: 'api',
++    masked: false,
++    schemeOverride: null,
++    username: null,
++    path: '',
++    query: {},
++  })
++  return [uiReceipt, await relayOrigin.export([relay])]
+ })
+--- a/startos/main.ts
++++ b/startos/main.ts
+@@ -57,7 +57,14 @@
+     ),
+     exec: {
+       command: ['/usr/local/bin/docker_entrypoint.sh'],
+-      env: { ...lndEnv, ...lnurlEnv(url) },
++      env: {
++        ...lndEnv,
++        ...lnurlEnv(url),
++        BOLT12_PAY_RELAY_NETWORK: '1',
++        BOLT12_PAY_RELAY_CLIENT_BIND: '0.0.0.0',
++        BOLT12_PAY_RELAY_CLIENT_PORT: '18476',
++        BOLT12_PAY_RELAY_PROXY_INTERFACE: '1',
++      },
+     },
+     ready: {
+       display: 'Web UI',

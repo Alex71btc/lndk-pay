@@ -16,3 +16,5 @@
       @media (pointer:coarse) { .pageHeaderTools button.headerIconAction { width:44px; min-width:44px; height:44px; } }
 .pageHeaderTools [hidden] { display:none !important; }
 .pageHeaderTools .langSwitch { display:flex; align-items:center; flex-wrap:wrap; }
+
+.headerNavPanel .relayNavIcon { display:inline-block; flex:0 0 16px; width:16px; height:16px; background:currentColor; mask:url("/assets/icons/relay.svg") center / contain no-repeat; }

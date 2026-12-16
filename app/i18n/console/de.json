@@ -563,7 +563,7 @@
   "setup.dns.manual_status": "Veröffentliche und prüfe den TXT-Eintrag bei deinem DNS-Anbieter.",
   "setup.dns.off_status": "Die DNS-Veröffentlichung ist ausgeschaltet.",
   "setup.dns.deleted": "Der frühere TXT-Eintrag wurde entfernt oder war bereits nicht mehr vorhanden.",
-  "setup.label.wss": "Öffentliche WSS-Adresse des Relays",
+  "setup.label.wss": "Öffentliche Adresse des integrierten Relays",
   "setup.relay.hint": "Optional. Der Platzhalter ist ein Vorschlag. Richte und prüfe den öffentlichen Zugang separat.",
   "setup.relay.refresh_pending": "Einrichtung gespeichert. Der laufende Relay muss die neuen Einstellungen noch übernehmen.",
   "setup.security.password_title": "Admin-Passwort und Fernzugriff",

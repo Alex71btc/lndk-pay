@@ -563,7 +563,7 @@
   "setup.dns.manual_status": "Publish and verify the TXT record with your DNS provider.",
   "setup.dns.off_status": "DNS publication is off.",
   "setup.dns.deleted": "Previous TXT record removed or already absent.",
-  "setup.label.wss": "Public relay WSS address",
+  "setup.label.wss": "Public integrated relay address",
   "setup.relay.hint": "Optional. The placeholder is a suggestion. Configure and verify public access separately.",
   "setup.relay.refresh_pending": "Setup saved. The running relay has yet to apply its updated settings.",
   "setup.security.password_title": "Admin password and remote access",

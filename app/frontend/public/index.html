@@ -9,14 +9,14 @@
   <script src="/assets/qr-dialog.js?rev=2"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=30"></script>
+  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=31"></script>
   <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=79"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
   <script src="/assets/shared-tools.js?rev=9"></script>
   <script src="/assets/shared-offer-tools.js?rev=4"></script>
   <script defer src="/assets/dnssec-notice.js?rev=1"></script>
-  <script src="/assets/setup-draft.js?rev=2"></script>
+  <script src="/assets/setup-draft.js?rev=3"></script>
   <script src="/assets/setup-ui.js?rev=7"></script>
   <script src="/assets/zap-activation.js?rev=3"></script>
   <script
@@ -778,6 +778,7 @@
          aria-label="Navigation" hidden>
       <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
       <a data-setup-authenticated hidden href="/pay"><img src="/assets/icons/bolt.svg" alt="" aria-hidden="true"><span data-i18n-scope="pay" data-i18n="title.app_wallet"></span></a>
+      <a data-setup-authenticated hidden href="/relay"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n-scope="pay" data-i18n="relay.title">Relay Manager</span></a>
       <a data-header-configured hidden href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="nav.console"></span></a>
     </nav>
   </div>
@@ -928,6 +929,10 @@ protocol.custom-init=39</pre>
         <p id="setupBaseHint" class="hint" data-i18n="setup.base_hint"></p>
         <p id="setupExistingDomainsHint" class="hint" data-i18n="setup.domains.existing_hint" hidden></p>
         <p id="setupBaseSuggestions" class="hint" hidden></p>
+        <label id="setupWssLabel" class="label" for="setupPublicWss" data-i18n="setup.label.wss"></label>
+        <input id="setupPublicWss" data-field="public_wss_url" type="text" inputmode="url" maxlength="300"
+          aria-describedby="setupWssHint" autocapitalize="none" spellcheck="false">
+        <p id="setupWssHint" class="hint" data-i18n="setup.relay.hint"></p>
         <div class="row">
           <button type="button" class="secondary" id="adoptSetupDomainsBtn" data-i18n="setup.domains.adopt" disabled></button>
           <button type="button" class="secondary" id="restoreSetupDomainsBtn" data-i18n="setup.domains.restore" disabled></button>
@@ -1092,15 +1097,6 @@ protocol.custom-init=39</pre>
             <button type="button" class="secondary" id="deletePreviousSetupDnsBtn" data-i18n="setup.delete_old_record.delete" hidden></button>
           </div>
           <button type="button" class="secondary" id="reassignSetupReceivingBtn" data-i18n="setup.security.reassign" hidden></button>
-        </details>
-
-        <details class="setupGroup">
-          <summary><span id="setupWssLabel" data-i18n="setup.label.wss"></span>
-            <small data-setup-dirty="relay" data-i18n="setup.draft.unsaved" hidden></small></summary>
-          <input id="setupPublicWss" data-field="public_wss_url" type="text" maxlength="300"
-            aria-labelledby="setupWssLabel" aria-describedby="setupWssHint"
-            autocapitalize="none" spellcheck="false">
-          <p id="setupWssHint" class="hint" data-i18n="setup.relay.hint"></p>
         </details>
 
       <form id="setupPrivacyForm" class="setupPrivacy setupAddressSettings" hidden>

@@ -27,6 +27,7 @@
   "receive.qr": "QR de la dirección de recepción predeterminada",
   "receive.title": "Direcciones de recepción predeterminadas",
   "receive.wallet": "Abrir con la cartera",
+  "relay.title": "Administrador de relés",
   "toast.address_copied": "Dirección copiada.",
   "receive.enlarge_qr": "Ampliar QR",
   "receive.reduce_qr": "Reducir QR"

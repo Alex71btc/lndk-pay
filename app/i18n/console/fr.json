@@ -563,7 +563,7 @@
   "setup.dns.manual_status": "Publiez et vérifiez l’enregistrement TXT auprès de votre fournisseur DNS.",
   "setup.dns.off_status": "La publication DNS est désactivée.",
   "setup.dns.deleted": "L’ancien enregistrement TXT a été supprimé ou était déjà absent.",
-  "setup.label.wss": "Adresse WSS publique du relais",
+  "setup.label.wss": "Adresse publique du relais intégré",
   "setup.relay.hint": "Facultatif. Le texte indicatif est une suggestion. Configurez et vérifiez l’accès public séparément.",
   "setup.relay.refresh_pending": "Configuration enregistrée. Le relais en cours d’exécution doit encore appliquer les nouveaux réglages.",
   "setup.security.password_title": "Mot de passe administrateur et accès à distance",

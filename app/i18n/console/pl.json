@@ -563,7 +563,7 @@
   "setup.dns.manual_status": "Opublikuj i sprawdź rekord TXT u dostawcy DNS.",
   "setup.dns.off_status": "Publikacja DNS jest wyłączona.",
   "setup.dns.deleted": "Poprzedni rekord TXT został usunięty lub już nie istniał.",
-  "setup.label.wss": "Publiczny adres WSS przekaźnika",
+  "setup.label.wss": "Publiczny adres zintegrowanego przekaźnika",
   "setup.relay.hint": "Opcjonalne. Przykładowy adres jest sugestią. Skonfiguruj i sprawdź dostęp publiczny osobno.",
   "setup.relay.refresh_pending": "Ustawienia zapisano. Działający przekaźnik musi jeszcze zastosować nowe ustawienia.",
   "setup.security.password_title": "Hasło administratora i dostęp zdalny",

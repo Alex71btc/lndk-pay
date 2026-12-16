@@ -107,6 +107,9 @@ class LocalRelayTests(unittest.IsolatedAsyncioTestCase):
             {"relay_url": local_url, "relay_source": "integrated", "relay_access": "pair-v1", "backend_id": "lnd-default"},
             {"relay_url": local_url, "relay_source": "integrated", "relay_access": "pair-v1", "backend_id": "phoenix-fixture"},
         ]
+        for item in integrated:
+            item["relay_runtime_url"] = "ws://127.0.0.1:18479/"
+            item["relay_url"] = "wss://relay.example/"
         runtime = AsyncMock()
         self.addAsyncCleanup(nwc_runtime._stop_all_nwc_tasks)
         with (

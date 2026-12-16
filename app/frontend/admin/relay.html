@@ -7,14 +7,14 @@
   <link rel="icon" href="/assets/icon.png">
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=80"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=82"></script>
   <script>window.Bolt12I18n.use("pay");</script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
   <link rel="stylesheet" href="/assets/header-nav.css?v=1">
   <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
   <link rel="stylesheet" href="/assets/relay-manager.css?v=5">
   <script defer src="/assets/header-nav.js?v=1"></script>
-  <script defer src="/assets/relay-manager.js?v=9"></script>
+  <script defer src="/assets/relay-manager.js?v=11"></script>
 </head>
 <body>
   <main class="relayManager">
@@ -74,6 +74,22 @@
         </dd>
         <dt data-i18n="relay.effective_address">Address for new NWC connections</dt>
         <dd><code id="relayEffectiveAddress" aria-live="polite"></code></dd>
+        <dt data-i18n="relay.client_listener">Client listener</dt>
+        <dd><code id="relayClientListener"></code></dd>
+        <dt id="relayProxyLabel" data-i18n="relay.proxy_target" hidden>Proxy target</dt>
+        <dd id="relayProxyValue" hidden>
+          <div class="relayAddressValue"><code id="relayProxyTarget"></code>
+            <button type="button" class="secondary" id="relayProxyCopy" data-i18n="btn.copy_address">Copy address</button>
+            <span id="relayProxyCopyResult" role="status"></span>
+          </div>
+          <p data-i18n="relay.proxy_help">Use this HTTP service URL in Cloudflare Tunnel or your reverse proxy.</p>
+        </dd>
+        <dt id="relayLanLabel" data-i18n="relay.proxy_lan" hidden>LAN proxy target</dt>
+        <dd id="relayLanValue" hidden><div class="relayAddressValue"><code id="relayLanTarget"></code>
+          <button type="button" class="secondary" id="relayLanCopy" data-i18n="btn.copy_address">Copy address</button>
+          <span id="relayLanCopyResult" role="status"></span></div></dd>
+        <dt id="relayInterfaceLabel" data-i18n="relay.proxy_target" hidden>Proxy target</dt>
+        <dd id="relayInterfaceValue" data-i18n="relay.proxy_interface" hidden>Use the separate relay interface in your server settings.</dd>
       </dl>
       <form class="relayAddressForm" id="relayAddressForm">
         <label for="relayPublicAddress" data-i18n="relay.public_address">Public relay address (WSS)</label>
@@ -105,7 +121,9 @@
         </div>
         <div class="relayAddressValue">
           <button type="submit" class="secondary" id="relaySaveAddress" data-i18n="relay.save_address" disabled>Save</button>
+          <button type="button" class="secondary" id="relayCheckPublic" data-i18n="relay.public_check" disabled>Check public connection</button>
         </div>
+        <span id="relayPublicStatus" role="status" hidden></span>
         <span id="relayAddressMessage" role="status" hidden></span>
       </form>
       <p class="relayBuild" id="relayBuild" hidden><span data-i18n="relay.revision">Khatru revision</span> <code id="relayRevision"></code></p>

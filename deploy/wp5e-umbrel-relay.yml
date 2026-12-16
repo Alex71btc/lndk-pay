@@ -1,0 +1,12 @@
+services:
+  web:
+    environment:
+      BOLT12_PAY_RELAY_NETWORK: "1"
+      BOLT12_PAY_RELAY_CLIENT_BIND: "0.0.0.0"
+      BOLT12_PAY_RELAY_CLIENT_PORT: "18476"
+      BOLT12_PAY_RELAY_PROXY_TARGET: "${BOLT12_PAY_UMBREL_RELAY_ORIGIN:-alex-bolt12-pay_web_1}:18476"
+      BOLT12_PAY_RELAY_LAN_TARGET: "${BOLT12_PAY_UMBREL_LAN_HOST:-umbrel.local}:8787"
+    ports:
+      - "8787:18476/tcp"
+    expose:
+      - "18476/tcp"

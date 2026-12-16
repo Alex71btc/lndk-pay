@@ -26,6 +26,7 @@ type accessPair struct {
 
 type accessFrame struct {
 	Runtime       string             `json:"runtime"`
+	ProbeKey      string             `json:"probe_key"`
 	Receipts      *[]nostr.Event     `json:"receipts"`
 	Notifications *notificationFrame `json:"notifications"`
 	Pairs         []struct {
@@ -38,6 +39,7 @@ type accessFrame struct {
 type relayAccess struct {
 	mu      sync.RWMutex
 	runtime [sha256.Size]byte
+	probe   [sha256.Size]byte
 	grants  map[[sha256.Size]byte]accessPair
 	pairs   map[accessPair]struct{}
 	wallets map[nostr.PubKey]struct{}
@@ -74,6 +76,13 @@ func (p *prototype) applyAccess(line []byte) error {
 	if err != nil {
 		return err
 	}
+	var probe [sha256.Size]byte
+	if frame.ProbeKey != "" {
+		probe, err = digestFromHex(frame.ProbeKey)
+		if err != nil {
+			return err
+		}
+	}
 	grants := make(map[[sha256.Size]byte]accessPair, len(frame.Pairs))
 	pairs := make(map[accessPair]struct{}, len(frame.Pairs))
 	wallets := make(map[nostr.PubKey]struct{}, len(frame.Pairs))
@@ -91,7 +100,7 @@ func (p *prototype) applyAccess(line []byte) error {
 	}
 	a := p.access
 	a.mu.Lock()
-	a.runtime, a.grants, a.pairs, a.wallets = runtime, grants, pairs, wallets
+	a.runtime, a.probe, a.grants, a.pairs, a.wallets = runtime, probe, grants, pairs, wallets
 	p.store.removeUnlisted(a)
 	a.mu.Unlock()
 
@@ -230,6 +239,10 @@ func (p *prototype) saveAuthorized(ctx context.Context, event nostr.Event) error
 }
 
 func (p *prototype) scopedHTTP(w http.ResponseWriter, r *http.Request, runtime bool) {
+	if !runtime && strings.HasSuffix(r.URL.EscapedPath(), relayProbePath) {
+		p.access.probeHTTP(w, r)
+		return
+	}
 	if !runtime && r.URL.EscapedPath() == notificationPath {
 		p.notifications.http(w, r)
 		return

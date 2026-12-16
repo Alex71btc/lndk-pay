@@ -563,7 +563,7 @@
   "setup.dns.manual_status": "Publica y verifica el registro TXT con tu proveedor de DNS.",
   "setup.dns.off_status": "La publicación DNS está desactivada.",
   "setup.dns.deleted": "El registro TXT anterior se eliminó o ya no existía.",
-  "setup.label.wss": "Dirección WSS pública del relay",
+  "setup.label.wss": "Dirección pública del relay integrado",
   "setup.relay.hint": "Opcional. El texto de ejemplo es una sugerencia. Configura y verifica el acceso público por separado.",
   "setup.relay.refresh_pending": "Configuración guardada. El relay en ejecución aún debe aplicar los nuevos ajustes.",
   "setup.security.password_title": "Contraseña de administrador y acceso remoto",

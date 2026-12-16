@@ -20,6 +20,7 @@
   const notifications = byId("relayNotifications");
   const notificationUrl = byId("relayNotificationUrl");
   const saveAddress = byId("relaySaveAddress");
+  const checkPublic = byId("relayCheckPublic");
   const addressMessage = byId("relayAddressMessage");
   const labels = {
     disabled: "label.disabled", stopped: "label.disabled", starting: "relay.starting",
@@ -35,6 +36,7 @@
   let snapshot;
   let busy = false;
   let savingAddress = false;
+  let checkingPublic = false;
   let uptimeSampledAt;
   let uptimeTimer;
 
@@ -150,15 +152,30 @@
     usePublicAddress.disabled = saveAddress.disabled;
     ownReceipts.disabled = saveAddress.disabled;
     notifications.disabled = saveAddress.disabled;
+    checkPublic.disabled = checkingPublic || saveAddress.disabled || snapshot?.state !== "ready" || !savedPublic;
   }
 
   let addressRevision;
+  let savedPublic;
 
   function renderAddresses(addresses) {
     addressRevision = addresses.revision;
+    savedPublic = addresses.public_wss_url;
+    label(byId("relayPublicStatus"), addresses.public_verified ? "relay.public_verified" : "relay.public_unconfirmed");
+    byId("relayPublicStatus").hidden = !savedPublic;
+    byId("relayProxyLabel").hidden = byId("relayProxyValue").hidden = !addresses.proxy_target;
+    byId("relayProxyTarget").textContent = addresses.proxy_target ? `http://${addresses.proxy_target}` : "";
+    byId("relayLanLabel").hidden = byId("relayLanValue").hidden = !addresses.proxy_lan_target;
+    byId("relayLanTarget").textContent = addresses.proxy_lan_target ? `http://${addresses.proxy_lan_target}` : "";
+    byId("relayInterfaceLabel").hidden = byId("relayInterfaceValue").hidden = !addresses.proxy_interface;
+    for (const id of ["relayProxyCopyResult", "relayLanCopyResult"]) {
+      byId(id).textContent = "";
+      delete byId(id).dataset.i18n;
+    }
     for (const [element, value, fallback] of [
       [address, addresses.local_client_url, "relay.address_unavailable"],
       [byId("relayRuntimeAddress"), addresses.runtime_url, "relay.address_unavailable"],
+      [byId("relayClientListener"), addresses.client_port ? `${addresses.client_bind}:${addresses.client_port}` : "", "relay.address_unavailable"],
       [byId("relayEffectiveAddress"), addresses.effective_client_url, "relay.address_unavailable"],
     ]) {
       if (value) {
@@ -264,6 +281,10 @@
     }
   }
   copy.addEventListener("click", () => copyAddress(address, copyResult));
+  for (const prefix of ["relayProxy", "relayLan"]) {
+    byId(`${prefix}Copy`).addEventListener("click", () =>
+      copyAddress(byId(`${prefix}Target`), byId(`${prefix}CopyResult`)));
+  }
   byId("relayNotificationCopy").addEventListener("click", () =>
     copyAddress(notificationUrl, byId("relayNotificationCopyResult")));
   byId("relayAddressForm").addEventListener("submit", async event => {
@@ -273,6 +294,7 @@
     addressMessage.hidden = true;
     updateButtons();
     try {
+      const previousPublic = savedPublic;
       const addresses = await request("/api/admin/relay/address", {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -283,6 +305,10 @@
           notifications: notifications.value,
         }),
       });
+      if (addresses.public_wss_url !== previousPublic) {
+        location.reload(); // Update the page CSP for the newly saved WSS origin.
+        return;
+      }
       renderAddresses(addresses);
       label(addressMessage, "relay.address_saved");
       addressMessage.dataset.error = "false";
@@ -292,6 +318,36 @@
     } finally {
       savingAddress = false;
       addressMessage.hidden = false;
+      updateButtons();
+    }
+  });
+  checkPublic.addEventListener("click", async () => {
+    if (checkPublic.disabled) return;
+    checkingPublic = true;
+    updateButtons();
+    try {
+      const check = await request("/api/admin/relay/probe", { method: "POST" });
+      const proof = await new Promise((resolve, reject) => {
+        const ws = new WebSocket(check.url);
+        const timer = setTimeout(() => { ws.close(); reject(); }, 6000);
+        ws.onopen = () => ws.send(check.challenge);
+        ws.onclose = ws.onerror = () => { clearTimeout(timer); reject(); };
+        ws.onmessage = event => {
+          clearTimeout(timer);
+          ws.close();
+          if (typeof event.data === "string" && /^[0-9a-f]{64}$/.test(event.data)) resolve(event.data);
+          else reject();
+        };
+      });
+      const result = await request("/api/admin/relay/probe/confirm", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proof }),
+      });
+      await update();
+      if (!result.verified) throw new Error();
+    } catch {
+      label(byId("relayPublicStatus"), "relay.public_check_failed");
+    } finally {
+      checkingPublic = false;
       updateButtons();
     }
   });

@@ -257,7 +257,7 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
             backend.LocalNwcRelay(config.load_config(), lambda: []), create=True))
         self.enterContext(patch.object(backend.app.state, "relay_control_lock", asyncio.Lock(), create=True))
         relay_revision = backend._setup_revision(config.load_config())
-        result = await self.change(public_wss_url="wss://relay.example.com/")
+        result = await self.change(public_wss_url="relay.example.com")
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(relay.public_wss_url, "wss://relay.example.com/")
         self.assertFalse(relay.enabled)

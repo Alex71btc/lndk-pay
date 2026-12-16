@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -140,6 +143,53 @@ func TestSecuredClientEndpointDoesNotServeRuntimeHealth(t *testing.T) {
 	p.scopedHTTP(recorder, request, false)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatal("client listener served private health")
+	}
+}
+
+func TestPublicProbeThroughTLSReverseProxy(t *testing.T) {
+	p := newSecuredRelay()
+	key := strings.Repeat("12", 32)
+	if err := p.applyAccess([]byte(fmt.Sprintf(`{"runtime":%q,"probe_key":%q}`, testDigest("runtime"), key))); err != nil {
+		t.Fatal(err)
+	}
+	client := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.scopedHTTP(w, r, false)
+	}))
+	defer client.Close()
+	target, err := url.Parse(client.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
+	defer proxy.Close()
+	root := "wss" + strings.TrimPrefix(proxy.URL, "https")
+	dialer := websocket.Dialer{TLSClientConfig: proxy.Client().Transport.(*http.Transport).TLSClientConfig}
+	for _, path := range []string{"/healthz", "/api/admin/relay", "/nwc/" + strings.Repeat("a", 64)} {
+		ws, response, err := dialer.Dial(root+path, nil)
+		if ws != nil {
+			ws.Close()
+		}
+		if !errors.Is(err, websocket.ErrBadHandshake) || response == nil || response.StatusCode != 404 {
+			t.Fatalf("unexpected result for %q: %v", path, err)
+		}
+		response.Body.Close()
+	}
+	ws, _, err := dialer.Dial(root+"/prefix"+relayProbePath, http.Header{"Origin": {"https://web.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	challenge := strings.Repeat("c", 64)
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(challenge)); err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(time.Second))
+	_, answer, err := ws.ReadMessage()
+	secret, _ := hex.DecodeString(key)
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(challenge))
+	if err != nil || string(answer) != hex.EncodeToString(mac.Sum(nil)) {
+		t.Fatalf("incorrect proof: %v", err)
 	}
 }
 

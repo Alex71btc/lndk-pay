@@ -62,7 +62,7 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
             f"/assets/i18n/{scope}.js?v={version}",
         ]
         if scope == "landing":
-            expected[1] += "&rev=7"
+            expected[1] += "&rev=8"
             expected.extend([
                 "/assets/csrf-fetch.js",
                 "/assets/header-nav.js?v=1",
@@ -135,6 +135,7 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
                         for _, node in page.tags
                     ))
 
+                    self.assertEqual(any(node.get("href") == "/relay" for _, node in page.tags), authenticated)
                     if authenticated:
                         for element in (
                             "landingNavToggle", "landingNavPanel",

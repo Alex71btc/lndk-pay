@@ -237,7 +237,7 @@
     if (edits.includes("public_wss_url") && draft.public_wss_url.trim()) {
       try {
         const value = draft.public_wss_url.trim();
-        const url = new URL(value);
+        const url = new URL(/^[^/:]+\.[^/:]+\/?$/.test(value) ? `wss://${value}` : value);
         if (url.protocol !== "wss:" || url.username || url.password || /[?#\\\s]/.test(value)) throw Error();
       } catch { errors.public_wss_url = "invalid_wss"; }
     }

@@ -48,7 +48,7 @@ from fastapi.responses import FileResponse, Response, HTMLResponse, RedirectResp
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import Request as StarletteRequest
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, nwc_history, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
@@ -7184,7 +7184,7 @@ async def _commit_setup(previous, cfg, *, authenticated=True):
         saved = save_config(cfg, expected_config=previous, strict_setup=True)
         if refresh_relay:
             if wss_changed:
-                relay.public_wss_url = saved[RELAY_PUBLIC_URL_KEY]
+                relay.set_public_wss_url(saved[RELAY_PUBLIC_URL_KEY])
             if relay.enabled and relay.status()["state"] == "ready":
                 try:
                     await asyncio.shield(relay.refresh_access())
@@ -7202,7 +7202,8 @@ def _setup_saved_response(cfg, *, authenticated=True, **status):
 @app.exception_handler(RequestValidationError)
 async def _setup_validation_errors(request, exc):
     if request.url.path in {"/api/setup/config", "/api/setup/password", "/api/setup/cloudflare-token", "/api/identity-config/zap",
-                             "/api/setup/previous-bip353-record/delete"}:
+                             "/api/setup/previous-bip353-record/delete", "/api/admin/relay/address",
+                             "/api/admin/relay/probe/confirm"}:
         # FastAPI normally includes the invalid raw input in validation errors.
         return JSONResponse({"detail": "Invalid setup settings"}, status_code=422, headers=_no_store_headers())
     return await request_validation_exception_handler(request, exc)
@@ -8937,6 +8938,10 @@ async def public_index_page(request: StarletteRequest):
               <img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true">
               <span data-i18n="nav.console">Lightning Address Manager</span>
             </a>
+            <a href="/relay">
+              <span class="relayNavIcon" aria-hidden="true"></span>
+              <span data-i18n="relay.title">Relay Manager</span>
+            </a>
             <a href="/app?setup=1">
               <svg viewBox="0 0 24 24" fill="none"
                    stroke="currentColor" stroke-width="1.7"
@@ -8996,9 +9001,9 @@ async def public_index_page(request: StarletteRequest):
 <html lang="en">
 <head>
 <script src="/assets/i18n/runtime.js?v={escape(APP_VERSION)}"></script>
-<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=7"></script>
+<script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=8"></script>
 <script src="/assets/csrf-fetch.js"></script>
-<link rel="stylesheet" href="/assets/header-nav.css?v=1">
+<link rel="stylesheet" href="/assets/header-nav.css?v=2">
 <script defer src="/assets/header-nav.js?v=1"></script>
 <script>window.Bolt12I18n.use("landing");</script>
 
@@ -9722,7 +9727,7 @@ _SCRIPT_OPEN_TAG = re.compile(r"<script(?=[\s>])", re.IGNORECASE)
 _WALLET_TOOL_SECTION = re.compile(r"<!-- wallet-tool:(\w+) -->\s*(.*?)\s*<!-- /wallet-tool:\1 -->", re.DOTALL)
 
 
-def _admin_csp(nonce: str) -> str:
+def _admin_csp(nonce: str, relay_origin: str | None = None) -> str:
     return "; ".join((
         "default-src 'self'",
         # Every <script> the server ships carries the per-response nonce, so
@@ -9732,7 +9737,7 @@ def _admin_csp(nonce: str) -> str:
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self'",
-        "connect-src 'self'",
+        "connect-src 'self'" + (f" {relay_origin}" if relay_origin else ""),
         "media-src 'self' blob: mediastream:",
         "worker-src 'self'",
         "manifest-src 'self'",
@@ -9754,7 +9759,8 @@ def _insert_manager_tools(html: str, *, authenticated: bool) -> str:
     return html.replace("<!-- manager-tool:all -->", cards)
 
 
-def _admin_page_response(file: Path, request: StarletteRequest, *, manager: bool = False) -> HTMLResponse:
+def _admin_page_response(file: Path, request: StarletteRequest, *, manager: bool = False,
+                         relay_origin: str | None = None) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
     authenticated = _is_pay_session_valid(request)
     html = file.read_text(encoding="utf-8")
@@ -9765,7 +9771,7 @@ def _admin_page_response(file: Path, request: StarletteRequest, *, manager: bool
         html,
         headers=_no_store_headers(
             {
-                "Content-Security-Policy": _admin_csp(nonce),
+                "Content-Security-Policy": _admin_csp(nonce, relay_origin if authenticated else None),
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
@@ -10026,7 +10032,9 @@ def relay_manager_page(request: StarletteRequest):
         return RedirectResponse("/app?setup=1", status_code=307)
     if not _is_pay_session_valid(request):
         return RedirectResponse("/pay-login?next=/relay", status_code=307)
-    return _admin_page_response(ADMIN_DIR / "relay.html", request)
+    relay = getattr(app.state, "local_nwc_relay", None)
+    return _admin_page_response(ADMIN_DIR / "relay.html", request,
+                                relay_origin=relay.public_probe_origin() if relay else None)
 
 
 @app.get("/admin")
@@ -13395,6 +13403,29 @@ class RelaySettingsRequest(BaseModel):
     enabled: StrictBool
 
 
+class RelayProbeResult(BaseModel):
+    proof: StrictStr = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/admin/relay/probe")
+async def api_admin_relay_probe(request: StarletteRequest):
+    require_pay_auth(request)
+    relay = app.state.local_nwc_relay
+    try:
+        result = relay.begin_public_probe(_get_pay_session_token(request) or "")
+    except ValueError:
+        raise HTTPException(409, "Save a public WSS address and start the relay first.") from None
+    return JSONResponse(result, headers=_no_store_headers())
+
+
+@app.post("/api/admin/relay/probe/confirm")
+async def api_admin_relay_probe_confirm(payload: RelayProbeResult, request: StarletteRequest):
+    require_pay_auth(request)
+    relay = app.state.local_nwc_relay
+    verified = relay.confirm_public_probe(_get_pay_session_token(request) or "", payload.proof)
+    return JSONResponse({"verified": verified}, headers=_no_store_headers())
+
+
 class RelayClientAddressRequest(BaseModel):
     client_url: str | None = Field(default=None, max_length=128)
     public_wss_url: str | None = Field(default=None, max_length=300)
@@ -13545,7 +13576,7 @@ async def api_admin_relay_address(payload: RelayClientAddressRequest, request: S
             raise HTTPException(503, "The relay setting could not be saved.") from None
         if use_public is None:
             relay.client_url_override = override
-        relay.public_wss_url = public
+        relay.set_public_wss_url(public)
         relay.public_address_selection = use_public
         if relay.enabled and relay.status()["state"] == "ready":
             await asyncio.shield(relay.refresh_access())

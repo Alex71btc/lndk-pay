@@ -2,9 +2,11 @@
 
 import asyncio
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import time
@@ -26,6 +28,8 @@ START_TIMEOUT = 5
 STOP_TIMEOUT = 7  # Allow the Go process its five-second shutdown window.
 RESTART_DELAY = 2
 KHATRU_REVISION = "26892fc52a80fd86b66ae1fdf8976881c51da5db"
+PROBE_PATH = "/.well-known/bolt12-pay-relay-check"
+PROBE_LIFETIME = 20
 
 
 def _clean_address(value: str | None) -> str:
@@ -77,12 +81,21 @@ def prospective_public_url(value: str | None) -> str | None:
     url = _clean_address(value)
     if not url:
         return None
+    if "://" not in url and re.fullmatch(r"[^/:]+\.[^/:]+/?", url):
+        url = "wss://" + url.rstrip("/") + "/"
     endpoint = urlsplit(url)
     if (endpoint.scheme != "wss" or not endpoint.hostname or endpoint.username is not None
             or "%" in endpoint.hostname or "\\" in url or endpoint.port == 0):
         raise ValueError("Invalid public WebSocket address")
+    host = endpoint.hostname.rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if not host or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                               for part in host.split(".")):
+            raise ValueError("Invalid relay hostname") from None
     path = unquote(endpoint.path).rstrip("/").split("/")
-    if len(path) >= 2 and path[-2] == "nwc" and len(path[-1]) == 64:
+    if any(segment == "nwc" and len(following) == 64 for segment, following in zip(path, path[1:])):
         raise ValueError("Use the relay base URL without a pairing path")
     return endpoint.geturl()
 
@@ -118,19 +131,29 @@ class LocalNwcRelay:
         self._started_at = None
         self.legacy_loopback = os.getenv("BOLT12_PAY_LOCAL_RELAY_LEGACY_LOOPBACK") == "1"
         self.network_test = os.getenv("BOLT12_PAY_RELAY_NETWORK_TEST") == "1"
+        self.production_network = os.getenv("BOLT12_PAY_RELAY_NETWORK") == "1"
+        self.network_enabled = self.production_network or self.network_test
         self.use_wss = os.getenv("BOLT12_PAY_RELAY_USE_WSS") == "1"
         private_wss = os.getenv("BOLT12_PAY_RELAY_PRIVATE_WSS_URL", "").strip()
         private_wss_valid = not private_wss
         self.private_wss_url = None
-        if private_wss and self.network_test and not self.legacy_loopback:
+        if private_wss and self.network_enabled and not self.legacy_loopback:
             try:
                 self.private_wss_url = _websocket_client_url(private_wss)
                 private_wss_valid = True
             except ValueError:
                 pass
         self.client_bind = os.getenv("BOLT12_PAY_RELAY_CLIENT_BIND", HOST)
+        proxy_target = os.getenv("BOLT12_PAY_RELAY_PROXY_TARGET", "")
+        self.proxy_target = proxy_target if re.fullmatch(r"[a-zA-Z0-9._-]{1,253}:[0-9]{1,5}", proxy_target) else None
+        lan_target = os.getenv("BOLT12_PAY_RELAY_LAN_TARGET", "")
+        self.proxy_lan_target = lan_target if re.fullmatch(r"[a-zA-Z0-9._-]{1,253}:[0-9]{1,5}", lan_target) else None
+        self.proxy_interface = os.getenv("BOLT12_PAY_RELAY_PROXY_INTERFACE") == "1"
         self.client_port = None
         self._runtime_token = secrets.token_hex(32)
+        self._probe_key = secrets.token_bytes(32)
+        self._pending_probe = None
+        self._verified_public_url = None
         self._access_pairs = access_pairs or (lambda relay: [])
         self._receipt_view = receipt_view
         self._notification_view = notification_view
@@ -162,9 +185,13 @@ class LocalNwcRelay:
                     client_port = int(os.getenv("BOLT12_PAY_RELAY_CLIENT_PORT", str(port - 1 if port == 65535 else port + 1)))
                     if (
                         1024 <= client_port <= 65535 and client_port != port
-                        and self.client_bind != "localhost" and _private_client_host(self.client_bind)
-                        and (self.client_bind == HOST or self.network_test)
-                        and (not self.use_wss or self.network_test)
+                        and (self.client_bind == HOST or (
+                            self.network_enabled and self.client_bind != "localhost" and (
+                                _private_client_host(self.client_bind)
+                                or self.production_network and self.client_bind == "0.0.0.0"
+                            )
+                        ))
+                        and (not self.use_wss or self.network_enabled)
                         and private_wss_valid
                     ):
                         self.client_port = client_port
@@ -180,7 +207,8 @@ class LocalNwcRelay:
         return {
             "enabled": self.enabled,
             "state": state,
-            "scope": "private-network-test" if self.network_test and not self.legacy_loopback else "loopback",
+            "scope": ("network" if self.production_network and not self.legacy_loopback else
+                      "private-network-test" if self.network_test and not self.legacy_loopback else "loopback"),
             "purpose": "nwc",
             "relay_url": self.url,
             "error": self.error,
@@ -193,14 +221,52 @@ class LocalNwcRelay:
 
         url = _websocket_client_url(url)
         configured = {item.rstrip("/") for item in (self.private_wss_url, public_wss_url) if item}
-        if not self.network_test or self.legacy_loopback or url.rstrip("/") not in configured:
+        if not self.network_enabled or self.legacy_loopback or url.rstrip("/") not in configured:
             raise ValueError("Preferred WSS must match a configured relay address")
         return url
 
     def validate_public_client_address(self, value: str | None) -> str:
-        if not self.network_test or self.legacy_loopback:
+        if self.legacy_loopback or not self.client_port:
             raise ValueError("Public WSS requires the secured network relay")
         return _websocket_client_url(value)
+
+    def public_probe_origin(self) -> str | None:
+        if not self.public_wss_url:
+            return None
+        endpoint = urlsplit(self.public_wss_url)
+        return f"wss://{endpoint.netloc}"
+
+    def set_public_wss_url(self, url: str | None) -> None:
+        if url != self.public_wss_url:
+            self._pending_probe = self._verified_public_url = None
+            self.public_wss_url = url
+
+    @property
+    def public_verified(self) -> bool:
+        return bool(self.public_wss_url and self.public_wss_url == self._verified_public_url
+                    and self.status()["state"] == "ready")
+
+    def begin_public_probe(self, session: str) -> dict:
+        url = self.validate_public_client_address(self.public_wss_url)
+        if not session or self.status()["state"] != "ready":
+            raise ValueError("Relay proof is unavailable")
+        challenge = secrets.token_hex(32)
+        self._pending_probe = (session, url, challenge, time.monotonic() + PROBE_LIFETIME)
+        self._verified_public_url = None
+        return {"url": url.rstrip("/") + PROBE_PATH, "challenge": challenge}
+
+    def confirm_public_probe(self, session: str, proof: str) -> bool:
+        pending = self._pending_probe
+        if not session or pending is None or session != pending[0]:
+            return False
+        self._pending_probe = None
+        _, url, challenge, expires = pending
+        expected = hmac.new(self._probe_key, challenge.encode("ascii"), hashlib.sha256).hexdigest()
+        if (time.monotonic() >= expires or url != self.public_wss_url or self.status()["state"] != "ready"
+                or not re.fullmatch(r"[0-9a-f]{64}", proof) or not hmac.compare_digest(expected, proof)):
+            return False
+        self._verified_public_url = url
+        return True
 
     def receipt_url(self) -> str | None:
         try:
@@ -234,10 +300,7 @@ class LocalNwcRelay:
         if not self.client_port:
             return None
         if self.use_public_address:
-            try:
-                return self.validate_public_client_address(self.public_wss_url)
-            except ValueError:
-                return None
+            return self.public_wss_url if self.public_verified else None
         return self.local_client_address
 
     @property
@@ -249,9 +312,11 @@ class LocalNwcRelay:
             if self.legacy_loopback:
                 return self.client_url_override if _is_loopback(target.hostname) else None
             loopback = _is_loopback(target.hostname)
-            if (loopback and target.port == self.port) or (not loopback and not self.network_test):
+            if (loopback and target.port == self.port) or (not loopback and not self.network_enabled):
                 return None
             return self.client_url_override
+        if self.client_bind == "0.0.0.0":
+            return self.private_wss_url
         return self.private_wss_url or f"ws://{self.client_bind}:{self.client_port}/"
 
     def advertised_client_url(self, *, local_request: bool) -> str | None:
@@ -266,17 +331,36 @@ class LocalNwcRelay:
         return None
 
     def owns_connection(self, item: dict) -> bool:
-        return (
-            item.get("relay_source") == "integrated"
-            and item.get("relay_runtime_url", item.get("relay_url")) == self.url
-            and (item.get("relay_access") == PAIR_RELAY_ACCESS) != self.legacy_loopback
-        )
+        if not self.url or item.get("relay_source") != "integrated":
+            return False
+        stored = item.get("relay_runtime_url", item.get("relay_url"))
+        if self.legacy_loopback:
+            return stored == self.url and item.get("relay_access") != PAIR_RELAY_ACCESS
+        if item.get("relay_access") != PAIR_RELAY_ACCESS:
+            return False
+        # A secured local pair belongs to this instance, not its old port.
+        # Never adopt external endpoints or legacy unauthenticated pairs.
+        try:
+            endpoint = urlsplit(stored or "")
+            return (endpoint.scheme == "ws" and endpoint.hostname == HOST
+                    and endpoint.port is not None and endpoint.port > 0
+                    and endpoint.path == "/" and not endpoint.query
+                    and not endpoint.fragment and endpoint.username is None
+                    and endpoint.password is None)
+        except (ValueError, TypeError):
+            return False
 
     def addresses(self) -> dict:
         return {
             "runtime_url": self.url,
             "local_client_url": self.local_client_address,
             "public_wss_url": self.public_wss_url,
+            "public_verified": self.public_verified,
+            "client_bind": self.client_bind if self.client_port and not self.legacy_loopback else None,
+            "client_port": self.client_port if not self.legacy_loopback else None,
+            "proxy_target": self.proxy_target if self.client_port and not self.legacy_loopback else None,
+            "proxy_lan_target": self.proxy_lan_target if self.client_port and not self.legacy_loopback else None,
+            "proxy_interface": bool(self.proxy_interface and self.client_port and not self.legacy_loopback),
             "preferred_client_url": self.client_url_override,
             "use_public_address": self.use_public_address,
             "effective_client_url": self.preferred_client_url,
@@ -387,13 +471,14 @@ class LocalNwcRelay:
                         pass
         except OSError as exc:
             self.fail("bind_failed")
-            print(f"[Local NWC relay] Could not reserve loopback endpoint ({type(exc).__name__})", flush=True)
+            print(f"[Local NWC relay] Could not reserve relay endpoint ({type(exc).__name__})", flush=True)
         finally:
             self._ready.set()
 
     def _access_frame(self, pairs: list[dict[str, str]]) -> bytes:
         frame = {
             "runtime": hashlib.sha256(self._runtime_token.encode("ascii")).hexdigest(),
+            "probe_key": self._probe_key.hex(),
             "pairs": sorted(pairs, key=lambda pair: (pair["wallet"], pair["client"], pair["digest"])),
         }
         if self._receipt_view and self.receipt_url():

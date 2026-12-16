@@ -31,6 +31,7 @@ window.Bolt12I18n.register("landing", {
     "receive.reduce_qr": "QR verkleinern",
     "receive.title": "Standard-Empfangsadressen",
     "receive.wallet": "Mit Wallet öffnen",
+    "relay.title": "Relay Manager",
     "toast.address_copied": "Adresse kopiert."
   },
   "en": {
@@ -64,6 +65,7 @@ window.Bolt12I18n.register("landing", {
     "receive.reduce_qr": "Reduce QR",
     "receive.title": "Standard receiving addresses",
     "receive.wallet": "Open with wallet",
+    "relay.title": "Relay Manager",
     "toast.address_copied": "Address copied."
   },
   "es": {
@@ -97,6 +99,7 @@ window.Bolt12I18n.register("landing", {
     "receive.reduce_qr": "Reducir QR",
     "receive.title": "Direcciones de recepción predeterminadas",
     "receive.wallet": "Abrir con la cartera",
+    "relay.title": "Administrador de relés",
     "toast.address_copied": "Dirección copiada."
   },
   "fr": {
@@ -130,6 +133,7 @@ window.Bolt12I18n.register("landing", {
     "receive.reduce_qr": "Réduire le QR",
     "receive.title": "Adresses de réception par défaut",
     "receive.wallet": "Ouvrir avec le portefeuille",
+    "relay.title": "Gestionnaire de relais",
     "toast.address_copied": "Adresse copiée."
   },
   "pl": {
@@ -163,6 +167,7 @@ window.Bolt12I18n.register("landing", {
     "receive.reduce_qr": "Zmniejsz QR",
     "receive.title": "Domyślne adresy do odbioru",
     "receive.wallet": "Otwórz w portfelu",
+    "relay.title": "Menedżer przekaźnika",
     "toast.address_copied": "Skopiowano adres."
   }
 });
