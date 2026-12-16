@@ -946,7 +946,7 @@ and encrypted notifications. Active connections include internal workers.
 
    | Platform | Relay proxy target for v0.4.5.1 |
    | --- | --- |
-   | **Umbrel** | A proxy on the shared Docker network uses `http://alex-bolt12-pay_web_1:18476` for the Community package, or the service hostname shown in Relay Manager for your installation. The [Umbrel relay deployment](deploy/wp5e-umbrel-relay.yml) also maps host TCP `8787` to client `18476`. Use the reported **LAN proxy target** (for example `http://umbrel.local:8787`) if your proxy uses the host network. Check that the host port is free and keep this plain HTTP origin on your trusted LAN. |
+   | **Umbrel** | A proxy on the shared Docker network uses `http://alex-bolt12-pay_web_1:18476` for the Community package or `http://bolt12-pay_web_1:18476` for the official package. Use the proxy target shown in Relay Manager. No additional host port is published. Both packages can run simultaneously without relay port conflicts. See the [Umbrel relay deployment](deploy/wp5e-umbrel-relay.yml). |
    | **StartOS** | Use the separate **Integrated Relay** interface in the service settings. It routes to client port `18476` independently of the Web UI. Use its TLS domain for the WSS address. See the [StartOS interface configuration](deploy/wp5e-startos-interfaces.patch). |
    | **Docker** | The [Phoenixd-only Compose file](deploy/docker-compose.phoenixd-only.yml) maps host loopback `127.0.0.1:8787` to client `18476`. For other app Compose deployments, see the [relay override](deploy/wp5e-docker-relay.yml). A host proxy uses `http://127.0.0.1:8787` by default. A proxy sharing a private Docker network can use the app service hostname and port `18476`. |
 
