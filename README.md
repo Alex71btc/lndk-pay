@@ -59,7 +59,7 @@ from the authenticated Wallet Manager.
 | Area | Available in v0.4.5.1 |
 | --- | --- |
 | **Lightning payments** | Create and pay BOLT12 offers, BOLT11 invoices and Lightning Addresses; LNURL-pay fallback, LNURL-auth and LNURL-withdraw. Camera scanning, clipboard input, QR-image import, BIP21 and Bitcoin address input. |
-| **Wallet Manager** | Lightning and on-chain balances, channel liquidity for active LND integrations, sats/BTC/fiat display and balance hiding. Receive via BOLT11, BOLT12/BIP353, LNURL or on-chain. |
+| **Wallet Manager** | Lightning and on-chain balances, channel liquidity for active LND integrations, sats/BTC/fiat display and balance hiding. Receive via BOLT11, BOLT12/BIP353, LNURL or on-chain. Configurable block explorer, including your own self-hosted Mempool instance. |
 | **On-chain management** | Manage existing backend wallets: LND UTXO selection, fee recommendations, supported RBF/CPFP; Phoenixd swap-in deposits, splice-out withdrawals, splice tracking and channel CPFP. |
 | **Lightning Address Manager** | Wallet-bound BIP353 and LNURL addresses, alternative offers, independent receiving-backend selection, DNS publication checks and public homepage settings. Optional Cloudflare DNS automation. |
 | **Public alias pages** | Standard receiving addresses, alternative aliases, QR codes, variable or fixed amounts and an explicitly requested BOLT11 fallback invoice. |
@@ -1008,20 +1008,18 @@ still finish; messages queued while disabled are not delivered on reactivation.
 
 ##### Troubleshooting: Multiple NWC connections in Amethyst
 
-When using multiple NWC wallet connections in the same Amethyst instance, balance requests may occasionally get stuck loading, even though Lightning payments still work.
+When multiple NWC connections in the same Amethyst instance used
+`wss://relay.getalby.com/v1`, balance requests occasionally got stuck loading
+while Lightning payments continued to work. This behavior has not been observed
+in testing so far with the integrated BOLT12 Pay relay.
 
-This behavior has been observed when connecting multiple BOLT12 Pay instances (e.g., one on Umbrel and another on StartOS) through the same Nostr relay.
-
-**Workaround:** When creating the NWC connections in BOLT12 Pay, select a **different Nostr relay for each connection**. For example:
-
-- **BOLT12 Pay on Umbrel:** `wss://relay.getalby.com/v1`
-- **BOLT12 Pay on StartOS:** Your own Nostr relay
-
-Both connections can then be used simultaneously in Amethyst.
+If you encounter this behavior with several connections on the Alby relay, try
+using different relays for the affected connections. For example, keep one on
+`wss://relay.getalby.com/v1` and create the other with the
+[integrated BOLT12 Pay relay](#integrated-nostr-relay-khatru) or another compatible
+relay.
 
 If a connection remains unresponsive after changing the configuration, remove the affected wallet connection from Amethyst, close the app and reopen it after a short wait.
-
-The underlying cause has not yet been confirmed and may involve how Amethyst or the relay handles multiple NWC connections.
 
 ---
 
