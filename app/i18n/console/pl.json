@@ -638,5 +638,21 @@
   "zap.activation.saved": "Zapisano ustawienia tożsamości Nostr.",
   "zap.activation.nip05_unverified": "Publikacja NIP-05 jest skonfigurowana. Sprawdź publiczną weryfikację przez HTTPS w kliencie Nostr.",
   "zap.activation.nip05_domain_required": "Przed publikacją skonfiguruj domenę NIP-05.",
-  "manager.privacy_settings": "Ustawienia prywatności"
+  "manager.privacy_settings": "Ustawienia prywatności",
+  "zap.activation.remove": "Usuń tożsamość",
+  "zap.activation.remove_title": "Usunąć tożsamość?",
+  "zap.activation.remove_confirm": "NIP-05 i nowe Zapy zostaną wyłączone dla tego adresu Lightning. Adres, oferta, portfel i historia płatności pozostaną bez zmian.",
+  "zap.activation.remove_history": "Dotychczasowe potwierdzenia i dane dostawy pozostaną zachowane. Dostęp do wcześniejszych powiadomień w zintegrowanym przekaźniku może wygasnąć. Opublikowane zdarzenia Nostr nie zostaną usunięte.",
+  "zap.activation.remove_reference": "Pierwotny profil i pozostałe adresy pozostaną bez zmian.",
+  "zap.activation.remove_profile": "Lokalne powiązanie klucza publicznego i jego indywidualne przekaźniki zostaną usunięte. Konto Nostr i klucze nie zostaną usunięte.",
+  "zap.activation.remove_cancel": "Anuluj",
+  "zap.activation.remove_shared": "Z tej tożsamości korzystają następujące adresy Lightning lub aliasy. Najpierw usuń ich powiązania.",
+  "zap.activation.remove_external": "Ta tożsamość pochodzi z konfiguracji zewnętrznej lub starszej i nie można jej tutaj usunąć.",
+  "zap.activation.remove_pending": "Trwają płatności Zap lub dostawy. Spróbuj ponownie po ich zakończeniu.",
+  "zap.activation.remove_ambiguous": "Nie można bezpiecznie usunąć tej konfiguracji. Tożsamość została zachowana.",
+  "zap.activation.remove_unavailable": "Z tym adresem nie jest powiązana tożsamość, którą można usunąć.",
+  "zap.activation.remove_invalid": "Potwierdź usunięcie osobno, bez innych zmian.",
+  "zap.activation.remove_failed": "Nie udało się potwierdzić usunięcia. Odśwież tożsamość przed ponowną próbą.",
+  "zap.activation.remove_refresh_failed": "Tożsamość usunięto z konfiguracji, ale nie udało się odświeżyć dostępu do przekaźnika. Odśwież i sprawdź menedżer przekaźników; nie powtarzaj usuwania.",
+  "zap.activation.removed": "Tożsamość usunięta."
 }

@@ -1,5 +1,7 @@
 """Address-bound opt-in and its shared LNURL policy, using synthetic wallets."""
 
+import asyncio
+import copy
 import json
 from pathlib import Path
 import tempfile
@@ -29,7 +31,7 @@ class ZapActivationTests(unittest.IsolatedAsyncioTestCase):
         self.file = root / "config.json"
         self.enterContext(patch.object(config, "CONFIG_PATH", self.file))
         self.enterContext(patch.multiple(
-            owner, APP_DATA_DIR=root, CONFIG_DIR=root, DB_PATH=root / "wallet.db", PAY_UI_PASSWORD="",
+            owner, APP_DATA_DIR=root, CONFIG_DIR=root, CONFIG_JSON_PATH=self.file, DB_PATH=root / "wallet.db", PAY_UI_PASSWORD="",
             PAY_SESSIONS={}, NWC_SESSIONS={}, LNURL_BASE_DOMAIN="", LNURL_BASE_URL="",
             LNURL_ALIAS_MAP={}, NOSTR_NAME_MAP={"environment": PROFILE},
         ))
@@ -353,3 +355,427 @@ class ZapActivationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config.load_config(), before)
         self.assertFalse(result.json()["zap_enabled"])
         self.assertFalse(result.json()["nip05_enabled"])
+
+    async def test_remove_direct_legacy_no_fallback_and_reassociate(self):
+        before = config.load_config()
+        draft = await self.preview("legacy")
+        self.assertTrue(draft["removal"]["allowed"])
+        with patch.object(owner, "_ensure_nostr_server_key_for_nwc", AsyncMock()) as signer:
+            result = await self.change(draft, action="remove")
+            signer.assert_not_awaited()
+        self.assertEqual(result.status_code, 200, result.text)
+        state = result.json()
+        self.assertIsNone(state["identity"])
+        self.assertFalse(state["zap_enabled"] or state["nip05_enabled"] or state["removal"]["present"])
+        expected = copy.deepcopy(before)
+        expected["identity_map"]["legacy"] = owner._REMOVED_IDENTITY
+        self.assertEqual(config.load_config(), expected)
+        self.assertFalse((await self.client.get("/.well-known/lnurlp/legacy")).json()["allowsNostr"])
+        self.assertFalse((await self.client.get("/.well-known/nostr.json", params={"name": "legacy"})).json()["names"])
+        with patch.object(owner, "_create_public_bound_invoice", AsyncMock(return_value={
+            "payment_request": "fixture-invoice", "payment_hash": "ab" * 32,
+        })) as create:
+            zap = await self.client.get("/api/lnurl/callback/legacy", params={"amount": 21000, "nostr": "fixture"})
+            self.assertEqual(zap.status_code, 403)
+            create.assert_not_awaited()
+            normal = await self.client.get("/api/lnurl/callback/legacy", params={"amount": 21000})
+            self.assertEqual(normal.status_code, 200, normal.text)
+            self.assertEqual(create.await_args.args, (LND,))
+            self.assertEqual(create.await_args.kwargs["method"], "lightning_address")
+        self.assertEqual((await self.change(state, action="remove")).status_code, 409)
+        fresh = await self.preview("legacy")
+        reassociated = await self.change(fresh, action="save", nip05_enabled=True, nostr_pubkey=NEW_PROFILE)
+        self.assertEqual(reassociated.status_code, 200, reassociated.text)
+        self.assertTrue(reassociated.json()["nip05_enabled"])
+        self.assertFalse(reassociated.json()["zap_enabled"])
+        self.assertTrue(reassociated.json()["identity"]["relays_inherited"])
+
+    async def test_remove_reference_preserves_source_even_last_reference_and_shared_block(self):
+        result = await self.change(await self.preview("tip"), action="save", identity_alias="legacy",
+                                   nip05_enabled=True, zap_enabled=True)
+        self.assertEqual(result.status_code, 200, result.text)
+        before = config.load_config()
+        source = await self.preview("legacy")
+        self.assertEqual(source["removal"]["reason"], "remove_shared")
+        self.assertEqual(source["removal"]["dependents"], 1)
+        self.assertEqual(source["removal"]["references"], [f"tip@{DOMAIN}"])
+        self.assertEqual((await self.change(source, action="remove")).status_code, 409)
+        self.assertEqual(config.load_config(), before)
+        draft = await self.preview("tip")
+        self.assertEqual(draft["removal"]["scope"], "reference")
+        result = await self.change(draft, action="remove")
+        self.assertEqual(result.status_code, 200, result.text)
+        before["identity_map"]["tip"] = owner._REMOVED_IDENTITY
+        self.assertEqual(config.load_config(), before)
+        self.assertEqual((await self.preview("legacy"))["identity"]["relays"], RELAYS)
+        self.assertEqual((await self.preview("legacy"))["removal"]["allowed"], True)
+        self.assertFalse((await self.client.get("/.well-known/lnurlp/tip")).json()["allowsNostr"])
+
+    async def test_remove_external_and_shadowed_fallback_but_detach_external_reference(self):
+        draft = await self.preview("environment")
+        self.assertEqual(draft["removal"]["reason"], "remove_external")
+        self.assertEqual((await self.change(draft, action="remove")).status_code, 409)
+        result = await self.change(await self.preview("tip"), identity_alias="environment")
+        self.assertEqual(result.status_code, 200, result.text)
+        result = await self.change(await self.preview("tip"), action="remove")
+        self.assertEqual(result.status_code, 200, result.text)
+        config.mutate_runtime_config(lambda cfg: cfg.update(nostr={"name_map": {"legacy": NEW_PROFILE}}) or True)
+        before = self.file.read_bytes()
+        draft = await self.preview("legacy")
+        self.assertEqual(draft["removal"]["reason"], "remove_external")
+        self.assertEqual((await self.change(draft, action="remove")).status_code, 409)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    async def test_remove_queue_blocks_pending_and_preserves_terminal_and_unrelated_jobs(self):
+        self.signer.return_value = ""
+        for job in (
+            {"identity_alias": "legacy", "published": False},
+            {"identity_alias": "legacy", "receipt_published": True, "dm_event": {"id": "fixture"}},
+            {"identifier": f"legacy@{DOMAIN}", "processing_finished": True, "terminal_reason": "invoice expired unpaid"},
+            {"published": False},
+        ):
+            config.mutate_runtime_config(lambda cfg: cfg.update(pending_zaps={"fixture": job}) or True)
+            before = self.file.read_bytes()
+            draft = await self.preview("legacy")
+            self.assertEqual(draft["removal"]["reason"], "remove_pending")
+            self.assertEqual((await self.change(draft, action="remove")).status_code, 409)
+            self.assertEqual(self.file.read_bytes(), before)
+        jobs = {"terminal": {"identity_alias": "legacy", "published": True, "receipt_event": {"id": "receipt"},
+                             "dm_event": {"id": "dm"}, "dm_local_staged": True},
+                "other": {"identity_alias": "tip", "recipient_pubkey_hex": PROFILE, "published": False}}
+        config.mutate_runtime_config(lambda cfg: cfg.update(pending_zaps=jobs) or True)
+        result = await self.change(await self.preview("legacy"), action="remove")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(config.load_config()["pending_zaps"], jobs)
+
+    async def test_remove_rechecks_queue_and_inflight_admission(self):
+        result = await self.change(await self.preview("legacy"))
+        self.assertEqual(result.status_code, 200, result.text)
+        draft = await self.preview("legacy")
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def create(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return {"payment_request": "fixture-invoice", "payment_hash": "ac" * 32}
+
+        with patch.object(owner, "_create_public_bound_invoice", side_effect=create):
+            payment = asyncio.create_task(self.client.get("/api/lnurl/callback/legacy", params={
+                "amount": 21000, "nostr": json.dumps(signed_zap_request(recipient_pubkey=PROFILE))}))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                refused = await self.change(draft, action="remove")
+                self.assertEqual(refused.status_code, 409, refused.text)
+                self.assertEqual(refused.json()["detail"]["code"], "zap.activation.remove_pending")
+            finally:
+                release.set()
+                response = await payment
+            self.assertEqual(response.status_code, 200, response.text)
+        refused = await self.change(draft, action="remove")
+        self.assertEqual(refused.json()["detail"]["code"], "zap.activation.remove_pending")
+        self.assertIn("nostr_pubkey", config.load_config()["identity_map"]["legacy"])
+
+    async def test_remove_revision_auth_and_extra_fields_atomic_failure(self):
+        draft = await self.preview("legacy")
+        body = {key: draft[key] for key in ("address", "revision")}
+        body.update(action="remove", confirmed=True)
+        before = self.file.read_bytes()
+        self.assertEqual((await self.client.post(ENDPOINT, json=body)).status_code, 403)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=owner.app),
+                                     base_url="https://setup.invalid") as anonymous:
+            self.assertEqual((await anonymous.post(ENDPOINT, json=body)).status_code, 401)
+        self.assertEqual((await self.change(draft, action="remove", confirmed=False)).status_code, 422)
+        self.assertEqual((await self.change(draft, action="remove", zap_enabled=None)).status_code, 422)
+        with patch.object(config, "_atomic_write_config", side_effect=OSError("test")):
+            self.assertEqual((await self.change(draft, action="remove")).status_code, 503)
+        self.assertEqual(self.file.read_bytes(), before)
+        config.mutate_runtime_config(lambda cfg: cfg["identity_map"].update(tip={
+            "zap_identity_alias": "legacy", "zap_enabled": False}) or True)
+        self.assertEqual((await self.change(draft, action="remove")).json()["detail"]["code"], "zap.activation.conflict")
+        self.assertEqual((await self.preview("legacy"))["removal"]["reason"], "remove_shared")
+
+    async def test_remove_never_overwrites_worker_updates_and_reports_refresh_failure(self):
+        from types import SimpleNamespace
+        cfg = config.load_config()
+        cfg.update({config.RELAY_ENABLED_KEY: True, config.RELAY_NOTIFICATIONS_KEY: {"mode": "both", "epoch": "43" * 32},
+                    "pending_zaps": {"fixture": {"identity_alias": "tip", "published": False}},
+                    "local_nwc_relay_client_url": "wss://private.example"})
+        config.save_config(cfg)
+        draft = await self.preview("legacy")
+        config.mutate_runtime_config(lambda cfg: cfg["pending_zaps"]["fixture"].update(published=True) or True)
+        before = config.load_config()
+        relay = SimpleNamespace(enabled=True, refresh_access=AsyncMock(return_value=False))
+        with patch.object(owner.app.state, "local_nwc_relay", relay, create=True):
+            result = await self.change(draft, action="remove")
+        self.assertEqual(result.status_code, 503, result.text)
+        self.assertEqual(result.json()["detail"], {"code": "zap.activation.remove_refresh_failed", "committed": True})
+        relay.refresh_access.assert_awaited_once()
+        before["identity_map"]["legacy"] = owner._REMOVED_IDENTITY
+        self.assertEqual(config.load_config(), before)
+        self.assertFalse((await self.preview("legacy"))["removal"]["present"])
+
+    async def test_remove_malformed_unknown_and_duplicate_aggregate(self):
+        before = config.load_config()
+        config.mutate_runtime_config(lambda cfg: cfg["identity_map"]["legacy"].update(extra="retain") or True)
+        self.assertEqual((await self.preview("legacy"))["removal"]["reason"], "remove_ambiguous")
+        config.save_config(before)
+        config.mutate_runtime_config(lambda cfg: cfg["identity_map"].update(tip={
+            "nostr_pubkey": PROFILE, "nip05_enabled": True, "relays": ["wss://another.example"]}) or True)
+        self.assertTrue((await self.preview("legacy"))["removal"]["allowed"])
+        self.assertEqual((await self.preview("tip"))["removal"]["reason"], "remove_ambiguous")
+
+
+class RemoveIdentityTransactionTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise the actual transaction without relying on ASGI test transport."""
+    async def asyncSetUp(self):
+        from backend import nwc
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file = root / "config.json"
+        self.nwc_file = root / "nwc-connections.fixture"
+        self.history_file = root / "wallet.db"
+        self.enterContext(patch.object(config, "CONFIG_PATH", self.file))
+        self.enterContext(patch.object(nwc, "NWC_CONNECTIONS_PATH", self.nwc_file))
+        self.enterContext(patch.multiple(owner, APP_DATA_DIR=root, CONFIG_DIR=root, CONFIG_JSON_PATH=self.file,
+                                         DB_PATH=self.history_file, LNURL_BASE_DOMAIN="", LNURL_BASE_URL="",
+                                         LNURL_ALIAS_MAP={}, NOSTR_NAME_MAP={}, _ZAP_QUEUE_IN_FLIGHT=0))
+        self.enterContext(patch.object(owner, "_nostr_server_pubkey_hex", return_value=SIGNER))
+        # Deliberately opaque sentinel contents: removal must not access these
+        # storage paths at all, even if they contain unrelated data.
+        self.nwc_file.write_bytes(b"synthetic NWC identity URI permissions budget")
+        self.history_file.write_bytes(b"synthetic payment history")
+        config.save_config({
+            "lnurl_base_domain": DOMAIN, "lnurl_base_url": f"https://{DOMAIN}",
+            "nip05_domain": "profile.example.invalid", "public_lnurl_address": f"wallet@{DOMAIN}",
+            "public_receiving_backend_id": PHOENIX, "address_privacy": {"lnurl_wildcard": False},
+            "lightning_backend": {"active": LND, "lnd": {"enabled": True}, "phoenixd": {"id": PHOENIX}},
+            "aliases": {"legacy": {"backend_id": LND, "description": "Fixture", "last_offer": "lno1fixture"},
+                        "tip": {"backend_id": PHOENIX}, "other": {"backend_id": LND}},
+            "identity_map": {
+                "legacy": {"nostr_pubkey": PROFILE, "relays": RELAYS, "nip05_enabled": True, "zap_enabled": True},
+                "tip": {"zap_identity_alias": "legacy", "zap_managed": True, "zap_enabled": True,
+                        "nip05_enabled": True, "nip05_use_zap_identity": True},
+                "other": {"nostr_pubkey": NEW_PROFILE, "relays": ["wss://other.invalid"], "zap_managed": True,
+                          "zap_enabled": True, "nip05_enabled": True},
+            },
+        })
+
+    def payload(self, alias):
+        return owner.ZapActivation(action="remove", confirmed=True, address=f"{alias}@{DOMAIN}",
+                                   revision=owner._setup_revision(config.load_config()))
+
+    async def refused(self, payload, expected):
+        before = self.file.read_bytes()
+        with self.assertRaises(HTTPException) as error:
+            await owner._remove_zap_identity(payload)
+        self.assertEqual(error.exception.detail["code"], "zap.activation." + expected)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    async def test_detach_then_remove_original_without_touching_wallet_or_history(self):
+        before = config.load_config()
+        await self.refused(self.payload("legacy"), "remove_shared")
+        result = await owner._remove_zap_identity(self.payload("tip"))
+        self.assertIsNone(json.loads(result.body)["identity"])
+        before["identity_map"]["tip"] = dict(owner._REMOVED_IDENTITY)
+        self.assertEqual(config.load_config(), before)
+        self.assertEqual(owner._lnurl_zap_keys("tip", config.load_config()), ("", ""))
+        self.assertEqual(owner._nostr_well_known_data(config.load_config(), "tip"), {"names": {}})
+        result = await owner._remove_zap_identity(self.payload("legacy"))
+        self.assertEqual(json.loads(result.body)["status"], "off")
+        before["identity_map"]["legacy"] = dict(owner._REMOVED_IDENTITY)
+        self.assertEqual(config.load_config(), before)
+        self.assertEqual(owner._lnurl_zap_keys("legacy", config.load_config()), ("", ""))
+        self.assertEqual(zap_notifications.recipient_map(config.load_config(), {}), {"other": NEW_PROFILE})
+        self.assertEqual(self.nwc_file.read_bytes(), b"synthetic NWC identity URI permissions budget")
+        self.assertEqual(self.history_file.read_bytes(), b"synthetic payment history")
+        await self.refused(self.payload("legacy"), "remove_unavailable")
+
+    async def test_lock_guard_and_new_pending_queue_job_after_preview(self):
+        payload = self.payload("tip")
+        # No process-local reservation is required for the file guard to
+        # protect an admission by another cooperative process.
+        with config.zap_identity_admission_guard():
+            await self.refused(payload, "remove_pending")
+        async with owner._zap_queue_admission(True):
+            await self.refused(payload, "remove_pending")
+            owner._queue_pending_zap("fixture", {"identity_alias": "tip", "published": False})
+        await self.refused(payload, "remove_pending")
+        config.mutate_runtime_config(lambda cfg: cfg["pending_zaps"]["fixture"].update(published=True) or True)
+        before = copy.deepcopy(config.load_config())
+        await owner._remove_zap_identity(payload)  # queue changed, not the setup revision
+        before["identity_map"]["tip"] = owner._REMOVED_IDENTITY
+        self.assertEqual(config.load_config(), before)
+
+    async def test_stale_reference_external_map_and_uncertain_queue_fail_closed(self):
+        payload = self.payload("tip")
+        config.mutate_runtime_config(lambda cfg: cfg["identity_map"]["other"].update(zap_identity_alias="tip") or True)
+        await self.refused(payload, "conflict")
+        await self.refused(self.payload("tip"), "remove_shared")
+        config.mutate_runtime_config(lambda cfg: cfg["identity_map"]["other"].pop("zap_identity_alias") or True)
+        config.mutate_runtime_config(lambda cfg: cfg.update(nostr={"name_map": {"tip": PROFILE}}) or True)
+        await self.refused(self.payload("tip"), "remove_external")
+        config.mutate_runtime_config(lambda cfg: cfg.pop("nostr") or True)
+        config.mutate_runtime_config(lambda cfg: cfg.update(pending_zaps={"bad": {"identifier": "?"}}) or True)
+        await self.refused(self.payload("tip"), "remove_pending")
+
+    async def test_write_failure_and_runtime_refresh_failure_are_distinct(self):
+        from types import SimpleNamespace
+        payload = self.payload("tip")
+        with patch.object(config, "_atomic_write_config", side_effect=OSError("test")):
+            await self.refused(payload, "remove_failed")
+        config.mutate_runtime_config(lambda cfg: cfg.update({
+            config.RELAY_ENABLED_KEY: True, config.RELAY_NOTIFICATIONS_KEY: {"mode": "integrated", "epoch": "43" * 32}
+        }) or True)
+        before = config.load_config()
+        relay = SimpleNamespace(enabled=True, refresh_access=AsyncMock(return_value=False))
+        with patch.object(owner.app.state, "local_nwc_relay", relay, create=True):
+            with self.assertRaises(HTTPException) as error:
+                await owner._remove_zap_identity(self.payload("tip"))
+        self.assertEqual(error.exception.detail, {"code": "zap.activation.remove_refresh_failed", "committed": True})
+        relay.refresh_access.assert_awaited_once()
+        before["identity_map"]["tip"] = dict(owner._REMOVED_IDENTITY)
+        self.assertEqual(config.load_config(), before)
+
+    async def test_integrated_projection_revokes_only_detached_alias(self):
+        from backend.local_nwc_relay import LocalNwcRelay
+        import time
+
+        signer_private = "33" * 32
+        signer = owner.coincurve.PrivateKey(bytes.fromhex(signer_private)).public_key_xonly.format().hex()
+        epoch = "43" * 32
+        jobs = {}
+        for alias, recipient in (("tip", PROFILE), ("legacy", PROFILE), ("other", NEW_PROFILE)):
+            # Use distinct signed events even when the recipient key is shared.
+            event = owner._sign_nostr_event_with_privkey({
+                "kind": 4, "created_at": int(time.time()), "tags": [["p", recipient]],
+                "content": f"{alias}?iv=synthetic"
+            }, signer_private)
+            jobs[alias] = {"identity_alias": alias, "recipient_pubkey_hex": recipient, "published": True,
+                           "dm_local_staged": True, "dm_event": event,
+                           "notification_delivery": {"mode": "integrated", "epoch": epoch}}
+        config.mutate_runtime_config(lambda cfg: cfg.update({
+            config.RELAY_ENABLED_KEY: True, config.RELAY_NOTIFICATIONS_KEY: {"mode": "integrated", "epoch": epoch},
+            config.RELAY_OWN_RECEIPTS_KEY: True, config.RELAY_PUBLIC_URL_KEY: "wss://relay.example.invalid/",
+            "pending_zaps": jobs,
+        }) or True)
+        before = config.load_config()
+        pairs = [{"wallet": "11" * 32, "client": "22" * 32, "digest": "ab" * 32},
+                 {"wallet": "33" * 32, "client": "44" * 32, "digest": "cd" * 32}]
+        receipt_view = [{"id": "fixture-receipt", "kind": 9735}]
+        relay = LocalNwcRelay(before, access_pairs=lambda _: pairs, receipt_view=lambda: receipt_view,
+                              notification_view=lambda: zap_notifications.projection(config.load_config(), signer, {}))
+        pre = json.loads(relay._access_frame(pairs))
+        self.assertEqual(len(pre["notifications"]["events"]), 3)
+        projections = []
+
+        async def refresh():
+            projections.append(json.loads(relay._access_frame(pairs)))
+            return True
+
+        with (patch.object(owner.app.state, "local_nwc_relay", relay, create=True),
+              patch.object(relay, "refresh_access", AsyncMock(side_effect=refresh)) as refresh_access):
+            await owner._remove_zap_identity(self.payload("tip"))
+        refresh_access.assert_awaited_once()
+        post = projections[0]
+        self.assertEqual(post["pairs"], pre["pairs"])
+        self.assertEqual(post["receipts"], pre["receipts"])
+        self.assertEqual(post["notifications"]["recipients"], pre["notifications"]["recipients"])
+        self.assertEqual(post["notifications"]["epoch"], pre["notifications"]["epoch"])
+        self.assertEqual({e["id"] for e in post["notifications"]["events"]},
+                         {jobs[a]["dm_event"]["id"] for a in ("legacy", "other")})
+        self.assertEqual(config.load_config()["pending_zaps"], jobs)
+        before["identity_map"]["tip"] = dict(owner._REMOVED_IDENTITY)
+        self.assertEqual(config.load_config(), before)
+
+    async def test_standard_nip05_only_removal_and_signer_unavailable(self):
+        config.mutate_runtime_config(lambda cfg: cfg["identity_map"].update(wallet={
+            "nostr_pubkey": owner.coincurve.PrivateKey(b"\x35" * 32).public_key_xonly.format().hex(),
+            "relays": RELAYS, "nip05_enabled": True, "zap_enabled": False, "zap_managed": True
+        }) or True)
+        before = config.load_config()
+        with patch.object(owner, "_nostr_server_pubkey_hex", return_value=""):
+            result = await owner._remove_zap_identity(self.payload("wallet"))
+        state = json.loads(result.body)
+        self.assertEqual(state["wallet"], "Phoenixd")
+        self.assertIsNone(state["identity"])
+        self.assertFalse(state["zap_enabled"] or state["nip05_enabled"])
+        before["identity_map"]["wallet"] = dict(owner._REMOVED_IDENTITY)
+        self.assertEqual(config.load_config(), before)
+
+    async def test_callback_revalidates_identity_after_admission_race(self):
+        from starlette.requests import Request
+        request = Request({"type": "http", "headers": [], "client": ("192.0.2.1", 12345)})
+        event = signed_zap_request(recipient_pubkey=PROFILE)
+
+        def simulate_removal(**kwargs):
+            # Another cooperative process commits after preliminary validation,
+            # before this callback acquires its shared admission guard.
+            config.mutate_runtime_config(lambda cfg: cfg["identity_map"].update(tip=dict(owner._REMOVED_IDENTITY)) or True)
+            return event
+
+        with (patch.object(owner, "_check_public_alias_invoice_rate_limit"),
+              patch.object(owner, "_parse_zap_request", side_effect=simulate_removal),
+              patch.object(owner, "_create_public_bound_invoice", AsyncMock()) as create):
+            with self.assertRaises(HTTPException) as error:
+                await owner.lnurl_callback("tip", 21000, None, json.dumps(event), None, request=request)
+            self.assertEqual(error.exception.status_code, 409)
+            create.assert_not_awaited()
+        self.assertFalse(config.load_config().get("pending_zaps"))
+        self.assertEqual(owner._ZAP_QUEUE_IN_FLIGHT, 0)
+
+    async def test_unexpected_policy_projection_error_stops_stale_relay(self):
+        from unittest.mock import Mock
+        from backend.local_nwc_relay import LocalNwcRelay
+        relay = LocalNwcRelay({config.RELAY_ENABLED_KEY: True},
+                              access_pairs=Mock(side_effect=TypeError("synthetic projection failure")))
+        process = Mock(returncode=None, wait=AsyncMock(), kill=Mock())
+        relay.legacy_loopback = False
+        relay._process = relay._policy_process = process
+        relay._ready.set()
+        relay._state = "ready"
+        with patch.object(relay, "status", return_value={"state": "ready"}):
+            self.assertFalse(await relay.refresh_access())
+        process.kill.assert_called_once()
+        process.wait.assert_awaited_once()
+        self.assertFalse(relay._ready.is_set())
+        self.assertEqual(relay._state, "restarting")
+
+    def test_removal_preview_lists_current_referencing_addresses_only_for_auth(self):
+        from starlette.requests import Request
+        # Include the standard address, a registered receiving alias, and a
+        # standalone profile without a Lightning address. Disabled references
+        # still count; unrelated identities do not appear in the list.
+        config.mutate_runtime_config(lambda cfg: cfg["identity_map"].update({
+            "wallet": {"zap_identity_alias": "legacy", "zap_enabled": False},
+            "standalone": {"zap_identity_alias": "legacy", "nip05_enabled": True},
+        }) or True)
+        config.initialize_ui_password("synthetic-preview-password")
+        with patch.multiple(owner, PAY_UI_PASSWORD="", PAY_SESSIONS={}):
+            anonymous = Request({"type": "http", "headers": []})
+            with self.assertRaises(HTTPException) as error:
+                owner.get_zap_activation(anonymous, f"legacy@{DOMAIN}")
+            self.assertEqual(error.exception.status_code, 401)
+            token = owner._create_pay_session(owner._get_effective_ui_password_hash())
+            authorized = Request({"type": "http", "headers": [
+                (b"cookie", f"{owner.PAY_UI_COOKIE_NAME}={token}".encode("ascii"))
+            ]})
+
+            def preview():
+                before = self.file.read_bytes()
+                response = owner.get_zap_activation(authorized, f"legacy@{DOMAIN}")
+                self.assertIn("no-store", response.headers["cache-control"])
+                self.assertEqual(self.file.read_bytes(), before)
+                return json.loads(response.body)["removal"]
+
+            result = preview()
+            self.assertEqual(result["reason"], "remove_shared")
+            self.assertFalse(result["allowed"])
+            self.assertEqual(result["dependents"], 3)
+            self.assertEqual(result["references"], ["standalone", f"tip@{DOMAIN}", f"wallet@{DOMAIN}"])
+            # Data are calculated from the latest configuration, not cached.
+            config.mutate_runtime_config(lambda cfg: cfg["identity_map"].pop("standalone") or True)
+            self.assertEqual(preview()["references"], [f"tip@{DOMAIN}", f"wallet@{DOMAIN}"])
+            config.mutate_runtime_config(lambda cfg: cfg["identity_map"].pop("tip") or True)
+            config.mutate_runtime_config(lambda cfg: cfg["identity_map"].pop("wallet") or True)
+            result = preview()
+            self.assertTrue(result["allowed"])
+            self.assertEqual(result["references"], [])

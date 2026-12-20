@@ -638,5 +638,21 @@
   "zap.activation.saved": "Nostr identity settings saved.",
   "zap.activation.nip05_unverified": "NIP-05 publication is configured. Check public HTTPS verification in your Nostr client.",
   "zap.activation.nip05_domain_required": "Set a NIP-05 domain in Setup before publishing.",
-  "manager.privacy_settings": "Privacy settings"
+  "manager.privacy_settings": "Privacy settings",
+  "zap.activation.remove": "Remove identity",
+  "zap.activation.remove_title": "Remove identity?",
+  "zap.activation.remove_confirm": "NIP-05 and new Zaps will be disabled for this Lightning address. Your Lightning address, offer, wallet and payment history remain unchanged.",
+  "zap.activation.remove_history": "Existing receipts and delivery data are retained. Access to previous notifications on the integrated relay may end. Already published Nostr events are not deleted.",
+  "zap.activation.remove_reference": "The original profile and other addresses remain unchanged.",
+  "zap.activation.remove_profile": "The local public-key association and its individual relay settings will be removed. Your Nostr account and keys are not deleted.",
+  "zap.activation.remove_cancel": "Cancel",
+  "zap.activation.remove_shared": "This identity is used by the following Lightning addresses or aliases. Remove their associations first.",
+  "zap.activation.remove_external": "This identity is defined by external or legacy configuration and cannot be removed here.",
+  "zap.activation.remove_pending": "Zap payments or deliveries are still in progress. Try again after they finish.",
+  "zap.activation.remove_ambiguous": "This configuration cannot be safely removed. The identity has been retained.",
+  "zap.activation.remove_unavailable": "No removable identity is associated with this address.",
+  "zap.activation.remove_invalid": "Removal must be confirmed separately, without additional changes.",
+  "zap.activation.remove_failed": "Removal could not be verified. Reload the identity before trying again.",
+  "zap.activation.remove_refresh_failed": "Identity removed from configuration, but relay access could not be refreshed. Reload and verify the Relay Manager; do not repeat removal.",
+  "zap.activation.removed": "Identity removed."
 }

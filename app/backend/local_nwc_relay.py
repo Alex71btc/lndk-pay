@@ -518,7 +518,10 @@ class LocalNwcRelay:
                     self.status()["state"] == "ready"
                     and (required_client is None or any(pair["client"] == required_client for pair in pairs))
                 )
-            except (OSError, ValueError, TimeoutError):
+            except Exception:
+                # Any failed policy construction or acknowledgement can leave
+                # stale access installed. Fail closed, including unexpected
+                # projection errors; cancellation still propagates.
                 self._ready.clear()
                 self._state = "restarting"
                 try:

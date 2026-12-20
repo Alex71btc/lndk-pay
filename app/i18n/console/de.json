@@ -638,5 +638,21 @@
   "zap.activation.saved": "Einstellungen zur Nostr-Identität gespeichert.",
   "zap.activation.nip05_unverified": "Die NIP-05-Veröffentlichung ist eingerichtet. Prüfe die öffentliche HTTPS-Verifikation in deinem Nostr-Client.",
   "zap.activation.nip05_domain_required": "Lege vor der Veröffentlichung eine NIP-05-Domain im Setup fest.",
-  "manager.privacy_settings": "Datenschutzeinstellungen"
+  "manager.privacy_settings": "Datenschutzeinstellungen",
+  "zap.activation.remove": "Identität entfernen",
+  "zap.activation.remove_title": "Identität entfernen?",
+  "zap.activation.remove_confirm": "NIP-05 und neue Zaps werden für diese Lightning-Adresse deaktiviert. Lightning-Adresse, Offer, Wallet und Zahlungshistorie bleiben unverändert.",
+  "zap.activation.remove_history": "Bestehende Receipts und Zustellungsdaten bleiben erhalten. Der Zugriff auf frühere Benachrichtigungen im integrierten Relay kann entfallen. Bereits veröffentlichte Nostr-Ereignisse werden nicht gelöscht.",
+  "zap.activation.remove_reference": "Das ursprüngliche Profil und andere Adressen bleiben unverändert.",
+  "zap.activation.remove_profile": "Die lokale Public-Key-Zuordnung und ihre individuellen Relay-Einstellungen werden entfernt. Dein Nostr-Konto und deine Schlüssel werden nicht gelöscht.",
+  "zap.activation.remove_cancel": "Abbrechen",
+  "zap.activation.remove_shared": "Diese Identität wird von den folgenden Lightning-Adressen oder Aliasen verwendet. Entferne zuerst deren Zuordnungen.",
+  "zap.activation.remove_external": "Diese Identität stammt aus externer oder älterer Konfiguration und kann hier nicht entfernt werden.",
+  "zap.activation.remove_pending": "Zap-Zahlungen oder Zustellungen laufen noch. Versuche es nach deren Abschluss erneut.",
+  "zap.activation.remove_ambiguous": "Diese Konfiguration kann nicht sicher entfernt werden. Die Identität bleibt erhalten.",
+  "zap.activation.remove_unavailable": "Dieser Adresse ist keine entfernbare Identität zugeordnet.",
+  "zap.activation.remove_invalid": "Das Entfernen muss separat und ohne weitere Änderungen bestätigt werden.",
+  "zap.activation.remove_failed": "Die Entfernung konnte nicht bestätigt werden. Lade die Identität vor einem erneuten Versuch neu.",
+  "zap.activation.remove_refresh_failed": "Identität aus der Konfiguration entfernt, aber der Relay-Zugriff konnte nicht aktualisiert werden. Lade neu und prüfe den Relay Manager; wiederhole die Entfernung nicht.",
+  "zap.activation.removed": "Identität entfernt."
 }

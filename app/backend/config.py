@@ -102,6 +102,37 @@ def config_write_transaction(path=None):
             os.close(fd)
 
 
+@contextmanager
+def zap_identity_admission_guard(*, exclusive=False):
+    """Shared by payable Zap admissions; exclusive only for identity removal.
+
+    This is NOT the configuration write lock. Admissions can hold it across
+    wallet awaits, while removal tries it without waiting. The stable sibling
+    inode also protects cooperative workers in separate processes.
+    """
+    path = os.path.abspath(os.fspath(CONFIG_PATH))
+    lock_path = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".zap-admission.lock")
+    fd = None
+    try:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("Zap admission lock must be a regular file")
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if exclusive:
+                raise HTTPException(409, detail={"code": "zap.activation.remove_pending"}) from None
+            raise HTTPException(503, "Nostr identity update in progress; retry") from None
+        except OSError:
+            detail = {"code": "zap.activation.remove_failed"} if exclusive else "Zap receipt queue unavailable"
+            raise HTTPException(503, detail=detail) from None
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 SETUP_CONFIG_FIELDS = frozenset({
     "ui_password_hash", "lightning_backend", "aliases",
     "public_receiving_backend_id", "bip353_publications",

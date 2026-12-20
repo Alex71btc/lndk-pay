@@ -638,5 +638,21 @@
   "zap.activation.saved": "Ajustes de identidad Nostr guardados.",
   "zap.activation.nip05_unverified": "La publicación NIP-05 está configurada. Comprueba la verificación pública por HTTPS en tu cliente Nostr.",
   "zap.activation.nip05_domain_required": "Configura un dominio NIP-05 antes de publicar.",
-  "manager.privacy_settings": "Ajustes de privacidad"
+  "manager.privacy_settings": "Ajustes de privacidad",
+  "zap.activation.remove": "Eliminar identidad",
+  "zap.activation.remove_title": "¿Eliminar identidad?",
+  "zap.activation.remove_confirm": "NIP-05 y los nuevos Zaps se desactivarán para esta dirección Lightning. La dirección, la oferta, el monedero y el historial de pagos no cambian.",
+  "zap.activation.remove_history": "Se conservan los recibos y los datos de entrega. Puede perderse el acceso a notificaciones anteriores en el relay integrado. No se eliminan eventos Nostr ya publicados.",
+  "zap.activation.remove_reference": "El perfil original y las demás direcciones no cambian.",
+  "zap.activation.remove_profile": "Se eliminarán la asociación local de la clave pública y sus relays individuales. No se eliminan tu cuenta Nostr ni tus claves.",
+  "zap.activation.remove_cancel": "Cancelar",
+  "zap.activation.remove_shared": "Las siguientes direcciones Lightning o alias utilizan esta identidad. Elimina primero sus asociaciones.",
+  "zap.activation.remove_external": "Esta identidad procede de una configuración externa o antigua y no se puede eliminar aquí.",
+  "zap.activation.remove_pending": "Hay pagos Zap o entregas en curso. Inténtalo cuando terminen.",
+  "zap.activation.remove_ambiguous": "No se puede eliminar esta configuración de forma segura. Se conserva la identidad.",
+  "zap.activation.remove_unavailable": "Esta dirección no tiene una identidad que se pueda eliminar.",
+  "zap.activation.remove_invalid": "Confirma la eliminación por separado, sin otros cambios.",
+  "zap.activation.remove_failed": "No se ha podido verificar la eliminación. Recarga la identidad antes de intentarlo de nuevo.",
+  "zap.activation.remove_refresh_failed": "Identidad eliminada de la configuración, pero no se pudo actualizar el acceso al relay. Recarga y comprueba el gestor de relays; no repitas la eliminación.",
+  "zap.activation.removed": "Identidad eliminada."
 }

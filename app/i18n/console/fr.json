@@ -638,5 +638,21 @@
   "zap.activation.saved": "Paramètres de l’identité Nostr enregistrés.",
   "zap.activation.nip05_unverified": "La publication NIP-05 est configurée. Vérifiez la validation publique via HTTPS dans votre client Nostr.",
   "zap.activation.nip05_domain_required": "Configurez un domaine NIP-05 avant la publication.",
-  "manager.privacy_settings": "Paramètres de confidentialité"
+  "manager.privacy_settings": "Paramètres de confidentialité",
+  "zap.activation.remove": "Retirer l’identité",
+  "zap.activation.remove_title": "Retirer l’identité ?",
+  "zap.activation.remove_confirm": "NIP-05 et les nouveaux Zaps seront désactivés pour cette adresse Lightning. L’adresse, l’offre, le portefeuille et l’historique des paiements restent inchangés.",
+  "zap.activation.remove_history": "Les reçus et les données de livraison sont conservés. L’accès aux anciennes notifications sur le relais intégré peut prendre fin. Les événements Nostr déjà publiés ne sont pas supprimés.",
+  "zap.activation.remove_reference": "Le profil d’origine et les autres adresses restent inchangés.",
+  "zap.activation.remove_profile": "L’association locale de la clé publique et ses relais individuels seront retirés. Ton compte Nostr et tes clés ne sont pas supprimés.",
+  "zap.activation.remove_cancel": "Annuler",
+  "zap.activation.remove_shared": "Cette identité est utilisée par les adresses Lightning ou alias suivants. Retire d’abord leurs associations.",
+  "zap.activation.remove_external": "Cette identité provient d’une configuration externe ou ancienne et ne peut pas être retirée ici.",
+  "zap.activation.remove_pending": "Des paiements Zap ou des livraisons sont en cours. Réessaie après leur fin.",
+  "zap.activation.remove_ambiguous": "Cette configuration ne peut pas être retirée en toute sécurité. L’identité est conservée.",
+  "zap.activation.remove_unavailable": "Aucune identité pouvant être retirée n’est associée à cette adresse.",
+  "zap.activation.remove_invalid": "Confirme le retrait séparément, sans autre modification.",
+  "zap.activation.remove_failed": "Le retrait n’a pas pu être vérifié. Recharge l’identité avant de réessayer.",
+  "zap.activation.remove_refresh_failed": "Identité retirée de la configuration, mais l’accès au relais n’a pas pu être actualisé. Recharge et vérifie le gestionnaire de relais ; ne répète pas le retrait.",
+  "zap.activation.removed": "Identité retirée."
 }

@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 const elements = new Map();
 function element() {
-  return {value: '', checked: false, hidden: false, handlers: {},
+  return {value: '', checked: false, hidden: false, handlers: {}, attrs: {}, scrollTop: 0,
+    setAttribute(name, value) { this.attrs[name] = value; },
     addEventListener(name, fn) { this.handlers[name] = fn; },
     replaceChildren(...children) { this.children = children; },
     showModal() { this.open = true; },
@@ -199,5 +200,157 @@ async function open(result = fixture) {
   assert.equal(destination, '/relay');
   assert.equal(requests.filter(r => r.options.method === 'POST').length, 2,
     'only the two explicit dialog saves may write; shortcut loads never POST');
-  console.log('PASS dialog: draft protection, original/shared profile GET, missing/blocked identity, failed load, manual load, relay shortcut');
+  byId('Close').onclick();
+  const removable = {...fixture, removal: {present: true, allowed: true, scope: 'reference', dependents: 0, references: []}};
+  const removed = {...fixture, revision: 'r2', identity: null, zap_enabled: false, nip05_enabled: false,
+    status: 'off', removal: {present: false, allowed: false, reason: '', references: []}};
+  const remove = byId('Remove'), confirm = byId('RemoveConfirm'), apply = byId('RemoveApply');
+  const settings = byId('Settings'), references = byId('RemoveReferences'), hint = byId('RemoveHint');
+  const sharedProfile = {...removable, revision: 'r3', removal: {present: true, allowed: false, reason: 'remove_shared',
+    dependents: 2, references: ['other@example.invalid', '<standalone>']}};
+  async function beginRemoval(latest = removable) {
+    const loading = remove.onclick();
+    assert.equal(requests.at(-1).options.method, undefined, 'on-demand preview is read only');
+    assert.equal(requests.at(-1).url, '/api/identity-config/zap?address=' + encodeURIComponent(fixture.address));
+    assert.equal(remove.disabled, true);
+    resolveRequest(latest);
+    await loading;
+  }
+  await open(removable);
+  assert.equal(remove.hidden, false);
+  assert.equal(remove.disabled, false);
+  assert.equal(hint.hidden, true);
+  assert.equal(confirm.hidden, true);
+  assert.equal(settings.hidden, false);
+  byId('ZapOption').checked = false; byId('ZapOption').onchange();
+  assert.equal(remove.disabled, true);
+  const dirtyRequests = requests.length;
+  await remove.onclick();
+  assert.equal(requests.length, dirtyRequests, 'dirty draft must not fetch a removal preview');
+  assert.equal(confirm.hidden, true, 'dirty draft must not open confirmation');
+  byId('ZapOption').checked = true; byId('ZapOption').onchange();
+  const beforeRemoval = requests.filter(r => r.options.method === 'POST').length;
+  dialog.scrollTop = 123;
+  await beginRemoval();
+  assert.equal(confirm.hidden, false);
+  assert.equal(settings.hidden, true, 'confirmation replaces the settings view');
+  assert.equal(dialog.scrollTop, 0);
+  assert.equal(dialog.attrs['aria-labelledby'], 'zapActivationRemoveTitle');
+  assert.equal(byId('RemoveAddress').textContent, fixture.address);
+  assert.equal(byId('RemoveImpact').hidden, false);
+  assert.equal(byId('RemoveScope').textContent, 'zap.activation.remove_reference');
+  assert.equal(byId('RemoveCancel').focused, true);
+  assert.equal(identityShortcut.disabled, true);
+  assert.equal(relays.disabled, true);
+  assert.equal(apply.hidden, false);
+  byId('RemoveCancel').onclick();
+  assert.equal(confirm.hidden, true);
+  assert.equal(settings.hidden, false);
+  assert.equal(dialog.attrs['aria-labelledby'], 'zapActivationTitle');
+  assert.equal(dialog.scrollTop, 123);
+  assert.equal(relays.value, fixture.identity.relays.join('\n'));
+  assert.equal(byId('ZapOption').checked, fixture.zap_enabled);
+  assert.equal(byId('Nip05Option').checked, fixture.nip05_enabled);
+  assert.equal(requests.filter(r => r.options.method === 'POST').length, beforeRemoval, 'cancel does not write');
+  await beginRemoval({...removable, removal: {...removable.removal, scope: 'profile'}});
+  assert.equal(byId('RemoveScope').textContent, 'zap.activation.remove_profile');
+  const removing = apply.onclick();
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+    address: fixture.address, revision: 'r1', action: 'remove', confirmed: true
+  });
+  assert.equal(apply.disabled, true);
+  click(outside);
+  assert.equal(dialog.open, true);
+  resolveRequest(removed);
+  await removing;
+  assert.equal(badge.textContent, 'zap.activation.state_off');
+  assert.equal(byId('Status').textContent, 'zap.activation.removed');
+  assert.equal(remove.hidden, true);
+  assert.equal(confirm.hidden, true);
+  assert.equal(settings.hidden, false);
+  assert.equal(byId('ZapOption').checked, false);
+  assert.equal(byId('Nip05Option').checked, false);
+  byId('Close').onclick();
+
+  for (const reason of ['remove_shared', 'remove_pending', 'remove_external', 'remove_ambiguous']) {
+    const blocked = reason === 'remove_shared' ? sharedProfile :
+      {...removable, removal: {present: true, allowed: false, reason, references: []}};
+    await open(blocked);
+    assert.equal(remove.disabled, false, 'blocked action can explain why');
+    assert.equal(hint.hidden, true, 'no unsolicited blocker');
+    assert.equal(references.hidden, true);
+    await beginRemoval(blocked);
+    assert.equal(confirm.hidden, false);
+    assert.equal(settings.hidden, true);
+    assert.equal(hint.textContent, 'zap.activation.' + reason);
+    assert.equal(hint.hidden, false);
+    assert.equal(byId('RemoveImpact').hidden, true);
+    assert.equal(apply.hidden, true);
+    assert.equal(apply.disabled, true);
+    assert.equal(references.hidden, reason !== 'remove_shared');
+    if (reason === 'remove_shared') {
+      assert.deepEqual(references.children.map(li => li.textContent), blocked.removal.references,
+        'render alias strings as text, including angle brackets');
+    }
+    const blockedPosts = requests.filter(r => r.options.method === 'POST').length;
+    await apply.onclick();
+    assert.equal(requests.filter(r => r.options.method === 'POST').length, blockedPosts);
+    byId('RemoveCancel').onclick();
+    assert.equal(settings.hidden, false);
+    assert.equal(hint.hidden, true);
+    assert.equal(references.hidden, true);
+    assert.equal(references.children.length, 0);
+    byId('Close').onclick();
+  }
+  // Dependencies may change between opening the settings and clicking Remove.
+  await open(removable);
+  await beginRemoval(sharedProfile);
+  assert.equal(hint.textContent, 'zap.activation.remove_shared');
+  assert.equal(apply.hidden, true);
+  byId('RemoveCancel').onclick();
+  byId('Close').onclick();
+
+  // A new allowed revision needs a second deliberate click.
+  await open(removable);
+  await beginRemoval({...removable, revision: 'r4'});
+  assert.equal(confirm.hidden, true);
+  assert.equal(byId('Status').textContent, 'zap.activation.conflict');
+  await beginRemoval({...removable, revision: 'r4'});
+  assert.equal(confirm.hidden, false);
+  byId('RemoveCancel').onclick();
+  byId('Close').onclick();
+
+  // A concurrent server-side rejection reloads and shows the blocker,
+  // not a second confirmation or an automatic retry.
+  await open(removable);
+  await beginRemoval();
+  const rejected = apply.onclick();
+  const conflict = new Error('conflict');
+  conflict.i18nDetail = {i18nKey: 'zap.activation.conflict'};
+  resolveRequest(conflict);
+  await settle();
+  resolveRequest(sharedProfile);
+  await rejected;
+  assert.equal(confirm.hidden, false);
+  assert.equal(apply.hidden, true);
+  assert.deepEqual(references.children.map(li => li.textContent), sharedProfile.removal.references);
+  byId('RemoveCancel').onclick();
+  byId('Close').onclick();
+
+  await open(removable);
+  await beginRemoval();
+  const failed = apply.onclick();
+  const error = new Error('refresh failed');
+  error.i18nDetail = {i18nKey: 'zap.activation.remove_refresh_failed'};
+  resolveRequest(error);
+  await settle();
+  assert.equal(requests.at(-1).options.method, undefined, 'failed removal reloads state but never repeats POST');
+  resolveRequest(removed);
+  await failed;
+  assert.equal(badge.textContent, 'zap.activation.state_off');
+  assert.equal(byId('Status').textContent, 'zap.activation.remove_refresh_failed');
+  assert.equal(remove.hidden, true);
+  assert.equal(confirm.hidden, true);
+  assert.equal(settings.hidden, false);
+  console.log('PASS dialog: identity shortcuts, draft and busy protection, remove confirmation/cancel, blocked reasons, retry reload and refresh failure');
 })().catch(error => { console.error(error); process.exitCode = 1; });

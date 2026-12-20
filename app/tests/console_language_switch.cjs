@@ -108,6 +108,12 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("zapActivationRelayInput").value, "wss://draft.example");
   assert.equal(byId("zapActivationIdentitySettings").textContent, tab.__t("zap.activation.identity_settings"));
   assert.equal(byId("zapActivationEnable").textContent, tab.__t("zap.activation.save"));
+  assert.equal(byId("zapActivationRemove").textContent, tab.__t("zap.activation.remove"));
+  assert.equal(byId("zapActivationRemoveApply").textContent, tab.__t("zap.activation.remove"));
+  assert.equal(byId("zapActivationRemoveCancel").textContent, tab.__t("zap.activation.remove_cancel"));
+  assert.equal(byId("zapActivationRemoveTitle").textContent, tab.__t("zap.activation.remove_title"));
+  assert.ok(tab.__t("zap.activation.remove_shared") !== "zap.activation.remove_shared");
+  assert.ok(!tab.__t("zap.activation.remove_shared").includes("{count}"));
 }
 
 const nestedDetail = tab.Bolt12I18n.ref("error.response_not_json", {status: 404});

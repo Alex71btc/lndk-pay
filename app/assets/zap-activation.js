@@ -17,6 +17,8 @@
     const label = (element, key, params) => setLabel(element, "zap.activation." + key, params);
     let data, updateCard;
     let busy = false;
+    let confirming = false;
+    let settingsScroll = 0;
     const relayValues = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     const relayText = profile => (profile?.relays || []).join("\n");
     const canEditRelays = () => Boolean(data?.identity?.relays_editable && !data.identity_blocked);
@@ -35,8 +37,10 @@
     }
 
     function render() {
-      const profile = data?.identity || data?.choices[choose.value];
+      const profile = data?.identity || data?.choices?.[choose.value];
       byId("Details").hidden = !data;
+      const removal = data?.removal;
+      const locked = busy || confirming;
       byId("Choose").hidden = !data || Boolean(data.identity) || data.identity_blocked || !Object.keys(data.choices).length;
       byId("New").hidden = !data || Boolean(profile) || data.identity_blocked;
       byId("Profile").hidden = !profile;
@@ -49,20 +53,44 @@
       }
       signer.hidden = byId("SignerHint").hidden = !data || data.signer_ready || !zap.checked || data.identity_blocked;
       activate.hidden = !data;
-      relays.disabled = busy;
+      relays.disabled = locked;
       relays.readOnly = !canEditRelays();
       byId("RelayEditHint").hidden = !canEditRelays();
-      signer.disabled = choose.disabled = input.disabled = busy;
-      relayManager.disabled = busy || draftChanged();
+      signer.disabled = choose.disabled = input.disabled = locked;
+      relayManager.disabled = locked || draftChanged();
       identitySettings.disabled = relayManager.disabled || !identitySettingsAlias();
       byId("ShortcutHint").hidden = !draftChanged();
-      zap.disabled = busy || (data?.identity_blocked && !zap.checked);
-      nip05.disabled = busy || ((!data?.nip05_address || data.identity_blocked) && !nip05.checked);
+      zap.disabled = locked || (data?.identity_blocked && !zap.checked);
+      nip05.disabled = locked || ((!data?.nip05_address || data.identity_blocked) && !nip05.checked);
       const changes = data ? changedOptions() : {};
       const enables = changes.zap_enabled === true || changes.nip05_enabled === true;
-      activate.disabled = busy || !Object.keys(changes).length
+      activate.disabled = locked || !Object.keys(changes).length
         || (changes.zap_enabled === true && !data.signer_ready)
         || (enables && (data.identity_blocked || (!profile && !input.value.trim())));
+      const remove = byId("Remove");
+      remove.hidden = !removal?.present || confirming;
+      // Blocked identities still have an action: it explains the reason.
+      remove.disabled = locked || draftChanged() || !removal?.present;
+      byId("Settings").hidden = confirming;
+      byId("RemoveConfirm").hidden = !confirming;
+      dialog.setAttribute("aria-labelledby", confirming ? "zapActivationRemoveTitle" : "zapActivationTitle");
+      const allowed = confirming && Boolean(removal?.allowed);
+      const blocked = confirming && Boolean(removal?.present) && !allowed;
+      byId("RemoveImpact").hidden = !allowed;
+      byId("RemoveHint").hidden = !blocked;
+      if (blocked) label(byId("RemoveHint"), removal.reason || "remove_unavailable");
+      const references = byId("RemoveReferences");
+      const names = blocked && removal.reason === "remove_shared" ? removal.references || [] : [];
+      references.replaceChildren(...names.map(name => {
+        const item = document.createElement("li");
+        item.textContent = name;
+        return item;
+      }));
+      references.hidden = !names.length;
+      byId("RemoveApply").hidden = !allowed;
+      byId("RemoveApply").disabled = !allowed || busy || draftChanged();
+      byId("RemoveWorking").hidden = !confirming || !busy;
+      byId("RemoveCancel").disabled = busy;
       byId("Close").disabled = busy;
     }
 
@@ -102,23 +130,58 @@
       updateCard(data.status);
     }
 
+    function prepareRemovalView() {
+      confirming = true;
+      label(byId("RemoveTitle"), data.removal.allowed ? "remove_title" : "remove");
+      byId("RemoveAddress").textContent = data.address;
+      label(byId("RemoveScope"), data.removal.scope === "reference" ? "remove_reference" : "remove_profile");
+    }
+
     async function run(task, action) {
       if (busy) return;
+      let blockedAfterFailure = false;
+      const removalAddress = action === "remove" ? data?.address : "";
       busy = true;
       label(status, "working");
       render();
       try {
         show(await task(), action === "initialize_signer");
-        if (action === "save") {
+        if (action === "save" || action === "remove") {
           input.value = "";
-          label(status, "saved");
+          if (action === "remove") choose.value = "";
+          label(status, action === "remove" ? "removed" : "saved");
         }
       } catch (error) {
-        if (error.i18nDetail?.i18nKey) setLabel(status, error.i18nDetail.i18nKey);
-        else label(status, "failed");
+        if (action === "remove") {
+          // A lost response or relay refresh failure can follow a committed
+          // removal. Reload before allowing another action; never auto-retry.
+          data = null;
+          try {
+            show(await readJsonOrThrow(await fetch(endpoint + "?address=" + encodeURIComponent(removalAddress), {
+              credentials: "same-origin", cache: "no-store"
+            })));
+          } catch { data = null; }
+          const errorKey = error.i18nDetail?.i18nKey;
+          // If the server rejected a formerly allowed removal, show its
+          // refreshed blocker (including new references), never a second
+          // confirmation. Preserve the committed/runtime warning separately.
+          blockedAfterFailure = Boolean(data?.removal?.present && !data.removal.allowed &&
+            ["conflict", "remove_shared", "remove_pending", "remove_external", "remove_ambiguous"]
+              .some(reason => errorKey === "zap.activation." + reason));
+        }
+        if (action === "remove" && error.i18nDetail?.i18nKey === "zap.activation.remove_shared" && !blockedAfterFailure)
+          label(status, "conflict");
+        else if (error.i18nDetail?.i18nKey) setLabel(status, error.i18nDetail.i18nKey);
+        else label(status, action === "remove" ? "remove_failed" : "failed");
       } finally {
+        confirming = false;
+        if (blockedAfterFailure) prepareRemovalView();
         busy = false;
         render();
+        if (blockedAfterFailure) {
+          dialog.scrollTop = 0;
+          byId("RemoveCancel").focus({preventScroll: true});
+        } else if (action === "remove") byId("Close").focus();
       }
     }
 
@@ -149,6 +212,7 @@
         if (dialog.open) return;
         updateCard = display;
         data = null;
+        confirming = false;
         input.value = "";
         choose.value = "";
         relays.value = "";
@@ -167,7 +231,7 @@
     };
     identitySettings.onclick = async () => {
       const alias = identitySettingsAlias();
-      if (busy || draftChanged() || !alias) return;
+      if (busy || confirming || draftChanged() || !alias) return;
       const section = document.getElementById("managerNostr");
       if (!section) return;
       busy = true;
@@ -190,10 +254,63 @@
       }
     };
     relayManager.onclick = () => {
-      if (!busy && !draftChanged()) window.location.assign("/relay");
+      if (!busy && !confirming && !draftChanged()) window.location.assign("/relay");
     };
-    activate.onclick = () => submit("save");
-    signer.onclick = () => submit("initialize_signer");
+    byId("Remove").onclick = async () => {
+      if (busy || confirming || draftChanged() || !data?.removal?.present) return;
+      const address = data.address;
+      const revision = data.revision;
+      settingsScroll = dialog.scrollTop;
+      busy = true;
+      label(status, "working");
+      render();
+      try {
+        // Refresh the authenticated preview on demand, including current
+        // dependencies and admission state. This is read-only.
+        const latest = await readJsonOrThrow(await fetch(endpoint + "?address=" + encodeURIComponent(address), {
+          credentials: "same-origin", cache: "no-store"
+        }));
+        show(latest);
+        if (!data.removal?.present) {
+          label(status, "remove_unavailable");
+          return;
+        }
+        // If a newly editable profile replaced the one the operator saw,
+        // require another intentional click before presenting confirmation.
+        if (revision !== data.revision && data.removal.allowed) {
+          label(status, "conflict");
+          return;
+        }
+        prepareRemovalView();
+      } catch (error) {
+        if (error.i18nDetail?.i18nKey) setLabel(status, error.i18nDetail.i18nKey);
+        else label(status, "failed");
+      } finally {
+        busy = false;
+        render();
+        if (confirming) {
+          dialog.scrollTop = 0;
+          byId("RemoveCancel").focus({preventScroll: true});
+        } else if (data?.removal?.present) {
+          byId("Remove").focus({preventScroll: true});
+        } else {
+          byId("Close").focus();
+        }
+      }
+    };
+    byId("RemoveCancel").onclick = () => {
+      if (busy) return;
+      confirming = false;
+      render();
+      dialog.scrollTop = settingsScroll;
+      byId("Remove").focus({preventScroll: true});
+    };
+    byId("RemoveApply").onclick = () => {
+      if (!confirming || busy || draftChanged() || !data?.removal?.allowed) return;
+      return submit("remove");
+    };
+    activate.onclick = () => { if (!confirming) return submit("save"); };
+    signer.onclick = () => { if (!confirming) return submit("initialize_signer"); };
     // Match the QR dialogs: both pointerdown and click must be on the backdrop.
     // Never dismiss while a request is in flight, just like Close and Escape.
     const outside = event => {
@@ -208,9 +325,12 @@
       if (!busy && startedOutside && outside(event)) dialog.close();
       startedOutside = false;
     });
-    dialog.addEventListener("close", () => { startedOutside = false; });
+    dialog.addEventListener("close", () => { startedOutside = false; confirming = false; });
     byId("Close").onclick = () => { if (!busy) dialog.close(); };
-    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener("cancel", event => {
+      if (busy || confirming) event.preventDefault();
+      if (!busy && confirming) byId("RemoveCancel").onclick();
+    });
     byId("CopyNip05").onclick = async () => {
       try {
         await navigator.clipboard.writeText(data.nip05_address);

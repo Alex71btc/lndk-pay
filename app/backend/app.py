@@ -2539,9 +2539,13 @@ async def save_identity_config(payload: IdentityConfigPayload, request: Starlett
 
 
 async def _refresh_nostr_identity_access():
-    if zap_notifications.policy(load_config())["mode"] in zap_notifications.LOCAL_MODES:
+    cfg = load_config()
+    if zap_notifications.policy(cfg)["mode"] in zap_notifications.LOCAL_MODES:
         if relay := getattr(app.state, "local_nwc_relay", None):
-            await asyncio.shield(relay.refresh_access())
+            if relay.enabled:
+                return await asyncio.shield(relay.refresh_access())
+        return not bool(cfg.get(backend_config.RELAY_ENABLED_KEY))
+    return True
 
 # --- End Identity Config ---------------------------------------------------
 
@@ -5519,6 +5523,12 @@ async def lnurl_callback(
     receiving_backend_id = alias["backend_id"]
 
     async with _zap_queue_admission(bool(zap_request_event)):
+        if zap_request_event:
+            # Removal may have committed between public validation and admission.
+            latest = load_config()
+            if (_lnurl_zap_keys(zap_alias, latest) != (available_signer, recipient_nostr_hex)
+                    or _managed_zap_entry(latest, zap_alias) != managed_zap):
+                raise HTTPException(409, "Nostr identity changed; request a new invoice")
         invoice = await _create_public_bound_invoice(
             receiving_backend_id,
             amount_sat=amount_sat,
@@ -6737,16 +6747,174 @@ def _validated_identity_relays(relays):
         raise HTTPException(422, detail={"code": "zap.activation.invalid_relays"}) from None
 
 
+_REMOVED_IDENTITY = {"zap_managed": True, "zap_enabled": False, "nip05_enabled": False}
+_IDENTITY_FIELDS = frozenset({"nostr_pubkey", "zap_identity_alias", "relays",
+                              "nip05_use_zap_identity", *_REMOVED_IDENTITY})
+
+
+def _zap_removal_state(cfg, alias):
+    """Pure preview/commit guard. No queue maintenance or secret access."""
+    identities = cfg.get("identity_map", {})
+    nostr = cfg.get("nostr", {})
+    file_map = nostr.get("name_map", {}) if isinstance(nostr, dict) else None
+    state = {"present": True, "allowed": False, "scope": "profile", "dependents": 0}
+
+    def blocked(reason):
+        return {**state, "reason": "remove_" + reason}
+
+    if not isinstance(identities, dict) or not isinstance(NOSTR_NAME_MAP, dict) or not isinstance(file_map, dict):
+        return blocked("ambiguous")
+    entry = identities.get(alias, {})
+    if not isinstance(entry, dict):
+        return blocked("ambiguous")
+    reference = entry.get("zap_identity_alias")
+    state["scope"] = "reference" if reference else "profile"
+    # Also protect shadowed external mappings: removing a direct entry must
+    # never reveal a legacy fallback or rewrite operator-owned configuration.
+    if alias in NOSTR_NAME_MAP or alias in file_map:
+        return blocked("external")
+    if not (entry.get("nostr_pubkey") or reference):
+        return {**state, "present": False, "reason": ""}
+    if (CONFIG_JSON_PATH.resolve() != Path(backend_config.CONFIG_PATH).resolve()
+            or os.getenv("NOSTR_NAME_MAP") not in (None, "")
+            or set(entry) - _IDENTITY_FIELDS):
+        return blocked("ambiguous")
+
+    if reference == alias:
+        return blocked("ambiguous")
+    dependents = 0
+    for item in identities.values():
+        if not isinstance(item, dict):
+            return blocked("ambiguous")
+        # A corrupt field could also prevent the post-removal chooser from
+        # rendering. Do not repair or discard another profile to get past it.
+        if item.get("relays") and not isinstance(item["relays"], (list, str)):
+            return blocked("ambiguous")
+        ref = item.get("zap_identity_alias")
+        if ref is not None and (not isinstance(ref, str) or
+                                (ref and not LNURL_USERNAME_RE.fullmatch(ref))):
+            return blocked("ambiguous")
+        if ref == alias:
+            dependents += 1
+    state["dependents"] = dependents
+    if dependents:
+        return blocked("shared")
+    if reference:
+        profile = identities.get(reference, {})
+        if (entry.get("nostr_pubkey") or not isinstance(profile, dict)
+                or profile.get("zap_identity_alias")):
+            return blocked("ambiguous")
+    else:
+        if not entry.get("nostr_pubkey"):
+            return blocked("ambiguous")
+    _, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    if not _zap_public_key(key):
+        return blocked("ambiguous")
+    for flag in ("zap_managed", "zap_enabled", "nip05_enabled", "nip05_use_zap_identity"):
+        if flag in entry and type(entry[flag]) is not bool:
+            return blocked("ambiguous")
+    if "relays" in entry and (not isinstance(entry["relays"], list)
+                            or any(not isinstance(url, str) for url in entry["relays"])):
+        return blocked("ambiguous")
+
+    # The aggregate NIP-05 relay map is keyed by pubkey (not alias). Do not
+    # silently change another published identity's relay list on removal.
+    candidate = {**cfg, "identity_map": {**identities, alias: _REMOVED_IDENTITY}}
+    before = _nostr_well_known_data(cfg)
+    after = _nostr_well_known_data(candidate)
+    if (after["names"] != {name: pub for name, pub in before["names"].items() if name != alias}
+            or any(before.get("relays", {}).get(pub) != after.get("relays", {}).get(pub)
+                   for pub in after["names"].values())):
+        return blocked("ambiguous")
+
+    pending = cfg.get("pending_zaps")
+    if pending is None:
+        pending = {}
+    if not isinstance(pending, dict) or _ZAP_QUEUE_IN_FLIGHT:
+        return blocked("pending")
+    for item in pending.values():
+        if _zap_is_terminal(item):
+            continue
+        if not isinstance(item, dict):
+            return blocked("pending")
+        recorded = item.get("identity_alias")
+        identifier = item.get("identifier")
+        fallback = identifier.split("@", 1)[0].strip().lower() if isinstance(identifier, str) else ""
+        if ((recorded not in (None, "") and (not isinstance(recorded, str) or not LNURL_USERNAME_RE.fullmatch(recorded)))
+                or (identifier not in (None, "") and (not fallback or not LNURL_USERNAME_RE.fullmatch(fallback)))
+                or (recorded and fallback and recorded != fallback)
+                or not (recorded or fallback) or alias in (recorded, fallback)):
+            return blocked("pending")
+    return {**state, "allowed": True, "reason": ""}
+
+
+async def _remove_zap_identity(payload):
+    target = None
+
+    def mutate(raw):
+        nonlocal target
+        # Match the snapshot used by GET while writing only the raw entry.
+        cfg = backend_config._deep_merge(backend_config.DEFAULT_CONFIG, raw)
+        _assert_no_pending_privacy_cleanup()
+        if payload.revision != _setup_revision(cfg):
+            raise HTTPException(409, detail={"code": "zap.activation.conflict"})
+        target = _zap_activation_target(cfg, payload.address)
+        alias = target[1]
+        state = _zap_removal_state(cfg, alias)
+        if not state["allowed"]:
+            raise HTTPException(409, detail={"code": "zap.activation." + (state["reason"] or "remove_unavailable")})
+        raw["identity_map"][alias] = dict(_REMOVED_IDENTITY)
+        return True
+
+    # Check admission and pending queue while both guards are held. Neither
+    # guard spans an await here; unrelated queue/credential writes are retained.
+    try:
+        with backend_config.zap_identity_admission_guard(exclusive=True):
+            mutate_runtime_config(mutate)
+    except OSError:
+        raise HTTPException(503, detail={"code": "zap.activation.remove_failed"}) from None
+    except (ValueError, TypeError):
+        raise HTTPException(409, detail={"code": "zap.activation.remove_ambiguous"}) from None
+    # The config is already committed. Never roll it back if runtime refresh
+    # fails: that would overwrite later changes and resurrect authorization.
+    try:
+        refreshed = await _refresh_nostr_identity_access()
+    except Exception as error:
+        print(f"[Nostr identity] Relay access refresh failed: {type(error).__name__}", flush=True)
+        refreshed = False
+    if not refreshed:
+        raise HTTPException(503, detail={"code": "zap.activation.remove_refresh_failed", "committed": True})
+    return _zap_activation_view(load_config(), target)
+
+
 def _zap_activation_view(cfg, target):
     address, alias, owner = target
     signer = _zap_activation_signer()
     identities = _get_identity_map(cfg)
+    if not isinstance(NOSTR_NAME_MAP, dict):
+        raise HTTPException(409, detail={"code": "zap.activation.remove_ambiguous"})
     source, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
     pubkey = _zap_public_key(key)
     entry = identities.get(alias, {})
     profile = identities.get(source)
     profile = profile if isinstance(profile, dict) else {}
     domain = cfg.get("nip05_domain") or ""
+    removal = _zap_removal_state(cfg, alias)
+    # Display-only data from this authenticated snapshot; the deletion guard
+    # and its count remain unchanged. Do not invent addresses for standalone
+    # Nostr aliases that have no registered Lightning address.
+    removal["references"] = []
+    if removal["reason"] == "remove_shared":
+        lnurl_domain = address.rsplit("@", 1)[1]
+        standard = (cfg.get("public_lnurl_address") or PUBLIC_LNURL_ADDRESS).strip().lower()
+        registered = cfg.get("aliases") or {}
+        for name, item in sorted(identities.items()):
+            if isinstance(item, dict) and item.get("zap_identity_alias") == alias:
+                candidate = f"{name}@{lnurl_domain}"
+                removal["references"].append(
+                    candidate if LNURL_USERNAME_RE.fullmatch(name)
+                    and (name in registered or candidate == standard) else name
+                )
     return JSONResponse({
         "address": address,
         "wallet": _receiving_wallet_name(owner),
@@ -6762,13 +6930,14 @@ def _zap_activation_view(cfg, target):
                      "relays_inherited": not bool(profile.get("relays"))} if pubkey else None,
         "identity_blocked": not isinstance(entry, dict) or (bool(key or entry.get("zap_identity_alias")) and not pubkey),
         "choices": {} if pubkey else _zap_activation_identities(cfg),
+        "removal": removal,
     }, headers=_no_store_headers())
 
 
 class ZapActivation(setup_config.SetupInput):
     address: str = Field(max_length=320)
     revision: str = Field(min_length=64, max_length=64)
-    action: Literal["enable", "save", "initialize_signer"]
+    action: Literal["enable", "save", "initialize_signer", "remove"]
     confirmed: StrictBool
     zap_enabled: StrictBool | None = None
     nip05_enabled: StrictBool | None = None
@@ -6781,7 +6950,10 @@ class ZapActivation(setup_config.SetupInput):
 def get_zap_activation(request: StarletteRequest, address: str = Query(max_length=320)):
     require_pay_auth(request)
     cfg = load_config()
-    return _zap_activation_view(cfg, _zap_activation_target(cfg, address))
+    try:
+        return _zap_activation_view(cfg, _zap_activation_target(cfg, address))
+    except (ValueError, TypeError):
+        raise HTTPException(409, detail={"code": "zap.activation.remove_ambiguous"}) from None
 
 
 @app.post("/api/identity-config/zap")
@@ -6791,6 +6963,10 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
     _assert_no_pending_privacy_cleanup()
     if not payload.confirmed:
         raise HTTPException(422, detail={"code": "zap.activation.confirm_required"})
+    if payload.action == "remove":
+        if payload.model_fields_set - {"action", "address", "revision", "confirmed"}:
+            raise HTTPException(422, detail={"code": "zap.activation.remove_invalid"})
+        return await _remove_zap_identity(payload)
     cfg = load_config()
     if payload.revision != _setup_revision(cfg):
         raise HTTPException(409, detail={"code": "zap.activation.conflict"})
@@ -11315,9 +11491,7 @@ if __name__ == "__main__":
 
 
 
-@app.get("/.well-known/nostr.json")
-async def nostr_well_known(name: str = Query(default=None)):
-    cfg = load_config()
+def _nostr_well_known_data(cfg, name=None):
     identity_map = cfg.get("identity_map", {}) or {}
     nostr_cfg = cfg.get("nostr", {}) or {}
     default_relays = nostr_cfg.get("default_relays", []) or []
@@ -11364,7 +11538,12 @@ async def nostr_well_known(name: str = Query(default=None)):
     if relays:
         response["relays"] = relays
 
-    return JSONResponse(response, status_code=200, headers=_no_store_headers())
+    return response
+
+
+@app.get("/.well-known/nostr.json")
+async def nostr_well_known(name: str = Query(default=None)):
+    return JSONResponse(_nostr_well_known_data(load_config(), name), status_code=200, headers=_no_store_headers())
 
 
 # ===== ZAP EVENT PUBLISHING =====
@@ -11875,21 +12054,22 @@ async def _zap_queue_admission(required):
     if not required:
         yield
         return
-    # No await between reading the queue, checking capacity and reserving.
-    pending = load_config().get("pending_zaps")
-    if pending is None:
-        pending = {}
-    if not isinstance(pending, dict):
-        raise HTTPException(503, "Zap receipt queue unavailable")
-    active = sum(not _zap_is_terminal(item) for item in pending.values())
-    if active + _ZAP_QUEUE_IN_FLIGHT >= _ZAP_MAX_PENDING:
-        raise HTTPException(429, "Zap receipt queue full",
-                            headers=_no_store_headers({"Retry-After": "60"}))
-    _ZAP_QUEUE_IN_FLIGHT += 1
-    try:
-        yield
-    finally:
-        _ZAP_QUEUE_IN_FLIGHT -= 1
+    with backend_config.zap_identity_admission_guard():
+        # No await between reading the queue, checking capacity and reserving.
+        pending = load_config().get("pending_zaps")
+        if pending is None:
+            pending = {}
+        if not isinstance(pending, dict):
+            raise HTTPException(503, "Zap receipt queue unavailable")
+        active = sum(not _zap_is_terminal(item) for item in pending.values())
+        if active + _ZAP_QUEUE_IN_FLIGHT >= _ZAP_MAX_PENDING:
+            raise HTTPException(429, "Zap receipt queue full",
+                                headers=_no_store_headers({"Retry-After": "60"}))
+        _ZAP_QUEUE_IN_FLIGHT += 1
+        try:
+            yield
+        finally:
+            _ZAP_QUEUE_IN_FLIGHT -= 1
 
 
 def _queue_pending_zap(payment_hash, item):
