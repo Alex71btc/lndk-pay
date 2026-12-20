@@ -130,6 +130,9 @@
     // NWC DOM references
     // ------------------------------------------------------------------
 
+    const nwcBackendFields = document.getElementById("nwcBackendFields");
+    const nwcBackendSelect = document.getElementById("nwcBackendSelect");
+    let nwcBackendInitialized = false;
     const nwcNameInput = document.getElementById("nwcNameInput");
     const nwcRelayInput = document.getElementById("nwcRelayInput");
     const nwcRelaySource = document.getElementById("nwcRelaySource");
@@ -546,6 +549,8 @@
       if (nwcUnlockedArea) nwcUnlockedArea.hidden = !unlocked;
 
       if (!unlocked) {
+        nwcBackendInitialized = false;
+        if (nwcBackendSelect) nwcBackendSelect.value = "";
         nwcStateVersion++;
         nwcUnlockDeadline = 0;
         clearTimeout(nwcUnlockTimer);
@@ -836,13 +841,41 @@
 
       startNwcAutoLock(deadline);
       setNwcUnlockedState(true);
+      syncNwcBackendFields();
       closeNwcUnlockModal();
       return true;
+    }
+
+    function syncNwcBackendFields() {
+      if (!nwcBackendSelect || !nwcBackendFields || !nwcUnlocked) return;
+      const wallet = window.LightningBackend;
+      const ids = wallet?.activityWallets || [];
+      let selected = nwcBackendSelect.value;
+      if (!nwcBackendInitialized && ids.length) {
+        selected = ids.includes(wallet.id) ? wallet.id : ids.length === 1 ? ids[0] : "";
+        nwcBackendInitialized = true;
+      }
+      // Never replace a displayed choice with another backend after a lifecycle change.
+      if (!ids.includes(selected)) selected = "";
+      const option = (id, label) => {
+        const node = document.createElement("option");
+        node.value = id;
+        setUiText(node, label);
+        return node;
+      };
+      nwcBackendSelect.replaceChildren(
+        option("", "nwc.backend_choose"),
+        ...ids.map(id => option(id, id === "lnd-default" ? "backend.name_lnd" : "backend.name_phoenixd")),
+      );
+      nwcBackendSelect.value = selected;
+      nwcBackendFields.hidden = ids.length === 0 || (ids.length === 1 && !!selected);
     }
 
     function initNwcUi() {
       if (!nwcSection) return;
       setNwcUnlockedState(false);
+      window.addEventListener("lightning:backend-changed", syncNwcBackendFields);
+      nwcBackendSelect?.addEventListener("change", syncNwcBackendFields);
       nwcRelaySource?.addEventListener("change", () => {
         nwcRelayChosen = true;
         syncNwcRelayFields();
@@ -957,9 +990,9 @@
     async function createNwcConnection() {
       if (!isNwcUiUnlocked()) return;
       const version = nwcStateVersion;
-      const backendId = window.LightningBackend?.id;
-      if (!backendId) {
-        setStatus(t("backend.unavailable"), "error");
+      const backendId = nwcBackendSelect?.value;
+      if (!backendId || !window.LightningBackend?.activityWallets?.includes(backendId)) {
+        setStatus(t("nwc.backend_unavailable"), "error");
         return;
       }
       if (nwcRelaySource && !nwcRelaySource.value) {
@@ -1019,10 +1052,10 @@
         await loadNostrStatus();
         setStatus(t("nwc.created"));
       } catch (err) {
-        const relayError = ["relay.nwc_address_unavailable", "relay.nwc_start_failed", "relay.nwc_pair_failed"]
+        const localizedError = ["relay.nwc_address_unavailable", "relay.nwc_start_failed", "relay.nwc_pair_failed", "nwc.backend_unavailable"]
           .includes(err.message);
         setStatus(
-          relayError ? t(err.message) : (err.message || t("nwc.create_failed")),
+          localizedError ? t(err.message) : (err.message || t("nwc.create_failed")),
           "error",
           true,
         );
@@ -1738,6 +1771,8 @@
     }
     onOpen(nwcSection, () => {
       refreshNwcRelayStatus();
+      nwcBackendInitialized = false;
+      syncNwcBackendFields();
       isNwcUiUnlocked();
       return checkNwcSession(true);
     });

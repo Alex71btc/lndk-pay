@@ -25,6 +25,7 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         self.relay = local_nwc_relay.LocalNwcRelay({local_nwc_relay.RELAY_ENABLED_KEY: False})
         self.enterContext(patch.object(backend.app.state, "local_nwc_relay", self.relay, create=True))
         self.enterContext(patch.object(backend.app.state, "relay_control_lock", asyncio.Lock(), create=True))
+        self.enterContext(patch.object(backend, "LND_REST_URL", "http://lnd.fixture"))
         self.enterContext(patch.object(backend, "_is_pay_ui_configured", return_value=True))
         self.pay_session = self.enterContext(patch.object(backend, "_is_pay_session_valid", return_value=True))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
@@ -184,6 +185,130 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.patch(
                 edit_path, json={**edit, "revision": 1, "budget_period": "none"})).status_code, 200)
             self.assertEqual(nwc.get_nwc_connection(item["id"])["limits"]["budget_period"], "none")
+
+    async def test_independent_backend_creation_persists_owner_and_uris(self):
+        path = "/api/admin/nwc/connections"
+        phoenix_id = "phoenixd-fixture"
+        phoenix = {"id": phoenix_id, "url": "https://phoenix.fixture",
+                   "password": "backend-secret-fixture", "node_id": "02" + "11" * 32}
+        settings = {"lifecycle_version": 1, "active": phoenix_id,
+                    "lnd": {"enabled": True, "removed": False}, "phoenixd": phoenix}
+        with (
+            patch.object(backend, "DB_PATH", self.config_path.parent / "wallet.db"),
+            patch.object(backend, "_is_nwc_session_valid", return_value=True),
+            patch.object(backend, "_ensure_nostr_server_key_for_nwc", AsyncMock(return_value="ab" * 32)),
+            patch.object(backend, "reload_nwc_runtime", AsyncMock()),
+            patch.object(nwc, "_client_key", return_value=b"x" * 32),
+        ):
+            backend.init_db()
+            # Preserve a pre-existing, legacy connection without an owner field.
+            legacy = nwc.create_nwc_connection(
+                wallet_service_pubkey="ab" * 32, name="Legacy", relay_url="wss://legacy.fixture/",
+                allow_get_info=True, allow_get_balance=True, allow_pay_invoice=False,
+                max_payment_sat=100, budget_period="none", budget_amount_sat=0,
+            )
+            previous = nwc._read_store()
+            previous[0].pop("backend_id")
+            nwc._write_store(previous)
+            config.save_config({"lightning_backend": settings})
+            pairs = []
+            for active, target in ((phoenix_id, "lnd-default"), ("lnd-default", phoenix_id)):
+                settings["active"] = active
+                config.save_config({"lightning_backend": settings})
+                response = await self.client.post(path, json={
+                    "backend_id": target, "budget_amount_sat": 500, "allow_get_balance": False,
+                    "relay_url": "wss://external.fixture/", "name": target,
+                })
+                pair = response.raise_for_status().json()["connection"]
+                self.assertEqual(pair["backend_id"], target)
+                self.assertEqual(pair["limits"]["budget_amount_sat"], 500)
+                self.assertFalse(pair["permissions"]["get_balance"])
+                self.assertNotIn("backend-secret-fixture", response.text)
+                pairs.append(pair)
+
+            saved = self.connections_path.read_bytes()
+            for active in (phoenix_id, "lnd-default"):
+                settings["active"] = active
+                config.save_config({"lightning_backend": settings})
+                listed = {item["id"]: item for item in
+                          (await self.client.get(path)).raise_for_status().json()["connections"]}
+                for pair in pairs:
+                    self.assertEqual(listed[pair["id"]]["backend_id"], pair["backend_id"])
+                    self.assertEqual(listed[pair["id"]]["uri"], pair["uri"])
+                self.assertEqual(listed[legacy["id"]]["uri"], nwc.build_nwc_uri(legacy))
+                self.assertEqual(self.connections_path.read_bytes(), saved)
+            # Pre-payment identity/duplicate checks must contact the saved owner,
+            # even when the interactive selector points to the other wallet.
+            lnd_node = "02" + "22" * 32
+            decoded = SimpleNamespace(payee="03" + "33" * 32, payment_hash="44" * 32)
+            phoenix_client = SimpleNamespace(
+                get_info=AsyncMock(return_value={"nodeId": phoenix["node_id"], "chain": "mainnet"}),
+                get_outgoing=AsyncMock(return_value={"paymentHash": decoded.payment_hash,
+                                                      "isPaid": False, "completedAt": 1}),
+            )
+            with (
+                patch.object(backend, "_lnd_getinfo", AsyncMock(return_value={
+                    "identity_pubkey": lnd_node, "chains": [{"network": "mainnet"}],
+                })) as lnd_info,
+                patch.object(backend, "_track_lnd_payment", AsyncMock(return_value=(True, None))) as lnd_track,
+                patch.object(backend.lightning_backends, "checked_client",
+                             AsyncMock(return_value=(phoenix_client, phoenix["node_id"]))) as phoenix_check,
+            ):
+                settings["active"] = phoenix_id
+                config.save_config({"lightning_backend": settings})
+                self.assertEqual(await nwc_runtime._nwc_payment_identity(
+                    nwc.get_nwc_connection(pairs[0]["id"]), decoded), (lnd_node, "mainnet", ""))
+                phoenix_check.assert_not_awaited()
+                settings["active"] = "lnd-default"
+                config.save_config({"lightning_backend": settings})
+                result = await nwc_runtime._nwc_payment_identity(nwc.get_nwc_connection(pairs[1]["id"]), decoded)
+                self.assertEqual(result[:2], (phoenix["node_id"], "mainnet"))
+                self.assertEqual(phoenix_check.await_args.args[0]["id"], phoenix_id)
+                lnd_info.assert_awaited_once()
+                lnd_track.assert_awaited_once_with(decoded.payment_hash)
+                phoenix_client.get_outgoing.assert_awaited_once_with(decoded.payment_hash)
+
+            # Selecting an unavailable or spoofed ID never mutates the store.
+            for target in ("wrong", "", phoenix_id):
+                settings["phoenixd"]["paused"] = True
+                config.save_config({"lightning_backend": settings})
+                result = await self.client.post(path, json={"backend_id": target, "budget_amount_sat": 100})
+                self.assertEqual(result.status_code, 409)
+                self.assertEqual(self.connections_path.read_bytes(), saved)
+
+    async def test_backend_choice_is_pinned_before_signer_wait_and_revalidated(self):
+        path = "/api/admin/nwc/connections"
+        phoenix_id = "phoenixd-fixture"
+        settings = {"active": "lnd-default", "phoenixd": {"id": phoenix_id}}
+        config.save_config({"lightning_backend": settings})
+
+        async def change_active():
+            settings["active"] = phoenix_id
+            config.save_config({"lightning_backend": settings})
+            return "ab" * 32
+
+        async def pause_phoenix():
+            settings["phoenixd"]["paused"] = True
+            settings["active"] = "lnd-default"
+            config.save_config({"lightning_backend": settings})
+            return "ab" * 32
+
+        with (
+            patch.object(backend, "_is_nwc_session_valid", return_value=True),
+            patch.object(backend, "_ensure_nostr_server_key_for_nwc", side_effect=change_active) as signer,
+            patch.object(backend, "reload_nwc_runtime", AsyncMock()) as reload_runtime,
+            patch.object(nwc, "_client_key", return_value=b"x" * 32),
+        ):
+            response = await self.client.post(path, json={"budget_amount_sat": 100})
+            pair = response.raise_for_status().json()["connection"]
+            self.assertEqual(pair["backend_id"], "lnd-default")
+            saved = self.connections_path.read_bytes()
+            signer.side_effect = pause_phoenix
+            response = await self.client.post(path, json={"backend_id": phoenix_id, "budget_amount_sat": 100})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()["detail"], "nwc.backend_unavailable")
+            self.assertEqual(self.connections_path.read_bytes(), saved)
+            reload_runtime.assert_awaited_once()
 
     async def test_saved_enabled_value_overrides_legacy_environment(self):
         setting = "/api/admin/relay/settings"
@@ -444,9 +569,16 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
             await self.relay._closing.wait()
             self.relay._process = None
 
+        phoenix_id = "phoenixd-fixture"
+        config.save_config({"lightning_backend": {
+            "active": "lnd-default", "phoenixd": {"id": phoenix_id, "url": "https://phoenix.fixture",
+                                                  "password": "fixture"},
+        }})
+
         async def create(source):
             return await self.client.post("/api/admin/nwc/connections",
-                                          json={"relay_source": source, "budget_amount_sat": 100})
+                                          json={"relay_source": source, "budget_amount_sat": 100,
+                                                "backend_id": phoenix_id})
 
         async def confirm(*, required_client):
             confirming.set()
@@ -493,6 +625,7 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
             pairs = [reply.raise_for_status().json()["connection"] for reply in replies]
             pairs.append((await create("integrated")).raise_for_status().json()["connection"])
             self.assertEqual(len({pair["id"] for pair in pairs}), 3)
+            self.assertTrue(all(pair["backend_id"] == phoenix_id for pair in [external, *pairs]))
             self.assertEqual(
                 {call.kwargs["required_client"] for call in access.await_args_list},
                 {pair["client_pubkey"] for pair in pairs},

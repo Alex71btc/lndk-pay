@@ -20,6 +20,73 @@ class BackendUiTests(unittest.TestCase):
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_nwc_backend_picker_and_submission_are_independent(self):
+        source = (APP / 'assets/shared-tools.js').read_text()
+        start = source.index('    function syncNwcBackendFields()')
+        sync = source[start:source.index('    function initNwcUi()', start)]
+        start = source.index('    async function createNwcConnection()')
+        create = source[start:source.index('    function closeNwcEditor()', start)]
+        run('''
+const assert = require("node:assert/strict");
+const LND="lnd-default", PHOENIX="phoenixd-example";
+const wallet={id:LND,activityWallets:[LND,PHOENIX]};
+const window={LightningBackend:wallet};
+let nwcUnlocked=true,nwcBackendInitialized=false;
+const nwcBackendFields={hidden:true};
+const nwcBackendSelect={value:"",options:[],replaceChildren(...nodes){this.options=nodes;}};
+const button={disabled:false};
+const document={createElement:()=>({dataset:{}}),getElementById:()=>button};
+const setUiText=(node,key)=>{node.dataset.i18n=key;node.textContent=key;};
+const t=key=>key;
+const messages=[],requests=[];
+const setStatus=(...args)=>messages.push(args);
+const nwcNameInput={value:"Fixture"},nwcRelaySource={value:"external"},nwcRelayInput={value:"wss://relay.fixture/"};
+const nwcAllowGetInfoInput={checked:true},nwcAllowGetBalanceInput={checked:false},nwcAllowPayInvoiceInput={checked:true};
+const nwcMaxPaymentInput={value:"500"},nwcBudgetPeriod={value:"day"},nwcBudgetAmount={value:"1000"};
+const nwcUriOutput={value:""},nwcRelayStatus=null;
+const nwcStateVersion=1,isNwcUiUnlocked=()=>true;
+const renderNwcQr=()=>{},loadNwcConnections=async()=>{},loadNostrStatus=async()=>{},refreshNwcRelayStatus=async()=>{};
+async function sendNwcRequest(url,options){requests.push(JSON.parse(options.body));return {connection:{uri:"fixture"}};}
+''' + sync + create + '''
+(async()=>{
+  syncNwcBackendFields();
+  assert.equal(nwcBackendSelect.value,LND);
+  assert.equal(nwcBackendFields.hidden,false);
+  assert.deepEqual(nwcBackendSelect.options.map(o=>o.value),["",LND,PHOENIX]);
+  nwcBackendSelect.value=PHOENIX;syncNwcBackendFields();
+  await createNwcConnection();
+  assert.equal(requests[0].backend_id,PHOENIX);
+  assert.equal(requests[0].relay_url,"wss://relay.fixture/");
+  assert.equal(requests[0].budget_amount_sat,1000);
+  assert.equal(requests[0].allow_get_balance,false);
+  wallet.id=PHOENIX;
+  nwcBackendInitialized=false;syncNwcBackendFields();
+  assert.equal(nwcBackendSelect.value,PHOENIX);
+  nwcBackendSelect.value=LND;syncNwcBackendFields();
+  await createNwcConnection();
+  assert.equal(requests[1].backend_id,LND);
+  wallet.id=LND;syncNwcBackendFields();
+  assert.equal(nwcBackendSelect.value,LND);
+  wallet.activityWallets=[PHOENIX];wallet.id=PHOENIX;syncNwcBackendFields();
+  assert.equal(nwcBackendSelect.value,"","never silently substitute an unavailable selected wallet");
+  assert.equal(nwcBackendFields.hidden,false);
+  await createNwcConnection();
+  assert.equal(requests.length,2);
+  assert.equal(messages.at(-1)[0],"nwc.backend_unavailable");
+  nwcBackendSelect.value=PHOENIX;syncNwcBackendFields();
+  assert.equal(nwcBackendFields.hidden,true);
+  for(const id of [LND,PHOENIX]){
+    nwcBackendInitialized=false;wallet.id=id;wallet.activityWallets=[id];syncNwcBackendFields();
+    assert.equal(nwcBackendSelect.value,id);
+    assert.equal(nwcBackendFields.hidden,true);
+    await createNwcConnection();
+    assert.equal(requests.at(-1).backend_id,id);
+  }
+  wallet.activityWallets=[];wallet.id=null;syncNwcBackendFields();
+  await createNwcConnection();assert.equal(requests.length,4);
+})().catch(err=>{console.error(err);process.exitCode=1;});
+''')
+
     def test_wallet_keeps_both_more_tools_shortcuts(self):
         html = (APP / 'frontend/admin/index.html').read_text()
         shortcuts = list(re.finditer(r'<a class="[^"]*walletToolsShortcut[^"]*" href="#walletToolsTitle">[\s\S]*?</a>', html))

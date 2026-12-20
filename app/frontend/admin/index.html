@@ -32,7 +32,7 @@
     </script>
     <meta name="theme-color" content="#0f172a" />
     <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=79"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=83"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -62,7 +62,7 @@
     <meta name="application-name" content="BOLT12 Pay" />
     <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
     <script src="/assets/qr-dialog.js?rev=2"></script>
-    <script src="/assets/shared-tools.js?rev=9"></script>
+    <script src="/assets/shared-tools.js?rev=10"></script>
     <script src="/assets/shared-offer-tools.js?rev=4"></script>
     <script defer src="/assets/dnssec-notice.js?rev=1"></script>
     <title data-i18n="title.app_wallet">Wallet Manager</title>
@@ -2519,6 +2519,11 @@
             data-i18n-placeholder="ph.nwc_name"
             placeholder="e.g. Amethyst on Pixel"
           />
+
+          <div id="nwcBackendFields" hidden>
+            <label class="label" for="nwcBackendSelect" style="margin-top: 14px" data-i18n="nwc.backend">Lightning backend</label>
+            <select id="nwcBackendSelect"></select>
+          </div>
 
           <label class="label" for="nwcRelaySource" style="margin-top: 14px" data-i18n="relay.source">Relay type</label>
           <select id="nwcRelaySource" aria-describedby="nwcRelayAddress nwcRelayHint nwcRelayLoopback">

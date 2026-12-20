@@ -15490,7 +15490,9 @@ async def api_admin_nwc_connections_create(
             raise HTTPException(409, "relay.nwc_address_unavailable")
     elif relay and relay.enabled and relay.uses_endpoint(payload.relay_url.strip()):
         raise HTTPException(409, "Select the integrated relay explicitly to use this endpoint.")
-    lightning_backends.selected(load_config(), payload.backend_id)
+    backend_id = lightning_backends.nwc_creation_backend(
+        load_config(), payload.backend_id, lnd_configured=_lnd_is_configured())
+    payload = payload.model_copy(update={"backend_id": backend_id})
     wallet_service_pubkey = await _ensure_nostr_server_key_for_nwc()
     if payload.relay_source == "integrated":
         # Keep the transaction and its lifecycle lock together if the request disconnects.
@@ -15559,9 +15561,10 @@ async def _create_integrated_nwc_pair(relay, payload, request, wallet_service_pu
 
 def _store_nwc_pair(payload, wallet_service_pubkey, relay_url, *, relay=None):
     cfg = load_config()
-    lightning_backends.selected(cfg, payload.backend_id)
+    backend_id = lightning_backends.nwc_creation_backend(
+        cfg, payload.backend_id, lnd_configured=_lnd_is_configured())
     return create_nwc_connection(
-        backend_id=lightning_backends.state(cfg).get("active", lightning_backends.LND_ID),
+        backend_id=backend_id,
         wallet_service_pubkey=wallet_service_pubkey,
         name=payload.name,
         relay_url=relay_url,

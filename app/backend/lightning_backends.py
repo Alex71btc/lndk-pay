@@ -189,6 +189,22 @@ def bound(cfg, backend_id):
     return instance
 
 
+def nwc_creation_backend(cfg, backend_id, *, lnd_configured):
+    """Validate a new pair's explicit owner, never the active wallet selector."""
+    # Legacy clients omitted the ID only for the historical LND selection.
+    if backend_id is None:
+        if state(cfg).get("active") != LND_ID:
+            raise HTTPException(409, "nwc.backend_unavailable")
+        backend_id = LND_ID
+    try:
+        if backend_id == LND_ID and not lnd_configured:
+            raise HTTPException(409)
+        bound(cfg, backend_id)
+    except HTTPException:
+        raise HTTPException(409, "nwc.backend_unavailable") from None
+    return backend_id
+
+
 def migrate_history(conn):
     """Transactional migration of the old hash-only key, preserving every column."""
     columns = conn.execute("PRAGMA table_info(tx_history)").fetchall()
