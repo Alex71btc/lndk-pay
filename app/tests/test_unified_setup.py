@@ -141,10 +141,12 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_correct_saved_cloudflare_zone_without_dns_writes(self):
         await self.login()
-        initial = await self.change(base_domain="pay.example.com", dns_mode="cloudflare",
-                                    cloudflare={"zone_id": "fixture-zone"})
+        empty = await self.change(base_domain="pay.example.com")
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(empty.json()["cloudflare"]["zone_name"], "")
+        initial = await self.change(dns_mode="cloudflare", cloudflare={"zone_id": "fixture-zone"})
         self.assertEqual(initial.status_code, 200, initial.text)
-        self.assertEqual(initial.json()["cloudflare"]["zone_name"], "pay.example.com")
+        self.assertEqual(initial.json()["cloudflare"]["zone_name"], "example.com")
         saved = await self.client.post("/api/setup/cloudflare-token", json={
             "revision": initial.json()["revision"], "api_token": "fixture-token",
         }, headers=self.headers)
@@ -155,7 +157,7 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
 
         for source, fields, expected in (
             ("custom", {"cloudflare": {"zone_name": "example.com"}}, "example.com"),
-            ("inherited", {}, "pay.example.com"),
+            ("inherited", {}, "example.com"),
         ):
             response = await self.change(domain_sources={"cloudflare_zone_name": source}, **fields)
             self.assertEqual(response.status_code, 200, response.text)
@@ -164,6 +166,83 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cfg["cloudflare"]["zone_id"], "fixture-zone")
             self.assertEqual(cfg["cloudflare"]["api_token"], "fixture-token")
             self.assertEqual(cfg["bip353_publications"], publication)
+
+    async def test_automatic_cloudflare_zone_move_invalidates_old_id_without_dns_writes(self):
+        await self.login()
+        start = await self.change(base_domain="zap.example.co.uk", dns_mode="cloudflare",
+                                  cloudflare={"zone_id": "initial-id"}, cloudflare_api_token="fixture-token")
+        self.assertEqual(start.status_code, 200, start.text)
+        self.assertEqual(start.json()["cloudflare"]["zone_name"], "example.co.uk")
+        self.assertEqual(start.json()["cloudflare"]["zone_id"], "initial-id")
+        publication = [{"record_id": "fixture-record", "zone_id": "initial-id"}]
+        config.mutate_runtime_config(lambda cfg: cfg.update(bip353_publications=publication) or True)
+        before = config.load_config()
+        denied = await self.change(base_domain="zap.example.net")
+        self.assertEqual(denied.status_code, 409, denied.text)
+        self.assertEqual(config.load_config(), before)
+        moved = await self.change(base_domain="zap.example.net", confirm_public_address_change=True,
+                                  cloudflare={"zone_id": "initial-id"})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["cloudflare"]["zone_name"], "example.net")
+        self.assertEqual(moved.json()["cloudflare"]["zone_id"], "")
+        after = config.load_config()
+        self.assertEqual(after["cloudflare"]["api_token"], "fixture-token")
+        self.assertEqual(after["bip353_publications"], publication)
+        self.assertEqual(after.get("identity_map"), before.get("identity_map"))
+        with self.assertRaises(HTTPException):
+            backend._require_cloudflare_config(backend._saved_cloudflare_config(after))
+        fixed = await self.change(cloudflare={"zone_id": "new-id"})
+        self.assertEqual(fixed.status_code, 200, fixed.text)
+        self.assertEqual(fixed.json()["cloudflare"]["zone_id"], "new-id")
+
+    async def test_base_change_preserves_independent_zone_and_global_nip05(self):
+        await self.login()
+        start = await self.change(base_domain="test.example.com", dns_mode="cloudflare",
+                                  cloudflare={"zone_name": "example.com", "zone_id": "zone-fixture"},
+                                  cloudflare_api_token="fixture-token")
+        self.assertEqual(start.status_code, 200, start.text)
+        def populate(cfg):
+            # Simulate a historical inherited marker with a compatible
+            # saved parent zone. Reads and compatible base edits retain it.
+            cfg["setup_domains"]["sources"]["cloudflare_zone_name"] = "inherited"
+            cfg["identity_map"] = {
+                "alice": {"nostr_pubkey": "11" * 32, "nip05_enabled": True},
+                "bob": {"zap_identity_alias": "alice", "nip05_enabled": True},
+                "standalone": {"nostr_pubkey": "22" * 32, "nip05_enabled": False},
+            }
+            cfg["aliases"] = {"alice": {"backend_id": "lnd-default", "last_offer": "fixture-offer",
+                                         "dns_name": "alice.user._bitcoin-payment.test.example.com"}}
+            cfg["bip353_publications"] = [{"dns_name": "fixture", "offer": "fixture-offer", "zone_id": "zone-fixture"}]
+            return True
+        config.mutate_runtime_config(populate)
+        before = config.load_config()
+        view = await self.view()
+        self.assertEqual(view["domain_sources"]["cloudflare_zone_name"], "inherited")
+        self.assertEqual(view["nip05_associations"], [
+            {"alias": "alice", "domain": "test.example.com", "enabled": True},
+            {"alias": "bob", "domain": "test.example.com", "enabled": True},
+            {"alias": "standalone", "domain": "test.example.com", "enabled": False},
+        ])
+        self.assertNotIn("nip05_associations", backend._setup_public_fields(before, authenticated=False))
+        denied = await self.change(base_domain="new.example.com")
+        self.assertEqual(denied.status_code, 409, denied.text)
+        self.assertEqual(config.load_config(), before)
+        moved = await self.change(base_domain="new.example.com", confirm_public_address_change=True,
+                                  domain_sources={"cloudflare_zone_name": "inherited"})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        after = config.load_config()
+        for key in ("cloudflare", "identity_map", "aliases", "bip353_publications", "lightning_backend"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(moved.json()["nip05_associations"][0]["domain"], "new.example.com")
+        self.assertEqual(moved.json()["nip05_associations"][1]["domain"], "new.example.com")
+        custom = await self.change(domain_sources={"nip05_domain": "custom"}, nip05_domain="identity.example.net",
+                                   confirm_public_address_change=True)
+        self.assertEqual(custom.status_code, 200, custom.text)
+        again = await self.change(base_domain="other.example.com", confirm_public_address_change=True)
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(again.json()["nip05_associations"][0]["domain"], "identity.example.net")
+        self.assertEqual(again.json()["nip05_associations"][1]["domain"], "identity.example.net")
+        self.assertEqual(config.load_config()["cloudflare"], before["cloudflare"])
 
     async def test_cloudflare_setup_commits_configuration_and_token_together(self):
         await self.login()
@@ -204,7 +283,8 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cloudflare_setup_rejects_invalid_or_stale_token_updates_without_writes(self):
         await self.login()
-        initial = await self.change(base_domain="pay.example.com", dns_mode="cloudflare")
+        initial = await self.change(base_domain="pay.example.com", dns_mode="cloudflare",
+                                    cloudflare={"zone_name": "example.com"})
         self.assertEqual(initial.status_code, 200, initial.text)
         before = self.file.read_bytes()
         revision = initial.json()["revision"]

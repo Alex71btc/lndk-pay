@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+require("../assets/cloudflare-zone-rules.js");
 require("../assets/setup-draft.js");
 const model = globalThis.Bolt12SetupDraft;
 const fresh = {
@@ -51,16 +52,16 @@ assert.deepEqual(migrated, previous, "Conflicting domains require an explicit ch
 migrated.base_domain = "example.com";
 assert.deepEqual(model.payload(legacy, previous, migrated), {revision: legacy.revision, base_domain: "example.com"});
 model.adoptAll(legacy, migrated);
-assert.ok(model.domains.every(key => migrated[key].source === "inherited"));
+assert.ok(model.domains.filter(key => key !== "cloudflare_zone_name").every(key => migrated[key].source === "inherited"));
 assert.deepEqual(model.payload(legacy, previous, migrated).domain_sources,
-  Object.fromEntries(model.domains.map(key => [key, "inherited"])));
+  Object.fromEntries(model.domains.filter(key => key !== "cloudflare_zone_name").map(key => [key, "inherited"])));
 assert.equal(model.effective(legacy, migrated).public_lnurl_address, "tips@example.com");
 assert.equal(migrated.public_lnurl_address.custom, legacy.public_lnurl_address);
 assert.equal(model.effective(legacy, migrated).lnurl_base_url, "https://example.com");
 assert.equal(model.effective(legacy, migrated).cloudflare_zone_name, "example.com");
 migrated.dns_mode = "cloudflare";
 migrated.base_domain = "shared.other.example";
-assert.equal(model.effective(legacy, migrated).cloudflare_zone_name, "shared.other.example");
+assert.equal(model.effective(legacy, migrated).cloudflare_zone_name, "example.com");
 assert.equal(model.effective(legacy, migrated).public_bolt12_address, "merchant@shared.other.example");
 migrated.lnurl_base_domain = {source: "custom", value: "wallet.example.com"};
 assert.equal(model.effective(legacy, migrated).lnurl_base_url, "https://wallet.example.com");
@@ -149,3 +150,85 @@ assert.deepEqual(model.changed(automatic, alternate), []);
 const afterConflict = model.rebase(automatic, alternate, {...automatic, public_wss_url: "wss://changed.example.net/"});
 model.toggleAddress(matching, afterConflict, "public_lnurl_address", true);
 assert.equal(model.effective(matching, afterConflict).public_lnurl_address, "lnurl@alternate.example.net");
+
+// A compatible saved zone remains, even with an inherited marker.
+const zones = {...inherited, dns_mode: "cloudflare", cloudflare: {zone_name: "example.com", zone_id: "zone-id"},
+  effective_domains: {...inherited.effective_domains, nip05_domain: "example.com"},
+  domain_overrides: {...inherited.domain_overrides, nip05_domain: "example.com"},
+  nip05_associations: [
+    {alias: "alice", domain: "example.com", enabled: true},
+    {alias: "bob", domain: "example.com", enabled: false}
+  ]};
+const zoneInitial = model.readServer(zones), zoneDraft = structuredClone(zoneInitial);
+assert.equal(zoneDraft.cloudflare_zone_name.source, "inherited");
+zoneDraft.base_domain = "test.example.com";
+model.adoptAll(zones, zoneDraft);
+assert.equal(model.effective(zones, zoneDraft).cloudflare_zone_name, "example.com");
+assert.equal(zoneDraft.cloudflare_zone_id, "zone-id");
+assert.equal(model.payload(zones, zoneInitial, zoneDraft).cloudflare, undefined);
+assert.deepEqual(model.nip05Impact(zones, zoneInitial, zoneDraft), [
+  {alias: "alice", before: "alice@example.com", after: "alice@test.example.com", enabled: true},
+  {alias: "bob", before: "bob@example.com", after: "bob@test.example.com", enabled: false}
+]);
+
+// Explicit global NIP-05 domain stays unchanged on a base move.
+const globalCustom = structuredClone(zoneDraft);
+globalCustom.nip05_domain = {source: "custom", value: "example.com"};
+assert.deepEqual(model.nip05Impact(zones, zoneInitial, globalCustom), []);
+globalCustom.nip05_domain.value = "nostr.example.net";
+assert.deepEqual(model.nip05Impact(zones, zoneInitial, globalCustom), [
+  {alias: "alice", before: "alice@example.com", after: "alice@nostr.example.net", enabled: true},
+  {alias: "bob", before: "bob@example.com", after: "bob@nostr.example.net", enabled: false}
+]);
+
+// Offline suggestions respect multi-label, private, wildcard and exception suffixes.
+for (const [host, expected] of [
+  ["zap.alex71btc.com", ["alex71btc.com", "zap.alex71btc.com"]],
+  ["pay.shop.example.co.uk", ["example.co.uk", "shop.example.co.uk", "pay.shop.example.co.uk"]],
+  ["pay.example.github.io", ["example.github.io", "pay.example.github.io"]],
+  ["pay.www.ck", ["www.ck", "pay.www.ck"]],
+  ["pay.a.b.ck", ["a.b.ck", "pay.a.b.ck"]],
+  ["pay.example.invalid", []], ["co.uk", []]
+]) assert.deepEqual(model.zoneCandidates(host), expected);
+const moved = structuredClone(zoneInitial);
+moved.base_domain = "pay.example.net";
+assert.equal(model.effective(zones, moved).cloudflare_zone_name, "example.net");
+assert.equal(model.effective(zones, moved).cloudflare_zone_id, "");
+assert.equal(model.payload(zones, zoneInitial, moved).cloudflare, undefined);
+model.editZoneId(zones, moved, "ZONE-ID");
+assert.equal(model.issues(zones, zoneInitial, moved).cloudflare_zone_id, "invalid_zone_id");
+model.editZoneId(zones, moved, "new-zone-id");
+assert.equal(model.payload(zones, zoneInitial, moved).cloudflare.zone_id, "new-zone-id");
+moved.base_domain = "pay.example.org";
+assert.equal(model.effective(zones, moved).cloudflare_zone_id, "");
+assert.equal(model.payload(zones, zoneInitial, moved).cloudflare, undefined);
+moved.base_domain = "pay.example.com";
+assert.equal(model.effective(zones, moved).cloudflare_zone_id, "zone-id");
+const custom = structuredClone(zoneInitial);
+model.selectDomainSource(zoneInitial, custom, "cloudflare_zone_name", "custom", zones);
+custom.base_domain = "pay.example.net";
+model.adoptAll(zones, custom);
+assert.equal(custom.cloudflare_zone_name.source, "custom");
+assert.equal(model.effective(zones, custom).cloudflare_zone_name, "example.com");
+assert.equal(model.issues(zones, zoneInitial, custom).cloudflare_zone_name, "zone_mismatch");
+const delegated = {...zones, cloudflare: {zone_name: "shop.example.com", zone_id: "delegated-id"},
+  effective_domains: {...zones.effective_domains, cloudflare_zone_name: "shop.example.com"},
+  domain_overrides: {...zones.domain_overrides, cloudflare_zone_name: "shop.example.com"},
+  base_domain: "pay.shop.example.com"};
+const delegateInitial = model.readServer(delegated);
+const delegateDraft = structuredClone(delegateInitial);
+delegateDraft.base_domain = "zap.shop.example.com";
+assert.equal(model.effective(delegated, delegateDraft).cloudflare_zone_name, "shop.example.com");
+assert.equal(model.effective(delegated, delegateDraft).cloudflare_zone_id, "delegated-id");
+
+// An out-of-sync historical automatic zone is not repaired on unrelated saves.
+const inconsistent = {...zones, cloudflare: {zone_name: "unrelated.example.net", zone_id: "old-id"},
+  effective_domains: {...zones.effective_domains, cloudflare_zone_name: "unrelated.example.net"},
+  domain_overrides: {...zones.domain_overrides, cloudflare_zone_name: "unrelated.example.net"}};
+const inconsistentInitial = model.readServer(inconsistent);
+const unrelated = structuredClone(inconsistentInitial);
+unrelated.payment_mode = "privacy";
+assert.equal(model.effective(inconsistent, unrelated).cloudflare_zone_name, "unrelated.example.net");
+assert.equal(model.effective(inconsistent, unrelated).cloudflare_zone_id, "old-id");
+assert.deepEqual(model.payload(inconsistent, inconsistentInitial, unrelated),
+  {revision: inconsistent.revision, payment_mode: "privacy"});

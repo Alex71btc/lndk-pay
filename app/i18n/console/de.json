@@ -341,9 +341,11 @@
   "setup.btn.save": "Setup speichern",
   "setup.btn.save_cf_config": "Cloudflare-Konfiguration speichern",
   "setup.cloudflare.saved": "Cloudflare-Konfiguration gespeichert.",
-  "setup.cloudflare.save_base_first": "Speichere zuerst die Basisdomain mit „Setup speichern“, damit die Cloudflare-Zone den neuen Wert übernehmen kann.",
   "setup.dns_delete_failed": "Der alte DNS-Eintrag konnte nicht entfernt werden. {detail}",
-  "setup.cf_zone_hint": "Hier gehört die bei Cloudflare verwaltete DNS-Zone hin, z. B. example.com. Die BIP353-Domain darf eine Subdomain davon sein; die Zone-ID bleibt die der übergeordneten Zone.",
+  "setup.cloudflare.automatic_zone": "Automatisch vorschlagen",
+  "setup.cf_zone_hint": "Automatisch wird eine übergeordnete Zone zur BIP353-Domain vorgeschlagen; eine passende gespeicherte Zone bleibt erhalten. Wähle Individuell für eine separat verwaltete Subdomain oder andere gültige Zone. Prüfe die tatsächliche Zone in Cloudflare.",
+  "setup.cloudflare.zone_change": "Die Zone ändert sich. Die bisherige Zone-ID wird nicht übernommen. Gib die ID der neuen Zone ein und prüfe den Zugriff des API-Tokens.",
+  "setup.cloudflare.save_domains_first": "Speichere zuerst die ausstehenden Domainänderungen mit Setup speichern; die Cloudflare-Zone hängt davon ab.",
   "setup.cloudflare_optional_hint": "Cloudflare ist optional. BIP353-DNS-Einträge können auch manuell veröffentlicht werden.",
   "setup.copyUmbrelConfig": "Umbrel-Konfiguration kopieren",
   "setup.delete_old_record.delete": "Alten Eintrag löschen",
@@ -537,7 +539,7 @@
   "setup.label.nip05_domain": "NIP-05-Domain",
   "setup.domains.advanced": "Erweiterte Domain-Einstellungen",
   "setup.domains.source_hint": "Wähle die Herkunft jedes Werts. Bisherige Einstellungen behalten ihren Wert, bis du sie änderst.",
-  "setup.domains.adopt": "Basisdomain für alle Einstellungen übernehmen",
+  "setup.domains.adopt": "Basisdomain für Empfang und NIP-05 übernehmen",
   "setup.domains.nip05_hint": "Die NIP-05-Domain gibt das vorgesehene HTTPS-Ziel an. Die öffentliche Erreichbarkeit wird separat eingerichtet.",
   "setup.source.legacy": "Bisherige Einstellung",
   "setup.source.inherited": "Von Basisdomain übernommen",
@@ -654,5 +656,9 @@
   "zap.activation.remove_invalid": "Das Entfernen muss separat und ohne weitere Änderungen bestätigt werden.",
   "zap.activation.remove_failed": "Die Entfernung konnte nicht bestätigt werden. Lade die Identität vor einem erneuten Versuch neu.",
   "zap.activation.remove_refresh_failed": "Identität aus der Konfiguration entfernt, aber der Relay-Zugriff konnte nicht aktualisiert werden. Lade neu und prüfe den Relay Manager; wiederhole die Entfernung nicht.",
-  "zap.activation.removed": "Identität entfernt."
+  "zap.activation.removed": "Identität entfernt.",
+  "zap.activation.nip05_disabled": "NIP-05 ist deaktiviert.",
+  "zap.activation.nip05_draft": "NIP-05-Entwurf – vor der Veröffentlichung speichern. Die öffentliche HTTPS-Verifizierung erfolgt separat.",
+  "setup.domains.nip05_enabled_alias": "NIP-05 aktiviert: {alias}",
+  "setup.domains.nip05_disabled_alias": "NIP-05 deaktiviert: {alias}"
 }

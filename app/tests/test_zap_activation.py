@@ -570,6 +570,121 @@ class RemoveIdentityTransactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.detail["code"], "zap.activation." + expected)
         self.assertEqual(self.file.read_bytes(), before)
 
+    def test_abandoned_alias_domains_are_ignored_and_not_accepted_by_api(self):
+        from pydantic import ValidationError
+        original = config.load_config()
+        public = owner._nostr_well_known_data(original)
+        # Simulate the unreleased WP1d.1a test-only field: even malformed values
+        # must not influence the global domain or alter public identity data.
+        cfg = copy.deepcopy(original)
+        cfg["identity_map"]["tip"]["nip05_domain_override"] = "unused.example.net"
+        cfg["identity_map"]["legacy"]["nip05_domain_override"] = {"invalid": True}
+        for alias, wallet in (("legacy", LND), ("tip", PHOENIX), ("other", LND)):
+            state = json.loads(owner._zap_activation_view(cfg, (f"{alias}@{DOMAIN}", alias, wallet)).body)
+            self.assertEqual(state["nip05_address"], f"{alias}@profile.example.invalid")
+            self.assertNotIn("nip05_domain_override", state)
+            self.assertNotIn("nip05_domain_editable", state)
+        self.assertEqual(owner._nostr_well_known_data(cfg), public)
+        self.assertEqual(owner._setup_nip05_associations(cfg), owner._setup_nip05_associations(original))
+        self.assertNotIn("nip05_domain_override", owner._IDENTITY_FIELDS)
+        with self.assertRaises(ValidationError):
+            owner.ZapActivation(action="save", confirmed=True, address=f"tip@{DOMAIN}",
+                revision=owner._setup_revision(cfg), nip05_domain_override="unused.example.net")
+        # No production cleanup or relaxation of WP1c's unknown-field guard.
+        self.assertEqual(owner._zap_removal_state(cfg, "tip")["reason"], "remove_ambiguous")
+        self.assertEqual(config.load_config(), original)
+
+    async def test_nip05_enable_uses_only_global_domain(self):
+        from starlette.requests import Request
+        config.initialize_ui_password("synthetic-domain-password")
+        config.mutate_runtime_config(lambda cfg: cfg.update(
+            nip05_domain="", setup_domains={"base_domain": DOMAIN,
+                "sources": {"nip05_domain": "inherited"}}) or True)
+        with patch.multiple(owner, PAY_UI_PASSWORD="", PAY_SESSIONS={}):
+            token = owner._create_pay_session(owner._get_effective_ui_password_hash())
+            cookie = (b"cookie", f"{owner.PAY_UI_COOKIE_NAME}={token}; csrf_token=fixture".encode())
+            request = Request({"type": "http", "headers": [cookie, (b"x-csrf-token", b"fixture")]})
+            def payload():
+                return owner.ZapActivation(action="save", confirmed=True, address=f"wallet@{DOMAIN}",
+                    revision=owner._setup_revision(config.load_config()), nip05_enabled=True, identity_alias="other")
+            # A deliberately empty custom global value is not inherited.
+            config.mutate_runtime_config(lambda cfg: cfg["setup_domains"]["sources"].update(nip05_domain="custom") or True)
+            before = config.load_config()
+            with self.assertRaises(HTTPException) as error:
+                await owner.set_zap_activation(payload(), request)
+            self.assertEqual(error.exception.detail["code"], "zap.activation.nip05_domain_required")
+            self.assertEqual(config.load_config(), before)
+            config.mutate_runtime_config(lambda cfg: cfg["setup_domains"]["sources"].update(nip05_domain="inherited") or True)
+            with patch.object(owner, "_refresh_nostr_identity_access", AsyncMock()):
+                result = await owner.set_zap_activation(payload(), request)
+            state = json.loads(result.body)
+            self.assertEqual(state["nip05_address"], f"wallet@{DOMAIN}")
+            self.assertTrue(state["nip05_enabled"])
+            self.assertFalse(state["zap_enabled"])
+            self.assertNotIn("nip05_domain_override", config.load_config()["identity_map"]["wallet"])
+
+    def test_global_nip05_change_from_empty_requires_confirmation_for_enabled_names(self):
+        before = config.load_config()
+        before["nip05_domain"] = ""
+        before["identity_map"]["other"]["nip05_enabled"] = False
+        config.save_config(before)
+        previous = config.load_config()
+        edits = {"domain_sources": {"nip05_domain": "custom"}, "nip05_domain": "nostr.example.net"}
+        with self.assertRaises(HTTPException) as error:
+            owner._apply_setup_changes(copy.deepcopy(previous), edits, previous)
+        self.assertEqual(error.exception.detail["code"], "setup.confirm_public_address_change")
+        candidate = copy.deepcopy(previous)
+        owner._apply_setup_changes(candidate, {**edits, "confirm_public_address_change": True}, previous)
+        expected = [{"alias": alias, "domain": "nostr.example.net", "enabled": enabled}
+                    for alias, enabled in (("legacy", True), ("other", False), ("tip", True))]
+        self.assertEqual(owner._setup_public_fields(candidate)["nip05_associations"], expected)
+        self.assertNotIn("nip05_associations", owner._setup_public_fields(candidate, authenticated=False))
+        self.assertEqual(candidate["identity_map"], previous["identity_map"])
+        self.assertEqual(owner._nostr_well_known_data(candidate), owner._nostr_well_known_data(previous))
+        self.assertEqual(config.load_config(), previous)
+
+    def test_domain_inheritance_and_cloudflare_zone_are_independent(self):
+        fresh = copy.deepcopy(config.DEFAULT_CONFIG)
+        fresh_before = copy.deepcopy(fresh)
+        owner._apply_setup_changes(fresh, {"base_domain": DOMAIN}, fresh_before)
+        self.assertEqual(fresh["cloudflare"]["zone_name"], "")
+        self.assertEqual(fresh["setup_domains"]["sources"]["cloudflare_zone_name"], "inherited")
+        before = config.load_config()
+        before["setup_domains"] = {"base_domain": DOMAIN,
+            "sources": {key: "inherited" for key in owner.setup_config.DOMAIN_FIELDS}}
+        before["bip353_base_domain"] = DOMAIN
+        before["public_bolt12_address"] = f"bolt12@{DOMAIN}"
+        before["nip05_domain"] = DOMAIN
+        before["dns_mode"] = "cloudflare"
+        before["cloudflare"] = {"zone_name": "example.invalid", "zone_id": "id-fixture", "api_token": "fixture",
+                                "enabled": True}
+        config.save_config(before)
+        cfg = copy.deepcopy(config.load_config())
+        previous = copy.deepcopy(cfg)
+        with self.assertRaises(HTTPException) as error:
+            owner._apply_setup_changes(cfg, {"base_domain": "new.example.invalid"}, previous)
+        self.assertEqual(error.exception.status_code, 409)
+        cfg = copy.deepcopy(previous)
+        owner._apply_setup_changes(cfg, {"base_domain": "new.example.invalid", "confirm_public_address_change": True,
+                                         "domain_sources": {"cloudflare_zone_name": "inherited"}}, previous)
+        for key in ("cloudflare", "aliases", "identity_map", "lightning_backend"):
+            self.assertEqual(cfg[key], previous[key])
+        self.assertEqual({item["domain"] for item in owner._setup_nip05_associations(cfg)}, {"new.example.invalid"})
+        self.assertEqual(owner._setup_domain_values(cfg)["bip353_base_domain"], "new.example.invalid")
+        self.assertEqual(owner._setup_domain_values(cfg)["lnurl_base_url"], "https://new.example.invalid")
+        self.assertEqual(owner._nostr_well_known_data(cfg), owner._nostr_well_known_data(previous))
+        custom = copy.deepcopy(cfg)
+        owner._apply_setup_changes(custom, {"domain_sources": {"nip05_domain": "custom"},
+                                            "nip05_domain": "identity.example.net",
+                                            "confirm_public_address_change": True}, cfg)
+        moved = copy.deepcopy(custom)
+        owner._apply_setup_changes(moved, {"base_domain": "again.example.invalid",
+                                           "confirm_public_address_change": True}, custom)
+        self.assertEqual({item["domain"] for item in owner._setup_nip05_associations(moved)}, {"identity.example.net"})
+        self.assertEqual(moved["cloudflare"], previous["cloudflare"])
+        self.assertEqual(config.load_config(), previous)
+        self.assertNotIn("nip05_associations", owner._setup_public_fields(previous, authenticated=False))
+
     async def test_detach_then_remove_original_without_touching_wallet_or_history(self):
         before = config.load_config()
         await self.refused(self.payload("legacy"), "remove_shared")

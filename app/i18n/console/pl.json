@@ -341,9 +341,11 @@
   "setup.btn.save": "Zapisz konfigurację",
   "setup.btn.save_cf_config": "Zapisz konfigurację Cloudflare",
   "setup.cloudflare.saved": "Zapisano konfigurację Cloudflare.",
-  "setup.cloudflare.save_base_first": "Najpierw zapisz domenę bazową przyciskiem „Zapisz konfigurację”, aby strefa Cloudflare mogła odziedziczyć nową wartość.",
   "setup.dns_delete_failed": "Nie udało się usunąć poprzedniego rekordu DNS. {detail}",
-  "setup.cf_zone_hint": "Podaj strefę DNS zarządzaną przez Cloudflare, np. example.com. Domena BIP353 może być jej subdomeną; zachowaj identyfikator strefy nadrzędnej.",
+  "setup.cloudflare.automatic_zone": "Zaproponuj automatycznie",
+  "setup.cf_zone_hint": "Tryb automatyczny proponuje strefę nadrzędną domeny BIP353 i zachowuje zgodną zapisaną strefę. Wybierz ustawienie indywidualne dla osobno zarządzanej subdomeny lub innej prawidłowej strefy. Sprawdź rzeczywistą strefę w Cloudflare.",
+  "setup.cloudflare.zone_change": "Strefa się zmienia. Poprzedni identyfikator strefy nie zostanie użyty ponownie. Wprowadź identyfikator nowej strefy i sprawdź dostęp tokena API.",
+  "setup.cloudflare.save_domains_first": "Najpierw zapisz oczekujące zmiany domen przez Zapisz konfigurację; strefa Cloudflare od nich zależy.",
   "setup.cloudflare_optional_hint": "Cloudflare jest opcjonalny. Rekordy DNS BIP353 można też opublikować ręcznie.",
   "setup.copyUmbrelConfig": "Kopiuj konfigurację Umbrel",
   "setup.delete_old_record.delete": "Usuń poprzedni rekord",
@@ -537,7 +539,7 @@
   "setup.label.nip05_domain": "Domena NIP-05",
   "setup.domains.advanced": "Zaawansowane ustawienia domen",
   "setup.domains.source_hint": "Wybierz źródło każdej wartości. Dotychczasowe ustawienia zachowują swoje wartości do chwili zmiany.",
-  "setup.domains.adopt": "Użyj domeny bazowej we wszystkich ustawieniach",
+  "setup.domains.adopt": "Użyj domeny bazowej do odbierania płatności i NIP-05",
   "setup.domains.nip05_hint": "Domena NIP-05 wskazuje zamierzony adres HTTPS. Dostęp publiczny konfiguruje się osobno.",
   "setup.source.legacy": "Dotychczasowe ustawienie",
   "setup.source.inherited": "Z domeny bazowej",
@@ -654,5 +656,9 @@
   "zap.activation.remove_invalid": "Potwierdź usunięcie osobno, bez innych zmian.",
   "zap.activation.remove_failed": "Nie udało się potwierdzić usunięcia. Odśwież tożsamość przed ponowną próbą.",
   "zap.activation.remove_refresh_failed": "Tożsamość usunięto z konfiguracji, ale nie udało się odświeżyć dostępu do przekaźnika. Odśwież i sprawdź menedżer przekaźników; nie powtarzaj usuwania.",
-  "zap.activation.removed": "Tożsamość usunięta."
+  "zap.activation.removed": "Tożsamość usunięta.",
+  "zap.activation.nip05_disabled": "NIP-05 jest wyłączone.",
+  "zap.activation.nip05_draft": "Projekt NIP-05 — zapisz przed publikacją. Publiczna weryfikacja HTTPS jest niezależna.",
+  "setup.domains.nip05_enabled_alias": "NIP-05 włączone: {alias}",
+  "setup.domains.nip05_disabled_alias": "NIP-05 wyłączone: {alias}"
 }

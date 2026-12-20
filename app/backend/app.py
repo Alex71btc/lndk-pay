@@ -55,7 +55,7 @@ from backend import companion_push, lightning_backends, privacy_cleanup, nwc_bud
 from backend import config as backend_config
 from backend.config import RELAY_OWN_RECEIPTS_KEY
 from backend import zap_notifications
-from backend import ui_password, lnurl_egress, setup_config
+from backend import ui_password, lnurl_egress, setup_config, cloudflare_zone
 from backend.bitcoin_wallet import MAX_MONEY
 from backend.local_nwc_relay import (
     KHATRU_REVISION, RELAY_CLIENT_URL_KEY, RELAY_ENABLED_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY,
@@ -6747,6 +6747,22 @@ def _validated_identity_relays(relays):
         raise HTTPException(422, detail={"code": "zap.activation.invalid_relays"}) from None
 
 
+def _global_nip05_domain(cfg):
+    # Only explicit inheritance may use the base for an unmaterialized value.
+    policy = cfg.get("setup_domains") or {}
+    inherited = (policy.get("sources") or {}).get("nip05_domain") == "inherited"
+    return cfg.get("nip05_domain") or (policy.get("base_domain") if inherited else "") or ""
+
+
+def _setup_nip05_associations(cfg):
+    # Authenticated preview only; every association uses the same Setup domain.
+    domain = _global_nip05_domain(cfg)
+    return [{"alias": alias, "domain": domain, "enabled": bool(entry.get("nip05_enabled"))}
+            for alias, entry in sorted(_get_identity_map(cfg).items())
+            if isinstance(entry, dict) and (entry.get("nostr_pubkey")
+                or entry.get("zap_identity_alias") or entry.get("nip05_enabled"))]
+
+
 _REMOVED_IDENTITY = {"zap_managed": True, "zap_enabled": False, "nip05_enabled": False}
 _IDENTITY_FIELDS = frozenset({"nostr_pubkey", "zap_identity_alias", "relays",
                               "nip05_use_zap_identity", *_REMOVED_IDENTITY})
@@ -6898,7 +6914,7 @@ def _zap_activation_view(cfg, target):
     entry = identities.get(alias, {})
     profile = identities.get(source)
     profile = profile if isinstance(profile, dict) else {}
-    domain = cfg.get("nip05_domain") or ""
+    domain = _global_nip05_domain(cfg)
     removal = _zap_removal_state(cfg, alias)
     # Display-only data from this authenticated snapshot; the deletion guard
     # and its count remain unchanged. Do not invent addresses for standalone
@@ -6985,7 +7001,7 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
         raise HTTPException(422, detail={"code": "zap.activation.confirm_required"})
     if zap_enabled is True and not _zap_activation_signer():
         raise HTTPException(409, detail={"code": "zap.activation.signer_unavailable"})
-    if nip05_enabled is True and not cfg.get("nip05_domain"):
+    if nip05_enabled is True and not _global_nip05_domain(cfg):
         raise HTTPException(409, detail={"code": "zap.activation.nip05_domain_required"})
 
     _, alias, _ = target
@@ -7204,7 +7220,8 @@ def _setup_public_fields(cfg, *, authenticated=True):
     return {
         "revision": _setup_revision(cfg),
         "base_domain": policy.get("base_domain"),
-        "domain_sources": {key: policy.get("sources", {}).get(key, "legacy") for key in setup_config.DOMAIN_FIELDS},
+        "domain_sources": {key: policy.get("sources", {}).get(key, "legacy")
+                           for key in setup_config.DOMAIN_FIELDS},
         "effective_domains": effective,
         **({
             "domain_overrides": {
@@ -7212,6 +7229,7 @@ def _setup_public_fields(cfg, *, authenticated=True):
                 "cloudflare_zone_name": cf["zone_name"],
             },
             "domain_fallbacks": fallbacks,
+            "nip05_associations": _setup_nip05_associations(cfg),
             "effective_addresses": {
                 "public_bolt12_address": cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS,
                 "public_lnurl_address": cfg.get("public_lnurl_address") or PUBLIC_LNURL_ADDRESS,
@@ -7238,7 +7256,7 @@ def _setup_domain_values(cfg):
         "lnurl_base_domain": get_lnurl_base_domain(cfg),
         "lnurl_base_url": get_lnurl_base_url(cfg),
         "cloudflare_zone_name": _saved_cloudflare_config(cfg)["zone_name"],
-        "nip05_domain": cfg.get("nip05_domain", ""),
+        "nip05_domain": _global_nip05_domain(cfg),
     }
 
 
@@ -7294,7 +7312,8 @@ def _setup_domains(cfg, changes, previous, *, legacy):
         if sources.get(key) == "inherited":
             if key in explicit and not legacy:
                 raise HTTPException(422, f"Remove the override for inherited field {key}.")
-            if key == "cloudflare_zone_name" and cfg["dns_mode"] != "cloudflare":
+            # The zone follows the actual receiving domain, resolved below.
+            if key == "cloudflare_zone_name":
                 continue
             value = (f"https://{get_lnurl_base_domain(cfg)}" if key == "lnurl_base_url" else base)
             if key == "lnurl_base_url" and not get_lnurl_base_domain(cfg):
@@ -7376,6 +7395,28 @@ def _apply_setup_changes(cfg, changes, previous, *, legacy=False):
             raise HTTPException(409, detail=detail)
         cfg[address_key] = value
 
+    old_cf = _saved_cloudflare_config(previous)
+    if (cfg.get("dns_mode") == "cloudflare"
+            and (cfg.get("setup_domains") or {}).get("sources", {}).get("cloudflare_zone_name") == "inherited"):
+        receiving = cfg["public_bolt12_address"] or PUBLIC_BIP353_ADDRESS
+        host = receiving.rpartition("@")[2].strip().lower().rstrip(".")
+        old_host = (previous["public_bolt12_address"] or PUBLIC_BIP353_ADDRESS).rpartition("@")[2].strip().lower().rstrip(".")
+        # No automatic repair of old/incomplete provider configuration on
+        # unrelated saves. Re-evaluate only on an intentional domain/source
+        # edit or when activating Cloudflare DNS.
+        if (previous.get("dns_mode") != "cloudflare" or host != old_host
+                or changes.get("domain_sources", {}).get("cloudflare_zone_name") == "inherited"):
+            suggested = cloudflare_zone.automatic_zone(host, old_cf["zone_name"])
+            if suggested != old_cf["zone_name"]:
+                cfg["cloudflare"]["zone_name"] = suggested
+
+    new_cf = _saved_cloudflare_config(cfg)
+    if (new_cf["zone_name"] != old_cf["zone_name"]
+            and new_cf["zone_id"].casefold() == old_cf["zone_id"].casefold()):
+        # IDs identify provider resources, not names. Even a stale resubmitted
+        # ID must not be used for a different zone; a new explicit ID is allowed.
+        cfg["cloudflare"]["zone_id"] = ""
+
     old_values, new_values = _setup_domain_values(previous), _setup_domain_values(cfg)
     if cfg.get("dns_mode") == "cloudflare" and (
         previous.get("dns_mode") != "cloudflare"
@@ -7396,7 +7437,10 @@ def _apply_setup_changes(cfg, changes, previous, *, legacy=False):
             previous[key] not in {"", "bolt12@pay.local", "lnurl@pay.local"} and previous[key] != cfg[key]
             for key in ("public_bolt12_address", "public_lnurl_address")
         )
-        if moves_domain or moves_address:
+        moves_nip05 = (old_values["nip05_domain"] != new_values["nip05_domain"]
+                       and any(item["enabled"]
+                               for item in _setup_nip05_associations(previous)))
+        if moves_domain or moves_address or moves_nip05:
             raise HTTPException(409, detail={"code": "setup.confirm_public_address_change"})
 
 

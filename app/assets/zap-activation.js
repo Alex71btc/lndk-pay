@@ -61,6 +61,12 @@
       identitySettings.disabled = relayManager.disabled || !identitySettingsAlias();
       byId("ShortcutHint").hidden = !draftChanged();
       zap.disabled = locked || (data?.identity_blocked && !zap.checked);
+      const activeAddress = Boolean(data?.nip05_enabled && nip05.checked && data.nip05_address);
+      byId("Nip05").hidden = byId("Nip05Label").hidden = !activeAddress;
+      byId("CopyNip05").disabled = locked || !activeAddress;
+      byId("Nip05Verification").hidden = !data;
+      label(byId("Nip05Verification"), !data?.nip05_address ? "nip05_domain_required" :
+        !nip05.checked ? "nip05_disabled" : !data.nip05_enabled ? "nip05_draft" : "nip05_unverified");
       nip05.disabled = locked || ((!data?.nip05_address || data.identity_blocked) && !nip05.checked);
       const changes = data ? changedOptions() : {};
       const enables = changes.zap_enabled === true || changes.nip05_enabled === true;
@@ -108,10 +114,7 @@
       data = result;
       byId("Address").textContent = data.address;
       byId("Wallet").textContent = data.wallet || "—";
-      byId("Nip05").hidden = byId("Nip05Label").hidden = !data.nip05_address;
       byId("CopyNip05").textContent = data.nip05_address;
-      byId("Nip05Verification").hidden = Boolean(data.nip05_address) && !data.nip05_enabled;
-      label(byId("Nip05Verification"), data.nip05_address ? "nip05_unverified" : "nip05_domain_required");
       if (!keepOptions) {
         zap.checked = data.zap_enabled;
         nip05.checked = data.nip05_enabled;
@@ -332,6 +335,7 @@
       if (!busy && confirming) byId("RemoveCancel").onclick();
     });
     byId("CopyNip05").onclick = async () => {
+      if (busy || byId("CopyNip05").disabled || !data?.nip05_enabled) return;
       try {
         await navigator.clipboard.writeText(data.nip05_address);
         label(status, "nip05_copied");

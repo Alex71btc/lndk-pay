@@ -243,7 +243,7 @@ Umbrel so it detects the node, then choose **Add LND** in Setup. Deactivation
 stops LND requests and LNDK. An existing read-only LND credential mount remains
 until Umbrel recreates the container.
 
-When Cloudflare automation asks for the **Zone Domain**, enter the root domain, for example `yourdomain.com` — not `pay.yourdomain.com`.
+When Cloudflare automation asks for the **Zone Domain**, verify the zone actually managed by Cloudflare. The automatic suggestion for `pay.yourdomain.com` is normally `yourdomain.com`; select Custom for a separately managed subdomain zone.
 
 #### Reverse proxy client identity
 
@@ -664,8 +664,9 @@ offers or use LNURL independently.
    beneath the inputs. Setup derives the BIP353 domain, LNURL domain, LNURL Base URL
    and intended NIP-05 domain.
 3. For Cloudflare DNS, open **DNS and publication** and choose **Cloudflare**.
-   Check **Cloudflare Zone Name** above **Cloudflare Zone ID**. Edit the name here
-   if Cloudflare manages a different zone, then enter the ID for that zone. Use
+   Check the automatically suggested **Cloudflare Zone Name** (normally the
+   registrable parent of the BIP353 domain), or select **Custom** for your
+   actual zone. Enter the **Cloudflare Zone ID** for that exact zone. Use
    **Save setup** for any pending base domain or address changes, then use
    **Save Cloudflare configuration** to save the DNS mode, zone, Zone ID, and any
    newly entered API token. An empty token field keeps the stored token. Use
@@ -681,8 +682,10 @@ offers or use LNURL independently.
 Existing installations retain their domains, addresses and URL overrides until
 you save changes. Without a saved base domain, Setup suggests one or lists the
 different domains already in use. Next to **Base domain**, choose **Use base
-domain for all settings** to prepare a shared-domain draft. Setup shows the
-affected domains, HTTPS URL and full addresses before you save. In **Advanced
+domain for receiving and NIP-05 settings** to prepare a shared-domain draft. Setup shows the
+affected domains, HTTPS URL and full addresses before you save. A compatible saved Cloudflare zone and ID remain unchanged; an explicit
+individual zone is never overwritten automatically. If an automatic zone
+changes, enter the new zone ID and verify the saved token's access. In **Advanced
 domain settings**, choose **Custom** to override a field or **Existing setting**
 to restore its loaded value. Use **Use custom BOLT12 address** or **Use custom
 LNURL address** for a complete individual address. The draft retains your
@@ -767,10 +770,12 @@ This setup is optional and not required.
 
 #### Cloudflare Zone Domain
 
-Use the zone that actually contains the record in Cloudflare. Setup defaults to
-your base domain. If the assigned zone differs, enter it under **DNS and
-publication** above the Zone ID. For example, records under
-`pay.yourdomain.com` often belong to the `yourdomain.com` zone.
+Use the zone that actually contains the record in Cloudflare. Enter it under
+**DNS and publication** above the Zone ID. The automatic suggestion uses
+the registrable BIP353 domain, so records under `pay.yourdomain.com` often
+belong to the `yourdomain.com` zone. Custom and compatible saved zones remain
+unchanged. Select Custom if Cloudflare manages a separate subdomain zone.
+A changed zone requires its own zone ID; confirm the API token has access.
 
 ---
 
@@ -836,7 +841,7 @@ The activation uses the address's current wallet and the selected identity's rel
 
 ##### Verify NIP-05 from your Nostr client
 
-The dialog shows the selected Lightning Address alias on your configured **NIP-05 domain**, including when you reuse an identity from another alias. Saving **Enable NIP-05 identity** publishes the mapping in BOLT12 Pay. For public verification, route the domain's `/.well-known/nostr.json` over HTTPS to BOLT12 Pay and check the address in your Nostr client's **NIP-05** field.
+The dialog shows the selected Lightning Address alias on your configured **NIP-05 domain**, including when you reuse an identity from another alias. All NIP-05 identities use the global NIP-05 domain in Setup. It can inherit the base domain or use a custom domain for the installation as a whole. Saving **Enable NIP-05 identity** publishes the mapping in BOLT12 Pay. For public verification, route the domain's `/.well-known/nostr.json` over HTTPS to BOLT12 Pay and check the address in your Nostr client's **NIP-05** field.
 
 ##### Load or edit the Identity later
 

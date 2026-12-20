@@ -167,7 +167,7 @@ class ConsoleI18nTests(unittest.TestCase):
         for script in page.scripts:
             if "code" in script:
                 scripts.append(script["code"])
-            elif script["src"].startswith(("/assets/i18n/", "/assets/qr-dialog.js", "/assets/setup-", "/assets/zap-activation.js")):
+            elif script["src"].startswith(("/assets/i18n/", "/assets/qr-dialog.js", "/assets/cloudflare-zone-rules.js", "/assets/setup-", "/assets/zap-activation.js")):
                 source = script["src"].split("?", 1)[0]
                 scripts.append((APP / source.lstrip("/")).read_text())
         result = subprocess.run(

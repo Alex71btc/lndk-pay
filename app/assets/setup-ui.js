@@ -54,6 +54,7 @@
     token.disabled = false;
     const saveCloudflare = byId("saveSetupCloudflareBtn");
     const dnsZoneName = byId("setupDnsZoneName");
+    const dnsZoneSource = byId("setupDnsZoneSource");
     const select = selector => [...editor.querySelectorAll(selector)];
     const fields = Object.fromEntries(select("[data-field]").map(input => [input.dataset.field, input]));
     const sources = Object.fromEntries(select("[data-domain-source]").map(input => [input.dataset.domainSource, input]));
@@ -111,6 +112,16 @@
         setLabel(valuesRow, "setup.domains.impact_values", {before: current[key], after: values[key] || "—"});
         list.append(title, valuesRow);
       }
+      for (const item of model.nip05Impact(data, initial, draft)) {
+        const title = document.createElement("dt");
+        setLabel(title, item.enabled ? "setup.domains.nip05_enabled_alias" : "setup.domains.nip05_disabled_alias", {alias: item.alias});
+        const row = document.createElement("dd");
+        setLabel(row, "setup.domains.impact_values",
+          {before: item.before, after: item.after});
+        list.append(title, row);
+      }
+      byId("setupZoneChangeImpact").hidden = !data.cloudflare?.zone_id ||
+        values.cloudflare_zone_name === (data.effective_domains.cloudflare_zone_name || "");
       comparison.hidden = !list.childElementCount;
     }
 
@@ -125,11 +136,28 @@
         const automatic = draft[key].source === "inherited";
         input.hidden = automatic;
         input.disabled = automatic;
-        source.querySelector('[value="inherited"]').disabled = !draft.base_domain.trim();
+        const inherit = source.querySelector('[value="inherited"]');
+        if (inherit) inherit.disabled = !draft.base_domain.trim();
       }
       const zone = draft.cloudflare_zone_name;
       const zoneValue = zone.source === "custom" ? zone.value : values.cloudflare_zone_name;
       if (dnsZoneName.value !== zoneValue) dnsZoneName.value = zoneValue;
+      dnsZoneSource.value = zone.source;
+      dnsZoneSource.querySelector('[value="inherited"]').disabled = !draft.base_domain.trim();
+      dnsZoneName.readOnly = zone.source === "inherited";
+      const zoneOptions = byId("setupZoneCandidates");
+      const candidateHost = values.public_bolt12_address.split("@")[1] || "";
+      if (zoneOptions.dataset.host !== candidateHost) {
+        zoneOptions.dataset.host = candidateHost;
+        zoneOptions.replaceChildren(...model.zoneCandidates(candidateHost).map(name => {
+          const option = document.createElement("option");
+          option.value = name;
+          return option;
+        }));
+      }
+      if (fields.cloudflare_zone_id.value !== values.cloudflare_zone_id) fields.cloudflare_zone_id.value = values.cloudflare_zone_id;
+      byId("setupZoneChangeHint").hidden = !data.cloudflare?.zone_id ||
+        values.cloudflare_zone_name === (data.effective_domains.cloudflare_zone_name || "");
       for (const [key, {full, row}] of Object.entries(addresses)) {
         full.hidden = !draft[key].full;
         row.hidden = draft[key].full;
@@ -267,9 +295,10 @@
       } else if (input.dataset.addressLocal || input.dataset.addressFull) {
         const key = input.dataset.addressLocal || input.dataset.addressFull;
         model.editAddress(draft, key, Boolean(input.dataset.addressFull), input.value);
-      } else if (input.dataset.domainSource) {
-        const key = input.dataset.domainSource;
-        model.selectDomainSource(initial, draft, key, input.value);
+      } else if (input.dataset.domainSource || input === dnsZoneSource) {
+        const key = input === dnsZoneSource ? "cloudflare_zone_name" : input.dataset.domainSource;
+        model.selectDomainSource(initial, draft, key, input.value, data);
+        sources[key].value = draft[key].source;
         fields[key].value = draft[key].value;
       } else if (field === "base_domain") {
         if (draft.base_domain && !input.value.trim()) {
@@ -290,7 +319,8 @@
           draft[field] = {source: "custom", value: input.value};
           sources[field].value = "custom";
           if (input === dnsZoneName) fields[field].value = input.value;
-        } else draft[field] = input.value;
+        } else if (field === "cloudflare_zone_id") model.editZoneId(data, draft, input.value);
+        else draft[field] = input.value;
       } else if (input.name === "paymentMode") {
         draft.payment_mode = input.value;
       } else if (model.privacy.includes(input.name)) {
@@ -299,7 +329,7 @@
       say(null);
       showErrors({});
       if (groups.domains.includes(field) || input.dataset.addressLocal || input.dataset.addressFull ||
-          input.dataset.domainSource || input.dataset.addressCustom) window.Bolt12DnssecNotice?.clearSetup();
+          input.dataset.domainSource || input === dnsZoneSource || input.dataset.addressCustom) window.Bolt12DnssecNotice?.clearSetup();
       render();
     }
 
@@ -339,7 +369,8 @@
         const row = document.createElement("dd");
         const value = (state, preview) => {
           if (model.domains.includes(key)) {
-            return (preview[key] || "—") + " (" + window.__t("setup.source." + state[key].source) + ")";
+            return (preview[key] || "—") + " (" + window.__t(key === "cloudflare_zone_name" && state[key].source === "inherited"
+                ? "setup.cloudflare.automatic_zone" : "setup.source." + state[key].source) + ")";
           }
           if (typeof state[key] === "boolean") return window.__t(state[key] ? "setup.conflict.on" : "setup.conflict.off");
           if (key === "dns_mode") return window.__t("dns." + state[key]);
@@ -422,10 +453,10 @@
 
     async function saveCloudflareDraft() {
       if (!draft || busy || latest || draft.dns_mode !== "cloudflare") return;
-      const section = {...initial, ...Object.fromEntries(groups.dns.map(key => [key, draft[key]]))};
-      if (section.cloudflare_zone_name.source === "inherited" &&
-          model.effective(data, section).cloudflare_zone_name !== model.effective(data, draft).cloudflare_zone_name) {
-        say("setup.cloudflare.save_base_first");
+      const section = {...initial, ...Object.fromEntries(groups.dns.map(key => [key, draft[key]])),
+        cloudflare_zone_id_zone: draft.cloudflare_zone_id_zone};
+      if (model.effective(data, section).cloudflare_zone_name !== model.effective(data, draft).cloudflare_zone_name) {
+        say("setup.cloudflare.save_domains_first");
         return;
       }
       const errors = model.issues(data, initial, section);

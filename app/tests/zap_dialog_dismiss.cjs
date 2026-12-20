@@ -30,7 +30,7 @@ const requests = [];
 let resolveRequest;
 let destination;
 global.window = {location: {assign(url) { destination = url; }},
-  addEventListener() {}, Bolt12I18n: {t: key => key}};
+  __t: key => key, addEventListener() {}, Bolt12I18n: {t: key => key}};
 global.QrDialog = {bindTrigger() {}};
 global.fetch = (url, options) => {
   requests.push({url, options});
@@ -352,5 +352,29 @@ async function open(result = fixture) {
   assert.equal(remove.hidden, true);
   assert.equal(confirm.hidden, true);
   assert.equal(settings.hidden, false);
+  // The dialog uses the configured global address read-only.
+  byId('Close').onclick();
+  await open(fixture);
+  assert.equal(byId('Nip05').hidden, false);
+  assert.equal(byId('CopyNip05').textContent, fixture.nip05_address);
+  byId('Close').onclick();
+  await open({...fixture, nip05_enabled: false});
+  assert.equal(byId('Nip05').hidden, true);
+  assert.equal(byId('CopyNip05').disabled, true);
+  assert.equal(byId('Nip05Verification').textContent, 'zap.activation.nip05_disabled');
+  byId('Nip05Option').checked = true; byId('Nip05Option').onchange();
+  assert.equal(byId('Nip05').hidden, true, 'unsaved enable is not an active address');
+  assert.equal(byId('Nip05Verification').textContent, 'zap.activation.nip05_draft');
+  const enable = byId('Enable').onclick();
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+    address: fixture.address, revision: 'r1', action: 'save', confirmed: true, nip05_enabled: true
+  });
+  resolveRequest(fixture); await enable;
+  assert.equal(byId('Nip05').hidden, false);
+  byId('Close').onclick();
+  await open({...fixture, nip05_enabled: false, nip05_address: ''});
+  assert.equal(byId('Nip05Option').disabled, true);
+  assert.equal(byId('Nip05Verification').textContent, 'zap.activation.nip05_domain_required');
+  byId('Close').onclick();
   console.log('PASS dialog: identity shortcuts, draft and busy protection, remove confirmation/cancel, blocked reasons, retry reload and refresh failure');
 })().catch(error => { console.error(error); process.exitCode = 1; });

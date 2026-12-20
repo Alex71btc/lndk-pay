@@ -25,12 +25,33 @@
     } catch { return ""; }
   };
 
+  const suffixRules = new Set(globalThis.Bolt12CloudflareSuffixRules || []);
+  function zoneCandidates(domain) {
+    const labels = normalizeDomain(domain).split(".");
+    if (labels.length < 2) return [];
+    let length = 0;
+    for (let i = 0; i < labels.length; i++) {
+      const suffix = labels.slice(i).join(".");
+      if (suffixRules.has("!" + suffix)) {
+        length = labels.length - i - 1;
+        break;
+      }
+      if (suffixRules.has(suffix)) length = Math.max(length, labels.length - i);
+      if (i && suffixRules.has("*." + suffix)) length = Math.max(length, labels.length - i + 1);
+    }
+    if (!length || length >= labels.length) return [];
+    return Array.from({length: labels.length - length}, (_, i) =>
+      labels.slice(labels.length - length - 1 - i).join("."));
+  }
+  const containsDomain = (zone, host) => Boolean(zone && (host === zone || host.endsWith("." + zone)));
+
   function readServer(data) {
     const draft = {
       base_domain: data.base_domain || "",
       dns_mode: data.dns_mode || "none",
       payment_mode: data.payment_mode || "compatibility",
       cloudflare_zone_id: data.cloudflare?.zone_id || "",
+      cloudflare_zone_id_zone: data.cloudflare?.zone_name || data.effective_domains.cloudflare_zone_name || "",
       public_wss_url: data.public_wss_url || ""
     };
     for (const key of domains) {
@@ -62,8 +83,7 @@
     const result = {};
     for (const key of domains) {
       const {source, value} = draft[key];
-      const inherited = draft.base_domain && source === "inherited" &&
-        (key !== "cloudflare_zone_name" || draft.dns_mode === "cloudflare");
+      const inherited = draft.base_domain && source === "inherited" && key !== "cloudflare_zone_name";
       if (inherited) {
         result[key] = key === "lnurl_base_url"
           ? (result.lnurl_base_domain && "https://" + result.lnurl_base_domain)
@@ -85,14 +105,44 @@
       result[key] = address.full ? (address.custom || "").trim() :
         (name && result[domain] ? name + "@" + result[domain] : "");
     }
+    const savedZone = data.effective_domains.cloudflare_zone_name || "";
+    const host = normalizeDomain((result.public_bolt12_address.split("@")[1] || ""));
+    if (draft.cloudflare_zone_name.source === "inherited") {
+      const oldHost = normalizeDomain((data.effective_addresses?.public_bolt12_address ||
+        data.public_bolt12_address || "").split("@")[1] || "");
+      const resolve = draft.dns_mode === "cloudflare" &&
+        (data.dns_mode !== "cloudflare" || host !== oldHost ||
+          data.domain_sources.cloudflare_zone_name !== "inherited");
+      result.cloudflare_zone_name = resolve
+        ? (containsDomain(savedZone, host) ? savedZone : zoneCandidates(host)[0] || "")
+        : savedZone;
+    }
+    result.cloudflare_zone_id = draft.cloudflare_zone_id_zone === result.cloudflare_zone_name
+      ? draft.cloudflare_zone_id : (result.cloudflare_zone_name === savedZone ? data.cloudflare?.zone_id || "" : "");
     return result;
+  }
+
+  function editZoneId(data, draft, value) {
+    draft.cloudflare_zone_id_zone = effective(data, draft).cloudflare_zone_name;
+    draft.cloudflare_zone_id = value;
+  }
+
+  function nip05Impact(data, initial, draft) {
+    const before = effective(data, initial).nip05_domain;
+    const after = effective(data, draft).nip05_domain;
+    if (before === after) return [];
+    return (data.nip05_associations || []).map(item => {
+      const address = domain => domain ? item.alias + "@" + domain : "—";
+      return {alias: item.alias, before: address(before), after: address(after),
+        enabled: item.enabled};
+    });
   }
 
   function suggestions(data, initial) {
     if (initial.base_domain || data.guided_defaults) return [];
     const unique = values => [...new Set(values.map(value => normalizeDomain(value || ""))
       .filter(value => value && value !== "pay.local"))];
-    const {bip353_base_domain, lnurl_base_domain, nip05_domain, lnurl_base_url, cloudflare_zone_name} =
+    const {bip353_base_domain, lnurl_base_domain, nip05_domain, lnurl_base_url} =
       data.effective_domains;
     const receiving = unique([bip353_base_domain, lnurl_base_domain]);
     if (receiving.length) return receiving;
@@ -101,7 +151,7 @@
       const url = new URL(lnurl_base_url);
       if (url.protocol === "https:") httpsHost = url.hostname;
     } catch { /* No usable HTTPS target. */ }
-    return unique([nip05_domain, httpsHost, cloudflare_zone_name]);
+    return unique([nip05_domain, httpsHost]);
   }
 
   function toggleAddress(data, draft, key, full) {
@@ -126,7 +176,11 @@
   function adoptAll(data, draft, suggestion = "") {
     if (!normalizeDomain(draft.base_domain || suggestion)) return;
     if (!draft.base_domain) draft.base_domain = suggestion;
-    for (const key of domains) draft[key].source = "inherited";
+    for (const key of domains) {
+      if (key !== "cloudflare_zone_name" || !effective(data, draft).cloudflare_zone_name) {
+        draft[key].source = "inherited";
+      }
+    }
     for (const key of Object.keys(addresses)) toggleAddress(data, draft, key, false);
   }
 
@@ -136,7 +190,10 @@
     }
   }
 
-  function selectDomainSource(initial, draft, key, source) {
+  function selectDomainSource(initial, draft, key, source, data) {
+    if (key === "cloudflare_zone_name" && source === "custom" && draft[key].source === "inherited" && data) {
+      draft[key].value = effective(data, draft)[key];
+    }
     if (source === "legacy") draft[key] = {...initial[key], source};
     else draft[key].source = source;
   }
@@ -144,6 +201,9 @@
   function changed(initial, draft) {
     return Object.keys(initial).filter(key => {
       const before = initial[key], after = draft[key];
+      if (key === "cloudflare_zone_id_zone") return false;
+      if (key === "cloudflare_zone_id") return before !== after ||
+        initial.cloudflare_zone_id_zone !== draft.cloudflare_zone_id_zone;
       if (key in addresses) {
         return before.full !== after.full || (after.full ? before.custom !== after.custom : before.local !== after.local);
       }
@@ -179,7 +239,8 @@
       } else if (privacy.includes(key)) {
         privacyPatch[key] = draft[key];
       } else if (key === "cloudflare_zone_id") {
-        cf.zone_id = draft[key].trim();
+        // An ID entered for a different draft zone must never be resubmitted.
+        if (draft.cloudflare_zone_id_zone === values.cloudflare_zone_name) cf.zone_id = values[key].trim();
       } else if (scalars.includes(key)) {
         patch[key] = typeof draft[key] === "string" ? draft[key].trim() : draft[key];
         if (key === "base_domain" || key === "public_wss_url") patch[key] ||= null;
@@ -227,13 +288,18 @@
         (patch.dns_mode || "public_bolt12_address" in patch)) errors.public_bolt12_address = "address_domain_required";
     if (draft.dns_mode === "cloudflare" && !errors.public_bolt12_address &&
         (patch.dns_mode || patch.cloudflare?.zone_name !== undefined || patch.base_domain !== undefined ||
-          patch.public_bolt12_address || patch.domain_sources?.cloudflare_zone_name)) {
+          patch.public_bolt12_address || patch.domain_sources?.cloudflare_zone_name ||
+          values.cloudflare_zone_name !== original.cloudflare_zone_name)) {
       const zone = values.cloudflare_zone_name;
       const domain = values.public_bolt12_address.split("@")[1];
       if (!zone || (domain && domain !== zone && !domain.endsWith("." + zone))) errors.cloudflare_zone_name = "zone_mismatch";
     }
-    if (edits.includes("cloudflare_zone_id") && draft.cloudflare_zone_id.trim() &&
-        !/^[a-z0-9_-]+$/i.test(draft.cloudflare_zone_id.trim())) errors.cloudflare_zone_id = "invalid_zone_id";
+    if (edits.includes("cloudflare_zone_id") && draft.cloudflare_zone_id_zone === values.cloudflare_zone_name &&
+        values.cloudflare_zone_id.trim() && (!/^[a-z0-9_-]+$/i.test(values.cloudflare_zone_id.trim()) ||
+          (values.cloudflare_zone_name !== original.cloudflare_zone_name &&
+            values.cloudflare_zone_id.trim().toLowerCase() === original.cloudflare_zone_id.trim().toLowerCase()))) {
+      errors.cloudflare_zone_id = "invalid_zone_id";
+    }
     if (edits.includes("public_wss_url") && draft.public_wss_url.trim()) {
       try {
         const value = draft.public_wss_url.trim();
@@ -245,7 +311,9 @@
   }
 
   function rebase(initial, draft, latest) {
-    const rebased = {...latest, ...Object.fromEntries(changed(initial, draft).map(key => [key, draft[key]]))};
+    const edits = changed(initial, draft);
+    const rebased = {...latest, ...Object.fromEntries(edits.map(key => [key, draft[key]]))};
+    if (edits.includes("cloudflare_zone_id")) rebased.cloudflare_zone_id_zone = draft.cloudflare_zone_id_zone;
     for (const key of Object.keys(addresses)) {
       if (draft[key].full !== rebased[key].full) continue;
       const inactive = draft[key].full ? "local" : "custom";
@@ -257,5 +325,5 @@
   }
 
   globalThis.Bolt12SetupDraft = {domains, addresses, privacy, readServer, effective, suggestions, toggleAddress, editAddress, adoptAll, restoreDomains,
-    selectDomainSource, changed, payload, issues, rebase, normalizeDomain};
+    selectDomainSource, changed, payload, issues, rebase, normalizeDomain, nip05Impact, zoneCandidates, editZoneId};
 })();

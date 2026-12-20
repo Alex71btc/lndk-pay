@@ -104,6 +104,15 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("setupBolt12Address").value, address);
   assert.equal(byId("setupBip353Domain").value, 'example.test');
   assert.equal(byId("setupPassword").value, "editing in progress");
+  const automaticZoneLabels = doc.querySelectorAll('[data-i18n="setup.cloudflare.automatic_zone"]');
+  assert.equal(automaticZoneLabels.length, 2);
+  for (const option of automaticZoneLabels) {
+    assert.equal(option.textContent, tab.__t("setup.cloudflare.automatic_zone"));
+    assert.notEqual(option.textContent, "setup.cloudflare.automatic_zone");
+  }
+  assert.equal(byId("setupZoneChangeHint").textContent, tab.__t("setup.cloudflare.zone_change"));
+  assert.equal(byId("setupZoneChangeImpact").textContent, tab.__t("setup.cloudflare.zone_change"));
+  assert.notEqual(tab.__t("setup.cloudflare.save_domains_first"), "setup.cloudflare.save_domains_first");
   assert.equal(byId("zapActivationPubkey").value, "npub1fixture");
   assert.equal(byId("zapActivationRelayInput").value, "wss://draft.example");
   assert.equal(byId("zapActivationIdentitySettings").textContent, tab.__t("zap.activation.identity_settings"));
@@ -114,6 +123,10 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("zapActivationRemoveTitle").textContent, tab.__t("zap.activation.remove_title"));
   assert.ok(tab.__t("zap.activation.remove_shared") !== "zap.activation.remove_shared");
   assert.ok(!tab.__t("zap.activation.remove_shared").includes("{count}"));
+  for (const key of ["zap.activation.nip05_disabled", "zap.activation.nip05_draft",
+    "setup.domains.nip05_enabled_alias", "setup.domains.nip05_disabled_alias"]) {
+    assert.notEqual(tab.__t(key), key);
+  }
 }
 
 const nestedDetail = tab.Bolt12I18n.ref("error.response_not_json", {status: 404});

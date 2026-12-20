@@ -341,9 +341,11 @@
   "setup.btn.save": "Save setup",
   "setup.btn.save_cf_config": "Save Cloudflare configuration",
   "setup.cloudflare.saved": "Cloudflare configuration saved.",
-  "setup.cloudflare.save_base_first": "Save the base domain with Save setup first so the Cloudflare zone can inherit the new value.",
   "setup.dns_delete_failed": "The old DNS record could not be removed. {detail}",
-  "setup.cf_zone_hint": "Use the DNS zone managed by Cloudflare, such as example.com. The BIP353 domain may be a subdomain of this zone; keep the zone ID for the parent zone.",
+  "setup.cloudflare.automatic_zone": "Suggest automatically",
+  "setup.cf_zone_hint": "Automatic suggests a parent zone for the BIP353 domain and keeps a compatible saved zone. Select Custom for a separately managed subdomain or another valid zone. Verify the actual zone in Cloudflare.",
+  "setup.cloudflare.zone_change": "The zone changes. The previous zone ID will not be reused. Enter the ID for the new zone and verify that the API token has access.",
+  "setup.cloudflare.save_domains_first": "Save the pending domain changes with Save setup first; the Cloudflare zone depends on them.",
   "setup.cloudflare_optional_hint": "Cloudflare is optional. You can also publish BIP353 DNS records manually.",
   "setup.copyUmbrelConfig": "Copy Umbrel config",
   "setup.delete_old_record.delete": "Delete old record",
@@ -537,7 +539,7 @@
   "setup.label.nip05_domain": "NIP-05 domain",
   "setup.domains.advanced": "Advanced domain settings",
   "setup.domains.source_hint": "Choose how each value is set. Existing settings keep their current values until you change them.",
-  "setup.domains.adopt": "Use base domain for all settings",
+  "setup.domains.adopt": "Use base domain for receiving and NIP-05 settings",
   "setup.domains.nip05_hint": "The NIP-05 domain records the intended HTTPS address. Public access must be configured separately.",
   "setup.source.legacy": "Existing setting",
   "setup.source.inherited": "Use base domain",
@@ -654,5 +656,9 @@
   "zap.activation.remove_invalid": "Removal must be confirmed separately, without additional changes.",
   "zap.activation.remove_failed": "Removal could not be verified. Reload the identity before trying again.",
   "zap.activation.remove_refresh_failed": "Identity removed from configuration, but relay access could not be refreshed. Reload and verify the Relay Manager; do not repeat removal.",
-  "zap.activation.removed": "Identity removed."
+  "zap.activation.removed": "Identity removed.",
+  "zap.activation.nip05_disabled": "NIP-05 is disabled.",
+  "zap.activation.nip05_draft": "NIP-05 draft — save before publishing. Public HTTPS verification is separate.",
+  "setup.domains.nip05_enabled_alias": "Enabled NIP-05: {alias}",
+  "setup.domains.nip05_disabled_alias": "Disabled NIP-05: {alias}"
 }

@@ -9,16 +9,17 @@
   <script src="/assets/qr-dialog.js?rev=2"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=34"></script>
+  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=37"></script>
   <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=83"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
   <script src="/assets/shared-tools.js?rev=11"></script>
   <script src="/assets/shared-offer-tools.js?rev=4"></script>
   <script defer src="/assets/dnssec-notice.js?rev=1"></script>
-  <script src="/assets/setup-draft.js?rev=3"></script>
-  <script src="/assets/setup-ui.js?rev=7"></script>
-  <script src="/assets/zap-activation.js?rev=7"></script>
+  <script src="/assets/cloudflare-zone-rules.js?rev=1"></script>
+  <script src="/assets/setup-draft.js?rev=6"></script>
+  <script src="/assets/setup-ui.js?rev=10"></script>
+  <script src="/assets/zap-activation.js?rev=9"></script>
   <script
     src="/pwa-install.js?v=0.4.5"
     data-manifest="/pay.webmanifest"
@@ -975,6 +976,7 @@ protocol.custom-init=39</pre>
         <div id="setupDomainImpact" class="setupGroup" hidden>
           <strong data-i18n="setup.domains.impact_title"></strong>
           <dl id="setupDomainImpactValues"></dl>
+          <p id="setupZoneChangeImpact" class="hint" hidden data-i18n="setup.cloudflare.zone_change"></p>
         </div>
 
         <details class="setupGroup">
@@ -1029,11 +1031,11 @@ protocol.custom-init=39</pre>
             <label class="label" for="cfZoneName" data-i18n="setup.label.cf_zone_name"></label>
             <select id="cfZoneNameSource" data-domain-source="cloudflare_zone_name" aria-labelledby="cfZoneNameLabel">
               <option value="legacy" data-i18n="setup.source.legacy"></option>
-              <option value="inherited" data-i18n="setup.source.inherited"></option>
+              <option value="inherited" data-i18n="setup.cloudflare.automatic_zone"></option>
               <option value="custom" data-i18n="setup.source.custom"></option>
             </select>
             <span id="cfZoneNameLabel" hidden data-i18n="setup.label.cf_zone_name"></span>
-            <input id="cfZoneName" data-field="cloudflare_zone_name" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+            <input id="cfZoneName" data-field="cloudflare_zone_name" list="setupZoneCandidates" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
             <output class="mono" data-effective="cloudflare_zone_name" aria-live="polite"></output>
           </div>
           <p class="hint" data-i18n="setup.cf_zone_hint"></p>
@@ -1074,7 +1076,14 @@ protocol.custom-init=39</pre>
 
       <div id="cloudflareFields" class="section" hidden>
         <label class="label" for="setupDnsZoneName" data-i18n="setup.label.cf_zone_name"></label>
-        <input id="setupDnsZoneName" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+        <select id="setupDnsZoneSource" aria-label="Cloudflare Zone Domain" data-i18n-aria-label="setup.label.cf_zone_name">
+          <option value="legacy" data-i18n="setup.source.legacy"></option>
+          <option value="inherited" data-i18n="setup.cloudflare.automatic_zone"></option>
+          <option value="custom" data-i18n="setup.source.custom"></option>
+        </select>
+        <input id="setupDnsZoneName" list="setupZoneCandidates" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+        <p class="hint" data-i18n="setup.cf_zone_hint"></p>
+        <p id="setupZoneChangeHint" class="hint" hidden data-i18n="setup.cloudflare.zone_change"></p>
         <label class="label" for="cfZoneId" data-i18n="setup.label.cf_zone_id"></label>
         <input id="cfZoneId" type="text" maxlength="128" data-field="cloudflare_zone_id" data-i18n-placeholder="setup.ph.cf_zone_id">
 
@@ -1087,6 +1096,7 @@ protocol.custom-init=39</pre>
         <button id="removeSetupTokenBtn" type="button" class="secondary" data-i18n="setup.security.remove_token" hidden></button>
       </div>
 
+      <datalist id="setupZoneCandidates"></datalist>
       <div class="hint" data-i18n="setup.cloudflare_optional_hint"></div>
 
       <aside class="hint dnssecNotice" data-dnssec-setup style="margin:10px 0;font-size:.85rem;line-height:1.45;">

@@ -341,9 +341,11 @@
   "setup.btn.save": "Enregistrer la configuration",
   "setup.btn.save_cf_config": "Enregistrer la configuration Cloudflare",
   "setup.cloudflare.saved": "Configuration Cloudflare enregistrée.",
-  "setup.cloudflare.save_base_first": "Enregistrez d’abord le domaine de base avec Enregistrer la configuration pour que la zone Cloudflare puisse en hériter.",
   "setup.dns_delete_failed": "L’ancien enregistrement DNS n’a pas pu être supprimé. {detail}",
-  "setup.cf_zone_hint": "Indiquez la zone DNS gérée par Cloudflare, par exemple example.com. Le domaine BIP353 peut être un sous-domaine de cette zone ; conservez l’identifiant de la zone parente.",
+  "setup.cloudflare.automatic_zone": "Suggérer automatiquement",
+  "setup.cf_zone_hint": "Le mode automatique suggère une zone parente du domaine BIP353 et conserve une zone enregistrée compatible. Choisissez Personnalisé pour un sous-domaine géré séparément ou une autre zone valide. Vérifiez la zone réelle dans Cloudflare.",
+  "setup.cloudflare.zone_change": "La zone change. L’ancien ID de zone ne sera pas réutilisé. Saisissez l’ID de la nouvelle zone et vérifiez l’accès du jeton API.",
+  "setup.cloudflare.save_domains_first": "Enregistrez d’abord les changements de domaine avec Enregistrer la configuration ; la zone Cloudflare en dépend.",
   "setup.cloudflare_optional_hint": "Cloudflare est facultatif. Vous pouvez aussi publier manuellement les enregistrements DNS BIP353.",
   "setup.copyUmbrelConfig": "Copier la configuration Umbrel",
   "setup.delete_old_record.delete": "Supprimer l’ancien enregistrement",
@@ -537,7 +539,7 @@
   "setup.label.nip05_domain": "Domaine NIP-05",
   "setup.domains.advanced": "Réglages avancés des domaines",
   "setup.domains.source_hint": "Choisissez la source de chaque valeur. Les réglages existants sont conservés jusqu’à leur modification.",
-  "setup.domains.adopt": "Utiliser le domaine de base pour tous les réglages",
+  "setup.domains.adopt": "Utiliser le domaine de base pour la réception et NIP-05",
   "setup.domains.nip05_hint": "Le domaine NIP-05 indique la destination HTTPS prévue. L’accès public se configure séparément.",
   "setup.source.legacy": "Réglage existant",
   "setup.source.inherited": "Hérité du domaine de base",
@@ -654,5 +656,9 @@
   "zap.activation.remove_invalid": "Confirme le retrait séparément, sans autre modification.",
   "zap.activation.remove_failed": "Le retrait n’a pas pu être vérifié. Recharge l’identité avant de réessayer.",
   "zap.activation.remove_refresh_failed": "Identité retirée de la configuration, mais l’accès au relais n’a pas pu être actualisé. Recharge et vérifie le gestionnaire de relais ; ne répète pas le retrait.",
-  "zap.activation.removed": "Identité retirée."
+  "zap.activation.removed": "Identité retirée.",
+  "zap.activation.nip05_disabled": "NIP-05 est désactivé.",
+  "zap.activation.nip05_draft": "Brouillon NIP-05 : enregistrez avant de publier. La vérification HTTPS publique est distincte.",
+  "setup.domains.nip05_enabled_alias": "NIP-05 activé : {alias}",
+  "setup.domains.nip05_disabled_alias": "NIP-05 désactivé : {alias}"
 }
