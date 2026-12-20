@@ -3,7 +3,6 @@
 import json
 import subprocess
 import unittest
-from backend.app import _insert_manager_tools
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -48,6 +47,7 @@ class ConsolePage(HTMLParser):
 
 class ConsoleI18nTests(unittest.TestCase):
     def test_non_login_inputs_are_separate_from_password_and_key_forms(self):
+        from backend.app import _insert_manager_tools
         for html in (_insert_manager_tools((APP / "frontend/public/index.html").read_text(), authenticated=True),
                      (APP / "frontend/admin/index.html").read_text()):
             page = ConsolePage()
@@ -68,6 +68,7 @@ class ConsoleI18nTests(unittest.TestCase):
         self.assertEqual(password["type"], "password")
 
     def test_manager_layout_preserves_links_and_groups_tools(self):
+        from backend.app import _insert_manager_tools
         manager = (APP / "frontend/public/index.html").read_text()
         pay = (APP / "frontend/admin/index.html").read_text()
         receive = (APP / "assets/wallet.js").read_text()

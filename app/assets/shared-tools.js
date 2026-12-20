@@ -1498,7 +1498,7 @@
 
       if (!resolvedAlias) {
         setStatus(t("toast.alias_required_first"), "error");
-        return;
+        return false;
       }
 
       try {
@@ -1523,10 +1523,12 @@
         identityResultOutput.value = JSON.stringify(data, null, 2);
 
         setStatus(`${t("toast.identity_loaded")} ${resolvedAlias}`);
+        return true;
       } catch (error) {
         const message = errorToMessage(error);
         identityResultOutput.value = String(message);
         showErrorDetail(message, error.liquidity);
+        return false;
       }
     }
 
@@ -1785,7 +1787,7 @@
       renderCompanionDevices(companionDevicesCache);
       if (isNwcUiUnlocked()) renderNwcConnections(nwcConnectionsCache);
     });
-    return {loadWalletNotifications};
+    return {loadWalletNotifications, loadIdentityConfig};
   }
 
   window.Bolt12SharedTools = {connect};

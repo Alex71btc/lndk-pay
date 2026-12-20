@@ -7,25 +7,44 @@ function element() {
     replaceChildren(...children) { this.children = children; },
     showModal() { this.open = true; },
     close() { this.open = false; this.handlers.close?.(); },
+    scrollIntoView() { this.scrolled = true; },
+    focus() { this.focused = true; }, querySelector() { return this; },
     getBoundingClientRect() { return {left: 100, top: 100, right: 400, bottom: 500}; }
   };
 }
+const sharedIds = new Set(['managerNostr', 'zapNotificationsSection',
+  'identityAliasInput', 'identityPubkeyInput', 'identityRelaysInput',
+  'identityNip05EnabledInput', 'identityZapEnabledInput', 'identityResultOutput',
+  'loadIdentityBtn', 'saveIdentityBtn']);
 global.document = {getElementById(id) {
+  if (!id.startsWith('zapActivation') && !sharedIds.has(id)) return null;
   if (!elements.has(id)) elements.set(id, element());
   return elements.get(id);
 }, createElement: element};
 const byId = suffix => document.getElementById('zapActivation' + suffix);
 const fixture = {address: 'tip@example.invalid', wallet: 'Phoenixd', revision: 'r1',
-  nip05_address: 'tip@example.invalid', identity: {alias: 'tip', npub: 'fixture', relays: []},
+  nip05_address: 'tip@example.invalid', identity: {alias: 'tip', npub: 'fixture', relays: ['wss://old.example'], relays_editable: true},
   choices: {}, signer_ready: true, identity_blocked: false, zap_enabled: true, nip05_enabled: true, status: 'on'};
 const requests = [];
 let resolveRequest;
+let destination;
+global.window = {location: {assign(url) { destination = url; }},
+  addEventListener() {}, Bolt12I18n: {t: key => key}};
+global.QrDialog = {bindTrigger() {}};
 global.fetch = (url, options) => {
   requests.push({url, options});
   return new Promise(resolve => { resolveRequest = resolve; });
 };
+require('../assets/shared-tools.js');
 require('../assets/zap-activation.js');
-const controller = Bolt12ZapActivation.connect({setLabel(el, key) { el.textContent = key; }, readJsonOrThrow: async r => r});
+const readJsonOrThrow = async r => { if (r instanceof Error) throw r; return r; };
+const shared = window.Bolt12SharedTools.connect({
+  setStatus() {}, readJsonOrThrow, errorToMessage: e => e.message, showErrorDetail() {},
+});
+const controller = Bolt12ZapActivation.connect({
+  setLabel(el, key) { el.textContent = key; }, readJsonOrThrow,
+  loadIdentityConfig: alias => shared.loadIdentityConfig(alias),
+});
 const trigger = element(), badge = element(), dialog = byId('Dialog');
 controller.bind(trigger, badge, fixture.address, 'on');
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -33,17 +52,17 @@ const outside = {target: dialog, clientX: 2, clientY: 2};
 const inside = {target: dialog, clientX: 200, clientY: 200};
 const child = {target: byId('ZapOption'), clientX: 2, clientY: 2};
 const click = (down, up = down) => {dialog.handlers.pointerdown(down); dialog.handlers.click(up);};
-async function open() {
+async function open(result = fixture) {
   trigger.onclick();
   assert.equal(dialog.open, true);
   assert.equal(byId('Close').disabled, true);
   click(outside);
   assert.equal(dialog.open, true, 'loading cannot be dismissed');
-  resolveRequest({...fixture});
+  resolveRequest({...result});
   await settle();
   assert.equal(byId('Close').disabled, false);
-  assert.equal(byId('ZapOption').checked, true);
-  assert.equal(byId('Nip05Option').checked, true);
+  assert.equal(byId('ZapOption').checked, result.zap_enabled);
+  assert.equal(byId('Nip05Option').checked, result.nip05_enabled);
 }
 (async () => {
   await open();
@@ -75,5 +94,110 @@ async function open() {
   click(outside);
   assert.equal(dialog.open, false);
   assert.equal(requests.length, 4);
-  console.log('PASS dialog: backdrop, inside/drag, Close, draft reset and busy guard');
+  await open();
+  const relays = byId('RelayInput'), identityShortcut = byId('IdentitySettings'), relayShortcut = byId('RelayManager');
+  assert.equal(relays.value, 'wss://old.example');
+  assert.equal(relays.readOnly, false);
+  assert.equal(byId('Enable').disabled, true, 'unchanged relays are not saved');
+  relays.value = 'wss://new.example\nws://private.example:8080';
+  relays.oninput();
+  assert.equal(byId('Enable').disabled, false);
+  assert.equal(identityShortcut.disabled, true);
+  assert.equal(relayShortcut.disabled, true);
+  identityShortcut.onclick(); relayShortcut.onclick();
+  assert.equal(dialog.open, true);
+  assert.equal(destination, undefined);
+  const savingRelays = byId('Enable').onclick();
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+    address: fixture.address, revision: 'r1', action: 'save', confirmed: true,
+    relays: ['wss://new.example', 'ws://private.example:8080']
+  });
+  assert.equal(relays.disabled, true);
+  resolveRequest({...fixture, identity: {...fixture.identity, relays: ['wss://new.example', 'ws://private.example:8080']}});
+  await savingRelays;
+  assert.equal(byId('Enable').disabled, true);
+  assert.equal(identityShortcut.disabled, false);
+  const section = document.getElementById('managerNostr');
+  const notifySection = document.getElementById('zapNotificationsSection');
+  const field = name => document.getElementById(name);
+  field('identityAliasInput').value = 'unrelated';
+  const stored = {alias: 'tip', nostr_pubkey: 'stored-key', relays: ['wss://saved.example'],
+    nip05_enabled: false, zap_enabled: true};
+  let loading = identityShortcut.onclick();
+  assert.equal(requests.at(-1).url, '/api/identity-config?alias=tip');
+  assert.equal(requests.at(-1).options.method, 'GET');
+  assert.equal(requests.at(-1).options.cache, 'no-store');
+  assert.equal(identityShortcut.disabled, true);
+  assert.equal(dialog.open, true);
+  click(outside);
+  assert.equal(dialog.open, true);
+  resolveRequest(stored);
+  await loading;
+  assert.equal(dialog.open, false);
+  assert.equal(section.open, true);
+  assert.equal(section.scrolled, true);
+  assert.equal(section.focused, true);
+  assert.notEqual(notifySection.open, true);
+  assert.equal(field('identityAliasInput').value, 'tip');
+  assert.equal(field('identityPubkeyInput').value, 'stored-key');
+  assert.equal(field('identityRelaysInput').value, 'wss://saved.example');
+  assert.equal(field('identityNip05EnabledInput').checked, false);
+  assert.equal(field('identityZapEnabledInput').checked, true);
+
+  // The receiving alias is tip, but the original identity is owned by profile.
+  await open({...fixture, identity: {...fixture.identity, alias: 'profile'}});
+  const before = requests.length;
+  loading = identityShortcut.onclick();
+  assert.equal(requests.length, before + 1);
+  assert.equal(requests.at(-1).url, '/api/identity-config?alias=profile');
+  assert.equal(requests.at(-1).options.method, 'GET');
+  resolveRequest({...stored, alias: 'profile', nostr_pubkey: 'original-key', relays: ['wss://original.example'], nip05_enabled: true, zap_enabled: false});
+  await loading;
+  assert.equal(field('identityAliasInput').value, 'profile');
+  assert.equal(field('identityPubkeyInput').value, 'original-key');
+  assert.equal(field('identityRelaysInput').value, 'wss://original.example');
+  assert.equal(field('identityNip05EnabledInput').checked, true);
+  assert.equal(field('identityZapEnabledInput').checked, false);
+
+  // A failed GET must not navigate to or relabel stale fields.
+  section.open = false;
+  await open();
+  loading = identityShortcut.onclick();
+  resolveRequest(new Error('offline'));
+  await loading;
+  assert.equal(dialog.open, true);
+  assert.equal(section.open, false);
+  assert.equal(field('identityAliasInput').value, 'profile');
+  assert.equal(byId('Status').textContent, 'zap.activation.failed');
+  byId('Close').onclick();
+
+  await open({...fixture, identity: null, identity_blocked: true});
+  assert.equal(identityShortcut.disabled, true);
+  const blockedCount = requests.length;
+  await identityShortcut.onclick();
+  assert.equal(requests.length, blockedCount);
+  byId('Close').onclick();
+
+  await open({...fixture, identity: null});
+  loading = identityShortcut.onclick();
+  assert.equal(requests.at(-1).url, '/api/identity-config?alias=tip');
+  resolveRequest({...stored, nostr_pubkey: '', exists: false});
+  await loading;
+  assert.equal(field('identityAliasInput').value, 'tip');
+  assert.equal(field('identityPubkeyInput').value, '');
+
+  // Manual load still goes through exactly the same GET path.
+  field('identityAliasInput').value = 'manual';
+  loading = field('loadIdentityBtn').handlers.click();
+  assert.equal(requests.at(-1).url, '/api/identity-config?alias=manual');
+  resolveRequest({...stored, alias: 'manual'});
+  await loading;
+  assert.equal(field('identityAliasInput').value, 'manual');
+
+  await open();
+  relayShortcut.onclick();
+  assert.equal(destination, '/relay');
+  assert.equal(requests.filter(r => r.options.method === 'POST').length, 2,
+    'only the two explicit dialog saves may write; shortcut loads never POST');
+  console.log('PASS dialog: draft protection, original/shared profile GET, missing/blocked identity, failed load, manual load, relay shortcut');
 })().catch(error => { console.error(error); process.exitCode = 1; });

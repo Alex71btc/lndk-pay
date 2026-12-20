@@ -74,6 +74,7 @@ byId("setupBolt12Address").value = address;
 byId("setupBip353Domain").value = 'example.test';
 byId("setupPassword").value = "editing in progress";
 byId("zapActivationPubkey").value = "npub1fixture";
+byId("zapActivationRelayInput").value = "wss://draft.example";
 tab.renderQrForValue(offer, "offer");
 tab.setStatus("alias.created", "ok", true, {name: "<example>"});
 byId("verifyAliasDnsBtn").handlers.click(); // Button remains disabled while the request is pending.
@@ -104,6 +105,8 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("setupBip353Domain").value, 'example.test');
   assert.equal(byId("setupPassword").value, "editing in progress");
   assert.equal(byId("zapActivationPubkey").value, "npub1fixture");
+  assert.equal(byId("zapActivationRelayInput").value, "wss://draft.example");
+  assert.equal(byId("zapActivationIdentitySettings").textContent, tab.__t("zap.activation.identity_settings"));
   assert.equal(byId("zapActivationEnable").textContent, tab.__t("zap.activation.save"));
 }
 

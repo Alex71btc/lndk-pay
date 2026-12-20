@@ -284,3 +284,72 @@ class ZapActivationTests(unittest.IsolatedAsyncioTestCase):
         result = await self.change(current, action="save", nip05_enabled=True, identity_alias="legacy")
         self.assertEqual(result.json()["detail"]["code"], "zap.activation.nip05_domain_required")
         self.assertEqual(self.file.read_bytes(), before)
+
+    async def test_external_relay_only_edit_preserves_legacy_and_shared_identity(self):
+        # The alias uses a shared profile, whose settings must not be copied.
+        created = await self.change(await self.preview("tip"), identity_alias="legacy",
+                                    nip05_enabled=True)
+        self.assertEqual(created.status_code, 200, created.text)
+        config.mutate_runtime_config(lambda cfg: cfg.update(
+            pending_zaps={"fixture": {"published": False}},
+            **{zap_notifications.POLICY_KEY: {"mode": "disabled"}},
+        ) or True)
+        before = config.load_config()
+        draft = await self.preview("tip")
+        self.assertTrue(draft["identity"]["relays_editable"])
+        self.assertFalse(draft["identity"]["relays_inherited"])
+        relays = ["wss://new.example.invalid/path", "ws://private.example.invalid:8080"]
+        result = await self.change(draft, action="save", relays=[*relays, relays[0]])
+        self.assertEqual(result.status_code, 200, result.text)
+        before["identity_map"]["legacy"]["relays"] = relays
+        self.assertEqual(config.load_config(), before)
+        self.assertEqual(result.json()["identity"]["relays"], relays)
+        self.assertEqual(result.json()["identity"]["npub"], draft["identity"]["npub"])
+        self.assertEqual((await self.preview("legacy"))["identity"]["relays"], relays)
+        for alias in ("tip", "legacy"):
+            public = await self.client.get("/.well-known/nostr.json", params={"name": alias})
+            self.assertEqual(public.json(), {"names": {alias: PROFILE}, "relays": {PROFILE: relays}})
+            self.assertEqual(owner._notification_relays_for_pending_zap({"identity_alias": alias}), relays)
+        self.assertEqual((await self.change(draft, action="save", relays=RELAYS)).status_code, 409)
+
+        with patch.object(owner, "_effective_default_nostr_relays", return_value=RELAYS):
+            reset = await self.change(result.json(), action="save", relays=[])
+            self.assertEqual(reset.status_code, 200, reset.text)
+            self.assertTrue(reset.json()["identity"]["relays_inherited"])
+            self.assertEqual(reset.json()["identity"]["relays"], RELAYS)
+        before["identity_map"]["legacy"]["relays"] = []
+        self.assertEqual(config.load_config(), before)
+
+    async def test_invalid_external_relays_and_legacy_env_edits_fail_closed(self):
+        draft = await self.preview("legacy")
+        before = self.file.read_bytes()
+        for relays in (["https://example.invalid"], ["wss://"], ["wss://user:pass@example.invalid"],
+                       ["wss://example.invalid#fragment"], ["ws://example.invalid:99999"],
+                       ["wss://example.invalid/path\nws://other.invalid"], ["wss://example.invalid/ " + "x"],
+                       ["wss://example.invalid/" + "x" * 256], ["wss://example.invalid"] * 21, [123]):
+            with self.subTest(relays=relays):
+                self.assertEqual((await self.change(draft, action="save", relays=relays)).status_code, 422)
+                self.assertEqual(self.file.read_bytes(), before)
+        no_csrf = await self.client.post(ENDPOINT, json={
+            "address": draft["address"], "revision": draft["revision"], "action": "save",
+            "confirmed": True, "relays": RELAYS,
+        })
+        self.assertEqual(no_csrf.status_code, 403)
+        self.assertEqual((await self.change(draft, action="save", relays=RELAYS, confirmed=False)).status_code, 422)
+        self.assertEqual((await self.change(draft, action="initialize_signer", relays=RELAYS)).status_code, 422)
+        for alias in ("tip", "environment"):
+            candidate = await self.preview(alias)
+            self.assertFalse((candidate["identity"] or {}).get("relays_editable", False))
+            self.assertEqual((await self.change(candidate, action="save", relays=RELAYS)).status_code, 409)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    async def test_combined_relay_and_option_save_does_not_replace_profile(self):
+        draft = await self.preview("legacy")
+        before = config.load_config()
+        relays = ["wss://new.example.invalid"]
+        result = await self.change(draft, action="save", relays=relays, nip05_enabled=False)
+        self.assertEqual(result.status_code, 200, result.text)
+        before["identity_map"]["legacy"].update(relays=relays, nip05_enabled=False)
+        self.assertEqual(config.load_config(), before)
+        self.assertFalse(result.json()["zap_enabled"])
+        self.assertFalse(result.json()["nip05_enabled"])

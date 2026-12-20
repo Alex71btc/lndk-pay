@@ -9,16 +9,16 @@
   <script src="/assets/qr-dialog.js?rev=2"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=31"></script>
+  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=32"></script>
   <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=83"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
-  <script src="/assets/shared-tools.js?rev=10"></script>
+  <script src="/assets/shared-tools.js?rev=11"></script>
   <script src="/assets/shared-offer-tools.js?rev=4"></script>
   <script defer src="/assets/dnssec-notice.js?rev=1"></script>
   <script src="/assets/setup-draft.js?rev=3"></script>
   <script src="/assets/setup-ui.js?rev=7"></script>
-  <script src="/assets/zap-activation.js?rev=3"></script>
+  <script src="/assets/zap-activation.js?rev=5"></script>
   <script
     src="/pwa-install.js?v=0.4.5"
     data-manifest="/pay.webmanifest"
@@ -451,6 +451,13 @@
     #zapActivationDialog { text-align: start; }
     #zapActivationDialog dd { margin: 0 0 8px; overflow-wrap: anywhere; }
     #zapActivationDialog output { display: block; overflow-wrap: anywhere; }
+    #zapActivationRelayInput {
+      width: 100%; box-sizing: border-box; resize: vertical; font: inherit;
+      padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border);
+      background: #0c1322; color: var(--text);
+    }
+    #zapActivationDialog .zapActivationShortcuts { flex-wrap: wrap; margin-top: 12px; }
+    #zapActivationDialog .zapActivationShortcuts button { display: inline-flex; align-items: center; gap: 8px; }
     #zapActivationDialog .managerQrDialogControls { justify-content: flex-end; }
     #zapActivationDialog .zapActivationOption {
       display: flex; align-items: center; gap: 8px; margin-block: 8px; cursor: pointer;
@@ -1324,7 +1331,13 @@ protocol.custom-init=39</pre>
       <div id="zapActivationProfile" hidden>
         <p id="zapActivationIdentitySource" class="hint"></p>
         <output id="zapActivationNpub" class="mono"></output>
-        <p id="zapActivationRelays" class="hint" style="overflow-wrap:anywhere"></p>
+        <label class="label" for="zapActivationRelayInput" data-i18n="zap.activation.external_relays"></label>
+        <textarea id="zapActivationRelayInput" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false"
+                  aria-describedby="zapActivationRelayEditHint zapActivationRelayScope" maxlength="5140"></textarea>
+        <p id="zapActivationRelayInherited" class="hint" data-i18n="zap.activation.relays_inherited" hidden></p>
+        <p id="zapActivationRelayEditHint" class="hint" data-i18n="zap.activation.relays_edit_hint"></p>
+        <p id="zapActivationRelayReadonly" class="hint" hidden></p>
+        <p id="zapActivationRelayScope" class="hint" data-i18n="zap.activation.relays_scope"></p>
       </div>
       <p id="zapActivationSignerHint" class="hint" data-i18n="zap.activation.signer_hint" hidden></p>
       <div>
@@ -1335,6 +1348,11 @@ protocol.custom-init=39</pre>
       </div>
       <p id="zapActivationNip05Verification" class="hint" data-i18n="zap.activation.nip05_unverified" hidden></p>
     </div>
+    <div class="managerQrActions zapActivationShortcuts">
+      <button id="zapActivationIdentitySettings" type="button" class="secondary" data-i18n="zap.activation.identity_settings" data-i18n-title="zap.activation.identity_settings"></button>
+      <button id="zapActivationRelayManager" type="button" class="secondary"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n-scope="pay" data-i18n="relay.title"></span></button>
+    </div>
+    <p id="zapActivationShortcutHint" class="hint" data-i18n="zap.activation.shortcut_hint" hidden></p>
     <p id="zapActivationStatus" role="status" aria-live="polite"></p>
     <div class="managerQrDialogControls">
       <button id="zapActivationClose" type="button" class="secondary" data-i18n="manager.close" autofocus></button>
@@ -3225,7 +3243,11 @@ logoutBtn?.addEventListener('click', async () => {
   window.location.href = '/pay-login';
 });
 
-    const zapActivation = Bolt12ZapActivation.connect({setLabel, readJsonOrThrow});
+    let sharedTools;
+    const zapActivation = Bolt12ZapActivation.connect({
+      setLabel, readJsonOrThrow,
+      loadIdentityConfig: alias => sharedTools?.loadIdentityConfig(alias),
+    });
     const setupUi = Bolt12SetupUi.connect({
       setLabel, getCookie, onDirectOffer: updateDirectOfferStatus,
       onDns: showSetupRepairRecordModal, confirmDelete: askDeletePreviousBip353Record,
@@ -3267,7 +3289,7 @@ logoutBtn?.addEventListener('click', async () => {
             showErrorDetail: message => showToolStatus(message, 'error', true),
             getCookie,
           };
-          Bolt12SharedTools.connect(toolFeedback);
+          sharedTools = Bolt12SharedTools.connect(toolFeedback);
           sharedOfferTools = Bolt12OfferTools.connect({
             ...toolFeedback,
             getCurrentOffer: () => currentOffer || publicOffer,

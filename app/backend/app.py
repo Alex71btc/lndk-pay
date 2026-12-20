@@ -2218,6 +2218,20 @@ _ZAP_REQUEST_MAX_RELAYS = 16
 _ZAP_REQUEST_MAX_RELAY_BYTES = 512
 
 
+def _validate_nostr_relay_url(relay: str, max_bytes: int):
+    if (len(relay.encode("utf-8")) > max_bytes
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in relay)):
+        raise ValueError("invalid relay length or whitespace")
+    target = urlsplit(relay)
+    if (not relay.startswith(("ws://", "wss://"))
+            or not target.hostname or target.username is not None
+            or target.password is not None or "#" in relay
+            or "%" in target.hostname):
+        raise ValueError("invalid relay URL")
+    if target.port == 0:
+        raise ValueError("invalid relay port")
+
+
 def _zap_request_relays(tags: list[list[str]]) -> list[str]:
     relay_tags = [tag for tag in tags if tag and tag[0] == "relays"]
     if len(relay_tags) != 1 or len(relay_tags[0]) < 2:
@@ -2229,18 +2243,7 @@ def _zap_request_relays(tags: list[list[str]]) -> list[str]:
         raise HTTPException(status_code=400, detail="Too many Zap relays")
     for relay in relays:
         try:
-            if (len(relay.encode("utf-8")) > _ZAP_REQUEST_MAX_RELAY_BYTES
-                    or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in relay)):
-                raise ValueError("invalid relay length or whitespace")
-            target = urlsplit(relay)
-            if (not relay.startswith(("ws://", "wss://"))
-                    or not target.hostname or target.username is not None
-                    or target.password is not None or "#" in relay
-                    or "%" in target.hostname):
-                raise ValueError("invalid relay URL")
-            # Accessing port also checks malformed and out-of-range ports.
-            if target.port == 0:
-                raise ValueError("invalid relay port")
+            _validate_nostr_relay_url(relay, _ZAP_REQUEST_MAX_RELAY_BYTES)
         except (ValueError, UnicodeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid Zap relay URL") from exc
     return list(dict.fromkeys(relays))
@@ -6706,6 +6709,34 @@ def _zap_activation_identities(cfg):
     return choices
 
 
+def _zap_identity_relay_editable(identities, source, pubkey):
+    # Environment-only identities are not converted into stored profiles by
+    # editing relays. Keep legacy identity ownership and publication unchanged.
+    profile = identities.get(source)
+    return bool(pubkey and isinstance(profile, dict)
+                and _zap_public_key(profile.get("nostr_pubkey")) == pubkey)
+
+
+def _validated_identity_relays(relays):
+    try:
+        cleaned = []
+        for raw in relays:
+            if len(raw.encode("utf-8")) > IDENTITY_RELAY_URL_MAX_LENGTH:
+                raise ValueError("invalid relay length")
+            relay = raw.strip()
+            if not relay:
+                continue
+            _validate_nostr_relay_url(relay, IDENTITY_RELAY_URL_MAX_LENGTH)
+            if "\\" in relay:
+                raise ValueError("invalid relay URL")
+            # The same WebSocket URI parser used by receipt publication.
+            parse_nostr_relay_uri(relay)
+            cleaned.append(relay)
+        return list(dict.fromkeys(cleaned))
+    except (ValueError, UnicodeError, websockets.exceptions.InvalidURI):
+        raise HTTPException(422, detail={"code": "zap.activation.invalid_relays"}) from None
+
+
 def _zap_activation_view(cfg, target):
     address, alias, owner = target
     signer = _zap_activation_signer()
@@ -6713,6 +6744,8 @@ def _zap_activation_view(cfg, target):
     source, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
     pubkey = _zap_public_key(key)
     entry = identities.get(alias, {})
+    profile = identities.get(source)
+    profile = profile if isinstance(profile, dict) else {}
     domain = cfg.get("nip05_domain") or ""
     return JSONResponse({
         "address": address,
@@ -6724,7 +6757,9 @@ def _zap_activation_view(cfg, target):
         "nip05_address": f"{alias}@{domain}" if domain else "",
         "nip05_enabled": isinstance(entry, dict) and bool(entry.get("nip05_enabled")),
         "identity": {"alias": source, "npub": _hex_pubkey_to_npub(pubkey),
-                     "relays": _identity_relays(identities, source)} if pubkey else None,
+                     "relays": _identity_relays(identities, source),
+                     "relays_editable": _zap_identity_relay_editable(identities, source, pubkey),
+                     "relays_inherited": not bool(profile.get("relays"))} if pubkey else None,
         "identity_blocked": not isinstance(entry, dict) or (bool(key or entry.get("zap_identity_alias")) and not pubkey),
         "choices": {} if pubkey else _zap_activation_identities(cfg),
     }, headers=_no_store_headers())
@@ -6739,6 +6774,7 @@ class ZapActivation(setup_config.SetupInput):
     nip05_enabled: StrictBool | None = None
     identity_alias: str = Field(default="", max_length=64)
     nostr_pubkey: str = Field(default="", max_length=128, repr=False)
+    relays: list[StrictStr] | None = Field(default=None, max_length=20)
 
 
 @app.get("/api/identity-config/zap")
@@ -6760,6 +6796,8 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
         raise HTTPException(409, detail={"code": "zap.activation.conflict"})
     target = _zap_activation_target(cfg, payload.address)
     if payload.action == "initialize_signer":
+        if payload.relays is not None:
+            raise HTTPException(422, detail={"code": "zap.activation.invalid_relays"})
         try:
             await _ensure_nostr_server_key_for_nwc(for_zaps=True)
         except (HTTPException, OSError, RuntimeError, ValueError):
@@ -6767,7 +6805,7 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
         return _zap_activation_view(cfg, target)
     zap_enabled = True if payload.action == "enable" else payload.zap_enabled
     nip05_enabled = payload.nip05_enabled
-    if zap_enabled is None and nip05_enabled is None:
+    if zap_enabled is None and nip05_enabled is None and payload.relays is None:
         raise HTTPException(422, detail={"code": "zap.activation.confirm_required"})
     if zap_enabled is True and not _zap_activation_signer():
         raise HTTPException(409, detail={"code": "zap.activation.signer_unavailable"})
@@ -6780,7 +6818,12 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
     if not isinstance(stored, dict):
         raise HTTPException(409, detail={"code": "zap.activation.identity_preserved"})
     entry = dict(stored)
-    _, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    source, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    relays = None
+    if payload.relays is not None:
+        if payload.action != "save" or not _zap_identity_relay_editable(identities, source, _zap_public_key(key)):
+            raise HTTPException(409, detail={"code": "zap.activation.relays_readonly"})
+        relays = _validated_identity_relays(payload.relays)
     if key or entry.get("zap_identity_alias"):
         if ((zap_enabled is True or nip05_enabled is True) and not _zap_public_key(key)
                 or payload.identity_alias or payload.nostr_pubkey):
@@ -6810,10 +6853,17 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
             entry["nip05_use_zap_identity"] = True
         else:
             entry.pop("nip05_use_zap_identity", None)
-    else:
+    elif zap_enabled is not None:
         entry.setdefault("nip05_enabled", False)
     updated = copy.deepcopy(cfg)
-    _put_identity_entry(updated, alias, entry)
+    # Relay-only saves must not materialize alias entries or change legacy
+    # activation flags. A shared recipient profile owns its list.
+    if zap_enabled is not None or nip05_enabled is not None:
+        _put_identity_entry(updated, alias, entry)
+    if relays is not None:
+        profile = dict(_get_identity_map(updated).get(source, {}))
+        profile["relays"] = relays
+        _put_identity_entry(updated, source, profile)
     try:
         saved = save_config(updated, expected_config=cfg, strict_setup=True)
     except HTTPException as error:
@@ -11323,6 +11373,7 @@ from contextlib import suppress
 
 import coincurve
 import websockets
+from websockets.uri import parse_uri as parse_nostr_relay_uri
 from .zap_relay_security import connect_public_zap_relay
 
 def _hex_to_bytes(value: str) -> bytes:
