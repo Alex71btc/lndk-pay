@@ -592,6 +592,8 @@
   "setup.validation.rejected": "This setting could not be saved.",
   "setup.domains.restore": "Restore loaded domain and address settings",
   "setup.domains.existing_hint": "Your existing settings remain active. Choose a base domain and apply it explicitly to prepare changes.",
+  "setup.domains.startos_adopt": "Use StartOS domain",
+  "setup.domains.startos_hint": "StartOS Primary Domain: {domain}. Public availability has not been verified.",
   "setup.domains.suggest_one": "Suggested base domain: {domains}",
   "setup.domains.suggest_several": "Choose an existing domain or enter another: {domains}",
   "setup.domains.impact_title": "Domain and address changes in this draft",

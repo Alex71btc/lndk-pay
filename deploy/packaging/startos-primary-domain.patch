@@ -1,0 +1,69 @@
+diff --git a/startos/main.ts b/startos/main.ts
+--- a/startos/main.ts
++++ b/startos/main.ts
+@@ -3,6 +3,8 @@
+ import { sdk } from './sdk'
+ import { i18n } from './i18n'
+ import { primaryUrl } from './primaryUrl'
++import { storeJson } from './fileModels/store.json'
++import { startosPrimaryDomainEnv } from './primaryDomainEnv'
+ import { lndBridgeEnv, lnurlEnv, relayPort, uiPort } from './utils'
+ import { lndAccessRequested } from './fileModels/config.json'
+
+@@ -14,6 +16,7 @@
+   // Feed the user-selected primary URL to the app as its native LNURL/BIP353
+   // env defaults. Re-runs main when the "Set Primary URL" action changes it.
+   const url = await primaryUrl.bestUsable(effects).const()
++  const selectedUrl = await storeJson.read((s) => s.primaryUrl).const(effects)
+
+   // LND's `lnd.startos` DNS name is gone in 2.0; resolve its REST + gRPC over
+   // the LXC bridge and hand them to start.sh. Re-runs main if either moves.
+@@ -61,6 +64,7 @@
+       env: {
+         ...lndEnv,
+         ...lnurlEnv(url),
++        ...startosPrimaryDomainEnv(selectedUrl, url),
+         BOLT12_PAY_RELAY_NETWORK: '1',
+         BOLT12_PAY_RELAY_CLIENT_BIND: '0.0.0.0',
+         BOLT12_PAY_RELAY_CLIENT_PORT: String(relayPort),
+diff --git a/startos/primaryDomainEnv.ts b/startos/primaryDomainEnv.ts
+new file mode 100644
+--- /dev/null
++++ b/startos/primaryDomainEnv.ts
+@@ -0,0 +1,36 @@
++// The application performs its own stricter validation (including the PSL).
++// No probing, DNS lookup, or persistent configuration belongs here.
++function eligibleHost(value: string | null | undefined): string | null {
++  if (!value || !/^https:\/\/[^/?#\s\\%@]+\/?$/i.test(value) || /:(?:\/)?$/.test(value)) return null
++  try {
++    const origin = new URL(value)
++    const host = origin.hostname.toLowerCase().replace(/\.$/, '')
++    if (
++      origin.protocol !== 'https:' ||
++      origin.port ||
++      !host.includes('.') ||
++      !host.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)) ||
++      !/^[a-z]/.test(host.split('.').at(-1) || '') ||
++      ['local', 'localhost', 'internal', 'lan', 'home', 'onion', 'test',
++        'invalid', 'example', 'localdomain', 'alt', 'arpa'].includes(host.split('.').at(-1) || '') ||
++      origin.username || origin.password || origin.pathname !== '/'
++    ) return null
++    return host
++  } catch {
++    return null
++  }
++}
++
++// bestUsable has fallback:false, but can follow a chosen hostname to another
++// scheme/port. Require both the persisted choice and the current offered URL
++// to qualify, and never replace the four existing compatibility variables.
++export function startosPrimaryDomainEnv(
++  selected: string | null | undefined,
++  effective: string | null | undefined,
++): Record<string, string> {
++  const chosen = eligibleHost(selected)
++  const current = eligibleHost(effective)
++  return chosen && current && chosen === current
++    ? { BOLT12_PAY_STARTOS_PRIMARY_URL: `https://${current}` }
++    : {}
++}

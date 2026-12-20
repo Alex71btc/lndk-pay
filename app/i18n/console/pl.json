@@ -592,6 +592,8 @@
   "setup.validation.rejected": "Nie udało się zapisać tego ustawienia.",
   "setup.domains.restore": "Przywróć wczytane ustawienia domen i adresów",
   "setup.domains.existing_hint": "Dotychczasowe ustawienia pozostają aktywne. Wybierz domenę bazową i zastosuj ją świadomie, aby przygotować zmiany.",
+  "setup.domains.startos_adopt": "Użyj domeny StartOS",
+  "setup.domains.startos_hint": "Domena główna StartOS: {domain}. Dostęp publiczny nie został zweryfikowany.",
   "setup.domains.suggest_one": "Sugerowana domena bazowa: {domains}",
   "setup.domains.suggest_several": "Wybierz dotychczasową domenę lub wpisz inną: {domains}",
   "setup.domains.impact_title": "Zmiany domen i adresów w szkicu",

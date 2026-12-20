@@ -3,9 +3,12 @@
 from contextlib import contextmanager
 import re
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+
+from backend import cloudflare_zone, lnurl_egress
 
 DomainField = Literal[
     "bip353_base_domain", "lnurl_base_domain", "lnurl_base_url",
@@ -94,3 +97,24 @@ def domain_name(value: str, *, field=None) -> str:
     except UnicodeError:
         pass
     raise setup_error(400, "Enter a domain without a scheme, port or path", field)
+
+
+def startos_public_domain(value):
+    """Eligible HTTPS origin only; this deliberately does not resolve or probe it."""
+    try:
+        lnurl_egress.checked_url(value)
+        parts = urlsplit(value)
+        if (parts.port not in (None, 443) or parts.netloc.endswith(":")
+                or parts.path not in ("", "/") or "?" in value):
+            return ""
+        host = domain_name(parts.hostname)
+        # Reject IP literals (including abbreviated/numeric URL host forms),
+        # special-use suffixes and names without a known registrable suffix.
+        if host.rsplit(".", 1)[-1] in {
+            "local", "localhost", "internal", "lan", "home", "onion", "test",
+            "invalid", "example", "localdomain", "alt", "arpa",
+        } or not cloudflare_zone.candidates(host):
+            return ""
+        return host
+    except (HTTPException, ValueError, TypeError):
+        return ""

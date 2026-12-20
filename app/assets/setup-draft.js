@@ -139,7 +139,7 @@
   }
 
   function suggestions(data, initial) {
-    if (initial.base_domain || data.guided_defaults) return [];
+    if (initial.base_domain || data.guided_defaults || data.startos_domain_prefill) return [];
     const unique = values => [...new Set(values.map(value => normalizeDomain(value || ""))
       .filter(value => value && value !== "pay.local"))];
     const {bip353_base_domain, lnurl_base_domain, nip05_domain, lnurl_base_url} =
@@ -182,6 +182,31 @@
       }
     }
     for (const key of Object.keys(addresses)) toggleAddress(data, draft, key, false);
+  }
+
+  function startosSuggestion(data, draft) {
+    const domain = normalizeDomain(data.startos_primary_domain || "");
+    return domain && domain !== normalizeDomain(data.base_domain || "") &&
+      domain !== normalizeDomain(draft.base_domain || "") ? domain : "";
+  }
+
+  function applyStartosDomain(data, initial, draft) {
+    const domain = startosSuggestion(data, draft);
+    if (!domain) return;
+    // Only the untouched first-domain draft can take guided defaults. Existing
+    // configurations (and edits already made by the operator) retain their sources.
+    const domainEdits = changed(initial, draft).some(key =>
+      key === "base_domain" || domains.includes(key) || key in addresses);
+    if (data.startos_domain_prefill && !domainEdits && !initial.base_domain) {
+      draft.base_domain = domain;
+      for (const key of domains) draft[key].source = "inherited";
+      for (const [key, spec] of Object.entries(addresses)) {
+        draft[key].full = false;
+        draft[key].local = spec.name;
+      }
+    } else {
+      draft.base_domain = domain;
+    }
   }
 
   function restoreDomains(initial, draft) {
@@ -249,7 +274,11 @@
     // Send full addresses when their visible value changes; an untouched
     // placeholder or legacy address is never sent as an empty replacement.
     for (const key of Object.keys(addresses)) {
-      if (values[key] !== original[key]) patch[key] = values[key];
+      if (values[key] !== original[key] ||
+          (data.startos_domain_prefill && edits.includes("base_domain") &&
+            draft.base_domain && draft[addresses[key].domain].source === "inherited" && !draft[key].full)) {
+        patch[key] = values[key];
+      }
     }
     if (Object.keys(cf).length) patch.cloudflare = cf;
     if (Object.keys(privacyPatch).length) patch.address_privacy = privacyPatch;
@@ -325,5 +354,5 @@
   }
 
   globalThis.Bolt12SetupDraft = {domains, addresses, privacy, readServer, effective, suggestions, toggleAddress, editAddress, adoptAll, restoreDomains,
-    selectDomainSource, changed, payload, issues, rebase, normalizeDomain, nip05Impact, zoneCandidates, editZoneId};
+    selectDomainSource, changed, payload, issues, rebase, normalizeDomain, nip05Impact, zoneCandidates, editZoneId, startosSuggestion, applyStartosDomain};
 })();

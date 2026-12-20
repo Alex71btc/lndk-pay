@@ -7201,12 +7201,57 @@ def _previous_setup_dns_address(cfg):
     return None
 
 
+def _startos_domain_prefill(cfg, domain):
+    """Only recognize an unused domain setup; ambiguity gets a suggestion."""
+    if not domain or "setup_domains" in cfg or cfg.get("dns_mode") != "none":
+        return False
+    # The StartOS bootstrap creates this lifecycle state before Setup. Do not
+    # mistake an old config lacking the central policy for a first install.
+    lifecycle = cfg.get("lightning_backend") or {}
+    if (not isinstance(lifecycle, dict)
+            or lifecycle.get("lifecycle_version") != backend_config.BACKEND_LIFECYCLE_VERSION):
+        return False
+    if any(cfg.get(key) for key in (
+        "aliases", "retired_payment_aliases", "bip353_publications", "identity_map", "pending_zaps",
+        "bip353_base_domain", "lnurl_base_domain", "lnurl_base_url", "nip05_domain",
+    )) or "public_standard_offer" in cfg:
+        return False
+    if any(_saved_cloudflare_config(cfg).values()):
+        return False
+    if cfg.get("public_receiving_backend_id") == privacy_cleanup.UNASSIGNED:
+        return False
+    if (cfg.get("public_bolt12_address") not in ("", "bolt12@pay.local")
+            or cfg.get("public_lnurl_address") not in ("", "lnurl@pay.local")):
+        return False
+    nostr = cfg.get("nostr") or {}
+    if (not isinstance(nostr, dict) or NOSTR_NAME_MAP or nostr.get("name_map")
+            or LNURL_ALIAS_MAP or os.getenv("BIP353_BASE_DOMAIN")):
+        return False
+    # Ignore only matching wrapper defaults, never unrelated legacy ENV values.
+    if (LNURL_BASE_DOMAIN not in ("", domain)
+            or (LNURL_BASE_URL and setup_config.startos_public_domain(LNURL_BASE_URL) != domain)
+            or PUBLIC_BIP353_ADDRESS not in ("", f"bolt12@{domain}")
+            or PUBLIC_LNURL_ADDRESS not in ("", f"lnurl@{domain}")):
+        return False
+    try:
+        # Metadata only: do not decrypt any NWC credentials or open a writable
+        # DB. An absent, unreadable or older database is ambiguous.
+        if load_connection_metadata():
+            return False
+        with closing(sqlite3.connect(Path(DB_PATH).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
+            return not any(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                           for table in ("offer_history", "history_bip353", "tx_history", "backend_objects"))
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return False
+
+
 def _setup_public_fields(cfg, *, authenticated=True):
     policy = cfg.get("setup_domains") or {}
     effective = _setup_domain_values(cfg)
     cf = _saved_cloudflare_config(cfg)
     fallbacks = {}
     if authenticated:
+        startos_domain = setup_config.startos_public_domain(os.getenv("BOLT12_PAY_STARTOS_PRIMARY_URL", ""))
         try:
             fallbacks["lnurl_base_domain"] = setup_config.domain_name(LNURL_BASE_DOMAIN)
         except HTTPException:
@@ -7229,6 +7274,8 @@ def _setup_public_fields(cfg, *, authenticated=True):
                 "cloudflare_zone_name": cf["zone_name"],
             },
             "domain_fallbacks": fallbacks,
+            "startos_primary_domain": startos_domain or None,
+            "startos_domain_prefill": _startos_domain_prefill(cfg, startos_domain),
             "nip05_associations": _setup_nip05_associations(cfg),
             "effective_addresses": {
                 "public_bolt12_address": cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS,

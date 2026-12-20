@@ -24,7 +24,7 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
             LNURL_BASE_DOMAIN="", LNURL_BASE_URL="",
             PUBLIC_BIP353_ADDRESS="", PUBLIC_LNURL_ADDRESS="",
         ))
-        self.enterContext(patch.dict(backend.os.environ, {"BIP353_BASE_DOMAIN": ""}))
+        self.enterContext(patch.dict(backend.os.environ, {"BIP353_BASE_DOMAIN": "", "BOLT12_PAY_STARTOS_PRIMARY_URL": ""}))
         backend.init_db()
         for name in ("_load_standard_txt", "_create_bound_offer", "_publish_standard_txt",
                      "_cloudflare_upsert_txt_record", "_cloudflare_delete_txt_record",
@@ -50,6 +50,114 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
         if "revision" not in fields:
             fields["revision"] = (await self.view())["revision"]
         return await self.client.patch("/api/setup/config", json=fields, headers=self.headers)
+
+    def startos_env(self, domain="zap.example.com"):
+        self.enterContext(patch.multiple(backend, LNURL_BASE_DOMAIN=domain,
+            LNURL_BASE_URL=f"https://{domain}", PUBLIC_BIP353_ADDRESS=f"bolt12@{domain}",
+            PUBLIC_LNURL_ADDRESS=f"lnurl@{domain}", NOSTR_NAME_MAP={}, LNURL_ALIAS_MAP={},
+            load_connection_metadata=lambda: []))
+        self.enterContext(patch.dict(backend.os.environ, {
+            "BOLT12_PAY_STARTOS_PRIMARY_URL": f"https://{domain}",
+        }))
+
+    async def test_startos_fresh_prefill_is_read_only_until_explicit_save(self):
+        self.startos_env()
+        config.initialize_backend_lifecycle(self.root / "no-default-file.json")
+        # No hint at the unauthenticated first-password stage.
+        public = await self.view()
+        self.assertNotIn("startos_primary_domain", public)
+        self.assertNotIn("startos_domain_prefill", public)
+        await self.login()
+        before = self.file.read_bytes()
+        data = await self.view()
+        self.assertEqual(data["startos_primary_domain"], "zap.example.com")
+        self.assertTrue(data["startos_domain_prefill"])
+        self.assertFalse(data["guided_defaults"])  # Existing legacy ENV contract is untouched.
+        self.assertIsNone(data["base_domain"])
+        self.assertEqual(data["effective_domains"]["lnurl_base_domain"], "zap.example.com")
+        self.assertEqual(data["public_lnurl_address"], "lnurl@pay.local")
+        self.assertEqual(self.file.read_bytes(), before)
+        response = await self.change(base_domain="zap.example.com",
+            domain_sources=dict.fromkeys(backend.setup_config.DOMAIN_FIELDS, "inherited"),
+            public_bolt12_address="bolt12@zap.example.com",
+            public_lnurl_address="lnurl@zap.example.com")
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = config.load_config()
+        self.assertEqual(saved["setup_domains"]["base_domain"], "zap.example.com")
+        self.assertEqual(saved["nip05_domain"], "zap.example.com")
+        self.assertEqual(saved["lnurl_base_url"], "https://zap.example.com")
+        self.assertEqual(saved["dns_mode"], "none")
+        self.assertFalse(response.json()["startos_domain_prefill"])
+        # Wrapper restart with different or missing Primary URL never changes saved config.
+        for value in ("https://other.example.net", "", "https://local.local"):
+            with patch.dict(backend.os.environ, {"BOLT12_PAY_STARTOS_PRIMARY_URL": value}), patch.multiple(
+                backend, LNURL_BASE_DOMAIN="other.example.net", LNURL_BASE_URL="https://other.example.net",
+                PUBLIC_BIP353_ADDRESS="bolt12@other.example.net", PUBLIC_LNURL_ADDRESS="lnurl@other.example.net",
+            ):
+                view = await self.view()
+                self.assertEqual(view["base_domain"], "zap.example.com")
+                self.assertEqual(view["effective_domains"]["lnurl_base_domain"], "zap.example.com")
+                self.assertFalse(view["startos_domain_prefill"])
+                self.assertEqual(config.load_config(), saved)
+
+    async def test_startos_existing_or_ambiguous_configs_never_prefill(self):
+        self.startos_env()
+        config.initialize_backend_lifecycle(self.root / "no-default-file.json")
+        await self.login()
+        original = config.load_config()
+        for change in (
+            {"setup_domains": {"base_domain": "old.example.net", "sources": {}}},
+            {"lnurl_base_domain": "old.example.net"}, {"nip05_domain": "id.example.net"},
+            {"public_lnurl_address": "custom@pay.local"},
+            {"cloudflare": {"zone_name": "example.com", "zone_id": "id"}},
+            {"identity_map": {"a": {"nip05_enabled": False}}},
+            {"nostr": {"name_map": {"alias": "fixture"}}},
+            {"retired_payment_aliases": {"old": {}}},
+            {"public_standard_offer": None},
+            {"dns_mode": "manual"}, {"lightning_backend": {"active": "lnd-default"}},
+        ):
+            with self.subTest(change=change):
+                config.save_config({**original, **change})
+                data = await self.view()
+                self.assertEqual(data["startos_primary_domain"], "zap.example.com")
+                self.assertFalse(data["startos_domain_prefill"])
+        config.save_config(original)
+        self.assertTrue((await self.view())["startos_domain_prefill"])
+        with patch.object(backend, "load_connection_metadata", return_value=[{"id": "existing"}]):
+            self.assertFalse((await self.view())["startos_domain_prefill"])
+        with patch.object(backend, "LNURL_BASE_URL", "https://custom.example.net"):
+            self.assertFalse((await self.view())["startos_domain_prefill"])
+        with backend._db_conn() as db:
+            db.execute("INSERT INTO offer_history (id,offer) VALUES (?,?)", ("old", "fixture"))
+        self.assertFalse((await self.view())["startos_domain_prefill"])
+
+    async def test_startos_explicit_domain_change_preserves_overrides(self):
+        self.startos_env("old.example.com")
+        await self.login()
+        sources = dict.fromkeys(backend.setup_config.DOMAIN_FIELDS, "inherited")
+        sources.update(nip05_domain="custom", cloudflare_zone_name="custom",
+                       lnurl_base_domain="custom", lnurl_base_url="custom")
+        start = await self.change(base_domain="old.example.com", dns_mode="cloudflare",
+            domain_sources=sources, nip05_domain="id.example.net",
+            lnurl_base_domain="ln.example.net", lnurl_base_url="https://ln.example.net",
+            public_lnurl_address="tips@ln.example.net", public_bolt12_address="bolt12@old.example.com",
+            cloudflare={"zone_name": "example.com", "zone_id": "fixed"},
+            cloudflare_api_token="fixture-token", confirm_public_address_change=True)
+        self.assertEqual(start.status_code, 200, start.text)
+        before = config.load_config()
+        with patch.dict(backend.os.environ, {"BOLT12_PAY_STARTOS_PRIMARY_URL": "https://new.example.com"}):
+            self.assertEqual((await self.view())["startos_primary_domain"], "new.example.com")
+            self.assertEqual(config.load_config(), before)
+            denied = await self.change(base_domain="new.example.com")
+            self.assertEqual(denied.status_code, 409, denied.text)
+            self.assertEqual(config.load_config(), before)
+            result = await self.change(base_domain="new.example.com", confirm_public_address_change=True)
+            self.assertEqual(result.status_code, 200, result.text)
+        after = config.load_config()
+        self.assertEqual(after["setup_domains"]["base_domain"], "new.example.com")
+        self.assertEqual(after["public_bolt12_address"], "bolt12@new.example.com")
+        for key in ("nip05_domain", "lnurl_base_domain", "lnurl_base_url", "public_lnurl_address", "cloudflare"):
+            self.assertEqual(after[key], before[key])
 
     async def test_old_fields_and_environment_keep_their_precedence(self):
         config.save_config({

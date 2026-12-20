@@ -24,6 +24,10 @@ function element(attrs = {}) {
     addEventListener(event, callback) { this.handlers[event] = callback; },
     replaceChildren(...children) { this.children = children; },
     appendChild(child) { this.children.push(child); },
+    append(...children) { this.children.push(...children); },
+    get childElementCount() { return this.children.length; },
+    closest() { return null; },
+    removeAttribute(name) { delete attrs[name]; },
     querySelectorAll(selector) { return doc.querySelectorAll(selector); },
     querySelector(selector) { return doc.querySelectorAll(selector)[0]; },
     focus() {}, select() {}, setSelectionRange() {}, remove() {},
@@ -51,7 +55,7 @@ const clipboard = [];
 const tab = vm.createContext({
   document: doc, navigator: {languages: ["de-DE"], clipboard: {
     async writeText(value) { clipboard.push(value); },
-  }}, URLSearchParams, isSecureContext: true,
+  }}, URL, URLSearchParams, structuredClone, isSecureContext: true,
   location: {search: "", origin: "http://localhost"}, console,
   addEventListener(name, callback) { (windowEvents[name] ||= []).push(callback); },
   dispatchEvent(event) { for (const callback of windowEvents[event.type] || []) callback(event); },
@@ -112,6 +116,10 @@ for (const [code, label] of Object.entries({
   }
   assert.equal(byId("setupZoneChangeHint").textContent, tab.__t("setup.cloudflare.zone_change"));
   assert.equal(byId("setupZoneChangeImpact").textContent, tab.__t("setup.cloudflare.zone_change"));
+  assert.equal(byId("adoptStartosDomainBtn").textContent, tab.__t("setup.domains.startos_adopt"));
+  assert.notEqual(tab.__t("setup.domains.startos_adopt"), "setup.domains.startos_adopt");
+  assert.ok(tab.__t("setup.domains.startos_hint", {domain: "zap.example.com"}).includes("zap.example.com"));
+
   assert.notEqual(tab.__t("setup.cloudflare.save_domains_first"), "setup.cloudflare.save_domains_first");
   assert.equal(byId("zapActivationPubkey").value, "npub1fixture");
   assert.equal(byId("zapActivationRelayInput").value, "wss://draft.example");
@@ -140,6 +148,60 @@ for (const code of ["en", "de", "es", "fr", "pl"]) {
   );
 }
 assert.equal(requests.length, pending, "Switching language must never issue an API request");
+
+// Exercise the real setup controller: first-load prefill is an unsaved draft,
+// discard doesn't re-prefill, and an existing configuration needs a click.
+const setup = tab.Bolt12SetupUi.connect({
+  setLabel: tab.setLabel, getCookie: () => "", onSaved() {}, onDns() {},
+  onDirectOffer() {}, confirmDelete: () => false
+});
+const domainKeys = tab.Bolt12SetupDraft.domains;
+const freshStartosView = {
+  revision: "a".repeat(64), authenticated_setup: true, guided_defaults: false,
+  startos_domain_prefill: true, startos_primary_domain: "zap.example.com",
+  base_domain: null, dns_mode: "none", payment_mode: "compatibility",
+  domain_sources: Object.fromEntries(domainKeys.map(k => [k, "legacy"])),
+  domain_overrides: Object.fromEntries(domainKeys.map(k => [k, ""])),
+  effective_domains: {bip353_base_domain: "pay.local", lnurl_base_domain: "zap.example.com",
+    lnurl_base_url: "https://zap.example.com", nip05_domain: "", cloudflare_zone_name: ""},
+  effective_addresses: {public_bolt12_address: "bolt12@pay.local", public_lnurl_address: "lnurl@pay.local"},
+  public_bolt12_address: "bolt12@pay.local", public_lnurl_address: "lnurl@pay.local",
+  cloudflare: {zone_name: "", zone_id: "", api_token_set: false},
+  address_privacy: {show_standard_receiving_qr: true}
+};
+setup.configure(freshStartosView);
+assert.equal(byId("setupBaseDomain").value, "zap.example.com");
+assert.equal(byId("setupStartosDomain").hidden, true);
+assert.equal(byId("saveSetupBtn").disabled, false);
+byId("discardSetupBtn").onclick();
+assert.equal(byId("setupBaseDomain").value, "");
+assert.equal(byId("setupStartosDomain").hidden, false);
+assert.equal(byId("saveSetupBtn").disabled, true);
+for (const code of ["de", "en", "es", "fr", "pl"]) {
+  selects[0].value = code;
+  selects[0].handlers.change();
+  assert.equal(byId("setupBaseDomain").value, "");
+  assert.equal(byId("setupStartosDomainHint").textContent,
+    tab.__t("setup.domains.startos_hint", {domain: "zap.example.com"}));
+}
+byId("adoptStartosDomainBtn").onclick();
+assert.equal(byId("setupBaseDomain").value, "zap.example.com");
+assert.equal(byId("setupStartosDomain").hidden, true);
+assert.equal(requests.length, pending, "Prefill, cancel, adoption and language change are draft-only");
+const existingView = {...freshStartosView, startos_domain_prefill: false, base_domain: "old.example.com",
+  domain_sources: {...freshStartosView.domain_sources, nip05_domain: "custom"},
+  domain_overrides: {...freshStartosView.domain_overrides, nip05_domain: "id.example.net"},
+  effective_domains: {...freshStartosView.effective_domains, nip05_domain: "id.example.net"}};
+setup.configure(existingView);
+assert.equal(byId("setupBaseDomain").value, "old.example.com");
+assert.equal(byId("setupStartosDomain").hidden, false);
+byId("adoptStartosDomainBtn").onclick();
+assert.equal(byId("setupBaseDomain").value, "zap.example.com");
+assert.equal(byId("setupNip05Domain").value, "id.example.net");
+setup.configure({...existingView, startos_primary_domain: "old.example.com"});
+assert.equal(byId("setupStartosDomain").hidden, true);
+assert.equal(requests.length, pending, "No automatic saving or publication from the StartOS action");
+
 assert.equal(byId("managerQrImage").src, "/api/qr/" + offer);
 byId("qrBox").handlers.click();
 assert.equal(byId("managerQrDialog").open, true);

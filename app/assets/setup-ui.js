@@ -68,6 +68,7 @@
     const modes = select('[name="paymentMode"]');
     let data, initial, draft, latest, publication;
     let busy = false;
+    let startosPrefillHandled = false;
     let feedback = null;
 
     const tokenDirty = () => Boolean(token.value.trim());
@@ -180,6 +181,12 @@
         setLabel(suggestions, proposed ? "setup.domains.suggest_one" : "setup.domains.suggest_several",
           {domains: candidates.join(", ")});
       }
+      const startosDomain = model.startosSuggestion(data, draft);
+      const startos = byId("setupStartosDomain");
+      startos.hidden = !startosDomain;
+      if (startosDomain) setLabel(byId("setupStartosDomainHint"), "setup.domains.startos_hint",
+        {domain: startosDomain});
+      byId("adoptStartosDomainBtn").disabled = Boolean(latest) || busy;
       const adopting = structuredClone(draft);
       model.adoptAll(data, adopting, proposed);
       byId("adoptSetupDomainsBtn").disabled = !model.changed(draft, adopting).length;
@@ -234,13 +241,17 @@
       }
       initial = model.readServer(config);
       draft = remainingDraft || structuredClone(initial);
+      if (config.startos_primary_domain && !startosPrefillHandled) {
+        startosPrefillHandled = true;
+        if (config.startos_domain_prefill && !remainingDraft) model.applyStartosDomain(data, initial, draft);
+      }
       const candidates = byId("setupBaseDomainOptions");
       candidates.replaceChildren(...model.suggestions(config, initial).map(domain => {
         const option = document.createElement("option");
         option.value = domain;
         return option;
       }));
-      byId("setupExistingDomainsHint").hidden = !(!config.guided_defaults && !initial.base_domain);
+      byId("setupExistingDomainsHint").hidden = !(!config.guided_defaults && !config.startos_domain_prefill && !initial.base_domain);
       latest = null;
       say(null);
       showErrors({});
@@ -537,6 +548,9 @@
       syncFields();
       render();
     }
+    byId("adoptStartosDomainBtn").onclick = () => {
+      if (!latest) domainAction(() => model.applyStartosDomain(data, initial, draft));
+    };
     byId("adoptSetupDomainsBtn").onclick = () => domainAction(() => {
       const candidates = model.suggestions(data, initial);
       model.adoptAll(data, draft, candidates.length === 1 ? candidates[0] : "");

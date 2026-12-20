@@ -592,6 +592,8 @@
   "setup.validation.rejected": "Diese Einstellung konnte nicht gespeichert werden.",
   "setup.domains.restore": "Geladene Domain- und Adresseinstellungen wiederherstellen",
   "setup.domains.existing_hint": "Deine bisherigen Einstellungen bleiben aktiv. Wähle eine Basisdomain und übernimm sie ausdrücklich, um Änderungen vorzubereiten.",
+  "setup.domains.startos_adopt": "StartOS-Domain übernehmen",
+  "setup.domains.startos_hint": "StartOS-Primary-Domain: {domain}. Die öffentliche Erreichbarkeit wurde nicht geprüft.",
   "setup.domains.suggest_one": "Vorgeschlagene Basisdomain: {domains}",
   "setup.domains.suggest_several": "Wähle eine bisherige Domain oder gib eine andere ein: {domains}",
   "setup.domains.impact_title": "Domain- und Adressänderungen im Entwurf",

@@ -592,6 +592,8 @@
   "setup.validation.rejected": "No se pudo guardar este ajuste.",
   "setup.domains.restore": "Restaurar los ajustes de dominio y dirección cargados",
   "setup.domains.existing_hint": "Tus ajustes existentes siguen activos. Elige un dominio base y aplícalo expresamente para preparar cambios.",
+  "setup.domains.startos_adopt": "Usar dominio de StartOS",
+  "setup.domains.startos_hint": "Dominio principal de StartOS: {domain}. No se ha verificado el acceso público.",
   "setup.domains.suggest_one": "Dominio base sugerido: {domains}",
   "setup.domains.suggest_several": "Elige un dominio existente o introduce otro: {domains}",
   "setup.domains.impact_title": "Cambios de dominios y direcciones en el borrador",

@@ -232,3 +232,58 @@ assert.equal(model.effective(inconsistent, unrelated).cloudflare_zone_name, "unr
 assert.equal(model.effective(inconsistent, unrelated).cloudflare_zone_id, "old-id");
 assert.deepEqual(model.payload(inconsistent, inconsistentInitial, unrelated),
   {revision: inconsistent.revision, payment_mode: "privacy"});
+
+// StartOS reproduces the actual legacy fallback shape on a new installation:
+// the default LNURL address masks ENV while the effective LNURL domain uses ENV.
+const startosFresh = {
+  ...fresh, guided_defaults: false, startos_primary_domain: "zap.example.com", startos_domain_prefill: true,
+  effective_domains: {bip353_base_domain: "pay.local", lnurl_base_domain: "zap.example.com",
+    lnurl_base_url: "https://zap.example.com", nip05_domain: "", cloudflare_zone_name: ""},
+  effective_addresses: {public_bolt12_address: "bolt12@pay.local", public_lnurl_address: "lnurl@pay.local"}
+};
+const startosInitial = model.readServer(startosFresh);
+const startosDraft = structuredClone(startosInitial);
+assert.deepEqual(model.payload(startosFresh, startosInitial, startosDraft), {revision: fresh.revision});
+assert.equal(model.startosSuggestion(startosFresh, startosDraft), "zap.example.com");
+model.applyStartosDomain(startosFresh, startosInitial, startosDraft);
+assert.equal(startosInitial.base_domain, "");
+assert.equal(startosDraft.base_domain, "zap.example.com");
+assert.equal(model.startosSuggestion(startosFresh, startosDraft), "");
+assert.ok(model.domains.every(key => startosDraft[key].source === "inherited"));
+assert.deepEqual(model.issues(startosFresh, startosInitial, startosDraft), {});
+assert.equal(model.effective(startosFresh, startosDraft).public_lnurl_address, "lnurl@zap.example.com");
+assert.equal(model.effective(startosFresh, startosDraft).nip05_domain, "zap.example.com");
+assert.deepEqual(model.payload(startosFresh, startosInitial, startosDraft), {
+  revision: fresh.revision, base_domain: "zap.example.com",
+  domain_sources: Object.fromEntries(model.domains.map(k => [k, "inherited"])),
+  public_bolt12_address: "bolt12@zap.example.com", public_lnurl_address: "lnurl@zap.example.com"
+});
+const changedHint = {...startosFresh, startos_primary_domain: "next.example.net"};
+const rebasedStartos = model.rebase(startosInitial, startosDraft, model.readServer(changedHint));
+assert.equal(rebasedStartos.base_domain, "zap.example.com", "A new Primary URL cannot rebind the draft");
+model.restoreDomains(startosInitial, startosDraft);
+assert.deepEqual(model.payload(startosFresh, startosInitial, startosDraft), {revision: fresh.revision});
+
+// Even when the effective address came directly from ENV, materialize it on save.
+const envOnly = {...startosFresh, public_lnurl_address: "",
+  effective_addresses: {...startosFresh.effective_addresses, public_lnurl_address: "lnurl@zap.example.com"}};
+const envInitial = model.readServer(envOnly), envDraft = structuredClone(envInitial);
+model.applyStartosDomain(envOnly, envInitial, envDraft);
+assert.equal(model.payload(envOnly, envInitial, envDraft).public_lnurl_address, "lnurl@zap.example.com");
+
+// The adoption action never behaves like blanket adoptAll on existing settings.
+const existingStartos = {...legacy, base_domain: "old.example.com",
+  startos_primary_domain: "new.example.com", startos_domain_prefill: false,
+  domain_sources: {...legacy.domain_sources, nip05_domain: "custom", cloudflare_zone_name: "custom"}};
+const existingInitial = model.readServer(existingStartos), existingDraft = structuredClone(existingInitial);
+model.applyStartosDomain(existingStartos, existingInitial, existingDraft);
+assert.equal(existingDraft.base_domain, "new.example.com");
+assert.deepEqual(model.payload(existingStartos, existingInitial, existingDraft),
+  {revision: fresh.revision, base_domain: "new.example.com"});
+assert.deepEqual({...existingDraft, base_domain: existingInitial.base_domain}, existingInitial);
+assert.equal(model.startosSuggestion({...existingStartos, startos_primary_domain: "old.example.com"}, existingDraft), "");
+assert.equal(model.startosSuggestion({...existingStartos, startos_primary_domain: null}, existingDraft), "");
+const edited = structuredClone(startosInitial);
+edited.nip05_domain = {source: "custom", value: "id.example.net"};
+model.applyStartosDomain(startosFresh, startosInitial, edited);
+assert.deepEqual(edited.nip05_domain, {source: "custom", value: "id.example.net"});

@@ -592,6 +592,8 @@
   "setup.validation.rejected": "Ce réglage n’a pas pu être enregistré.",
   "setup.domains.restore": "Rétablir les réglages de domaine et d’adresse chargés",
   "setup.domains.existing_hint": "Vos réglages actuels restent actifs. Choisissez un domaine de base et appliquez-le explicitement pour préparer les modifications.",
+  "setup.domains.startos_adopt": "Utiliser le domaine StartOS",
+  "setup.domains.startos_hint": "Domaine principal StartOS : {domain}. L’accès public n’a pas été vérifié.",
   "setup.domains.suggest_one": "Domaine de base suggéré : {domains}",
   "setup.domains.suggest_several": "Choisissez un domaine existant ou saisissez-en un autre : {domains}",
   "setup.domains.impact_title": "Modifications des domaines et des adresses dans le brouillon",
