@@ -38,7 +38,14 @@ class LocalRelayTests(unittest.IsolatedAsyncioTestCase):
             "    print('policy-ok', flush=True)\n",
             encoding="utf-8",
         )
-        binary.chmod(0o700)
+        # Docker tmpfs may be noexec. Invoke the fixture through the existing
+        # interpreter, without making /tmp executable or altering production
+        # child-launch flags, descriptors, cwd, or environment.
+        create_subprocess = asyncio.create_subprocess_exec
+        async def launch_fixture(executable, *args, **kwargs):
+            self.assertEqual(executable, str(binary))
+            return await create_subprocess(sys.executable, executable, *args, **kwargs)
+        self.enterContext(patch.object(local_nwc_relay.asyncio, "create_subprocess_exec", side_effect=launch_fixture))
         handle = self.enterContext(open(os.devnull, "rb"))
         client_handle = self.enterContext(open(os.devnull, "rb"))
         self.enterContext(patch.dict(os.environ, {

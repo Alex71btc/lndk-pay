@@ -1,5 +1,25 @@
 /* Address-bound activation in the Lightning Address Manager. */
 (() => {
+  function renderIdentityBadges(container, state, available, setLabel) {
+    if (!state || typeof state !== "object") { container.replaceChildren(); return; }
+    const items = [
+      ["manager.dot_identity", state.associated ? "manager.status_identity" : "manager.status_identity_off", state.associated ? "positive" : "neutral"],
+      ["manager.dot_nip05", state.nip05_configured ? "manager.status_nip05" : "manager.status_nip05_off", state.nip05_configured ? "positive" : "neutral"],
+      ["manager.dot_zaps", !available && ["on", "legacy"].includes(state.zap) ? "manager.status_zap_configured" : "zap.activation.state_" + state.zap,
+        state.zap === "waiting" ? "warning" : available && ["on", "legacy"].includes(state.zap) ? "positive" : "neutral"]
+    ];
+    container.replaceChildren(...items.map(([key, explanation, tone]) => {
+      const item = document.createElement("span");
+      item.className = "managerStatus";
+      item.dataset.tone = tone;
+      setLabel(item, key);
+      item.dataset.i18nTitle = explanation;
+      item.dataset.i18nAriaLabel = explanation;
+      item.title = window.__t(explanation);
+      item.setAttribute?.("aria-label", item.title);
+      return item;
+    }));
+  }
   function connect({setLabel, readJsonOrThrow, loadIdentityConfig}) {
     const byId = suffix => document.getElementById("zapActivation" + suffix);
     const dialog = byId("Dialog");
@@ -27,7 +47,10 @@
       return canEditRelays() && JSON.stringify(relayValues(relays.value)) !== JSON.stringify(data.identity.relays);
     }
     function draftChanged() {
-      return Boolean(data && (Object.keys(changedOptions()).length || (!data.identity && (choose.value || input.value.trim()))));
+      return Boolean(data && (
+        (data.new_identity === true ?
+          zap.checked !== true || nip05.checked !== Boolean(data.nip05_default) || relayChanged() :
+          Object.keys(changedOptions()).length) || (!data.identity && (choose.value || input.value.trim()))));
     }
 
     function identitySettingsAlias() {
@@ -51,7 +74,8 @@
         byId("RelayReadonly").hidden = canEditRelays();
         label(byId("RelayReadonly"), data.identity ? "relays_readonly" : "relays_after_save");
       }
-      signer.hidden = byId("SignerHint").hidden = !data || data.signer_ready || !zap.checked || data.identity_blocked;
+      signer.hidden = true;
+      byId("SignerHint").hidden = !data || data.signer_ready || !zap.checked || data.identity_blocked;
       activate.hidden = !data;
       relays.disabled = locked;
       relays.readOnly = !canEditRelays();
@@ -59,6 +83,8 @@
       signer.disabled = choose.disabled = input.disabled = locked;
       relayManager.disabled = locked || draftChanged();
       identitySettings.disabled = relayManager.disabled || !identitySettingsAlias();
+      byId("Notifications").disabled = relayManager.disabled;
+      byId("NotificationHint").hidden = !data || !zap.checked;
       byId("ShortcutHint").hidden = !draftChanged();
       zap.disabled = locked || (data?.identity_blocked && !zap.checked);
       const activeAddress = Boolean(data?.nip05_enabled && nip05.checked && data.nip05_address);
@@ -66,12 +92,11 @@
       byId("CopyNip05").disabled = locked || !activeAddress;
       byId("Nip05Verification").hidden = !data;
       label(byId("Nip05Verification"), !data?.nip05_address ? "nip05_domain_required" :
-        !nip05.checked ? "nip05_disabled" : !data.nip05_enabled ? "nip05_draft" : "nip05_unverified");
+        !nip05.checked ? (data.nip05_enabled ? "nip05_disable_draft" : "nip05_disabled") : !data.nip05_enabled ? "nip05_draft" : "nip05_unverified");
       nip05.disabled = locked || ((!data?.nip05_address || data.identity_blocked) && !nip05.checked);
       const changes = data ? changedOptions() : {};
       const enables = changes.zap_enabled === true || changes.nip05_enabled === true;
       activate.disabled = locked || !Object.keys(changes).length
-        || (changes.zap_enabled === true && !data.signer_ready)
         || (enables && (data.identity_blocked || (!profile && !input.value.trim())));
       const remove = byId("Remove");
       remove.hidden = !removal?.present || confirming;
@@ -108,6 +133,11 @@
       return changes;
     }
 
+    function draftFeedback() {
+      if (!data) return;
+      label(status, data.identity_blocked ? "identity_preserved" :
+        Object.keys(changedOptions()).length || draftChanged() ? "draft_pending" : "state_" + data.status);
+    }
     function show(result, keepOptions) {
       const selected = choose.value;
       const relayDraft = keepOptions && relayChanged() ? relays.value : null;
@@ -116,8 +146,8 @@
       byId("Wallet").textContent = data.wallet || "—";
       byId("CopyNip05").textContent = data.nip05_address;
       if (!keepOptions) {
-        zap.checked = data.zap_enabled;
-        nip05.checked = data.nip05_enabled;
+        zap.checked = data.zap_enabled || data.new_identity === true;
+        nip05.checked = data.nip05_enabled || (data.new_identity === true && data.nip05_default === true);
       }
       const custom = document.createElement("option");
       custom.value = "";
@@ -129,8 +159,8 @@
       }));
       choose.value = Object.hasOwn(data.choices, selected) ? selected : "";
       relays.value = relayDraft ?? relayText(data.identity || data.choices[choose.value]);
-      label(status, data.identity_blocked ? "identity_preserved" : "state_" + data.status);
-      updateCard(data.status);
+      draftFeedback();
+      updateCard(data.identity_status || {associated: Boolean(data.identity), nip05_configured: Boolean(data.nip05_enabled), zap: data.status});
     }
 
     function prepareRemovalView() {
@@ -143,6 +173,7 @@
     async function run(task, action) {
       if (busy) return;
       let blockedAfterFailure = false;
+      let saved = false;
       const removalAddress = action === "remove" ? data?.address : "";
       busy = true;
       label(status, "working");
@@ -153,6 +184,7 @@
           input.value = "";
           if (action === "remove") choose.value = "";
           label(status, action === "remove" ? "removed" : "saved");
+          saved = action === "save";
         }
       } catch (error) {
         if (action === "remove") {
@@ -181,6 +213,7 @@
         if (blockedAfterFailure) prepareRemovalView();
         busy = false;
         render();
+        if (saved) dialog.close();
         if (blockedAfterFailure) {
           dialog.scrollTop = 0;
           byId("RemoveCancel").focus({preventScroll: true});
@@ -204,10 +237,10 @@
       })), action);
     }
 
-    function bind(button, badge, address, state, onStatus = () => {}) {
+    function bind(button, badge, address, state, onStatus = () => {}, available = true) {
       const display = next => {
         label(button, "title");
-        label(badge, "state_" + next);
+        renderIdentityBadges(badge, next, available, setLabel);
         onStatus(next);
       };
       display(state);
@@ -219,6 +252,9 @@
         input.value = "";
         choose.value = "";
         relays.value = "";
+        byId("ExternalRelays").open = false;
+        byId("NotificationAdvanced").open = false;
+        dialog.scrollTop = 0;
         render();
         dialog.showModal();
         void run(async () => readJsonOrThrow(await fetch(endpoint + "?address=" + encodeURIComponent(address), {
@@ -227,9 +263,10 @@
       };
     }
 
-    input.oninput = relays.oninput = zap.onchange = nip05.onchange = render;
+    input.oninput = relays.oninput = zap.onchange = nip05.onchange = () => { draftFeedback(); render(); };
     choose.onchange = () => {
       relays.value = relayText(data?.identity || data?.choices[choose.value]);
+      draftFeedback();
       render();
     };
     identitySettings.onclick = async () => {
@@ -255,6 +292,9 @@
         busy = false;
         render();
       }
+    };
+    byId("Notifications").onclick = () => {
+      if (!busy && !confirming && !draftChanged()) window.location.assign("/pay?view=zap-notifications");
     };
     relayManager.onclick = () => {
       if (!busy && !confirming && !draftChanged()) window.location.assign("/relay");
@@ -345,5 +385,5 @@
     };
     return {bind};
   }
-  globalThis.Bolt12ZapActivation = {connect};
+  globalThis.Bolt12ZapActivation = {connect, renderIdentityBadges};
 })();

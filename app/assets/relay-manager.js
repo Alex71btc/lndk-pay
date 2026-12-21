@@ -15,6 +15,8 @@
   const copyResult = byId("relayCopyResult");
   const publicAddress = byId("relayPublicAddress");
   const usePublicAddress = byId("relayUsePublicAddress");
+  const sharedEnabled = byId("relaySharedEnabled");
+  const accessMode = byId("relayAccessMode");
   const ownReceipts = byId("relayOwnReceipts");
   const receiptUrl = byId("relayReceiptUrl");
   const notifications = byId("relayNotifications");
@@ -139,7 +141,7 @@
   }
 
   function updateButtons() {
-    const pending = busy || savingAddress;
+    const pending = busy || savingAddress || checkingPublic;
     const status = snapshot?.state;
     const canEnable = !snapshot?.enabled && (status === "disabled" || status === "stopped");
     const canDisableOrRestart = snapshot?.enabled && ["ready", "unavailable", "stopped"].includes(status);
@@ -152,15 +154,51 @@
     usePublicAddress.disabled = saveAddress.disabled;
     ownReceipts.disabled = saveAddress.disabled;
     notifications.disabled = saveAddress.disabled;
-    checkPublic.disabled = checkingPublic || saveAddress.disabled || snapshot?.state !== "ready" || !savedPublic;
+    sharedEnabled.disabled = saveAddress.disabled;
+    accessMode.disabled = saveAddress.disabled;
+    const changed = publicAddress.value.trim() !== (savedPublic || "") || sharedEnabled.checked !== savedShared;
+    checkPublic.disabled = checkingPublic || saveAddress.disabled || snapshot?.state !== "ready" || !savedPublic || changed;
+    label(byId("relayPublicStatus"), checkingPublic ? "relay.public_checking" : changed ? (sharedEnabled.checked ? "relay.shared_unconfirmed" : "relay.public_unconfirmed") :
+      savedVerified ? "relay.public_verified" : checkFailed ? "relay.public_check_failed" : "relay.public_unconfirmed");
+    byId("relayPublicStatus").hidden = !publicAddress.value.trim();
+    const mode = sharedEnabled.checked ? "shared" : usePublicAddress.checked ? "custom" : "private";
+    accessMode.value = mode;
+    accessMode.querySelector('[value="shared"]').disabled = !sharedSupported || !sharedCandidate;
+    byId("relaySharedHint").hidden = mode !== "shared";
+    byId("relayPrivateHint").hidden = mode !== "private";
+    byId("relayHybridHint").hidden = mode !== "shared" || usePublicAddress.checked;
+    publicAddress.hidden = byId("relayPublicLabel").hidden = byId("relayPublicHint").hidden = mode !== "custom";
+    byId("relaySharedCandidate").hidden = mode !== "shared";
+    byId("relaySharedCandidate").textContent = publicAddress.value;
+    byId("relayAdoptShared").hidden = mode !== "shared" || !sharedSupported || !sharedCandidate ||
+      (publicAddress.value === sharedCandidate && usePublicAddress.checked);
+    byId("relayAdoptShared").disabled = pending;
+    for (const [prefix, available] of [["relayProxy", snapshot?.addresses?.proxy_target],
+      ["relayLan", snapshot?.addresses?.proxy_lan_target], ["relayInterface", snapshot?.addresses?.proxy_interface]]) {
+      byId(prefix+"Label").hidden = byId(prefix+"Value").hidden = mode !== "custom" || !available;
+    }
+    byId("relayPublicStatus").hidden = mode === "private" || !publicAddress.value.trim();
+    checkPublic.hidden = mode === "private" || (savedVerified && !changed);
+
   }
 
   let addressRevision;
-  let savedPublic;
+  let savedPublic, savedVerified = false, checkFailed = false;
+  let modeIntent = false, savedPreference = false, offeredInitialMode = false;
+  let savedShared = false, sharedCandidate = "", sharedSupported = false;
 
   function renderAddresses(addresses) {
+    if (snapshot) snapshot.addresses = addresses;
     addressRevision = addresses.revision;
     savedPublic = addresses.public_wss_url;
+    savedVerified = addresses.public_verified === true;
+    checkFailed = false;
+    savedShared = addresses.shared_domain_enabled === true;
+    savedPreference = addresses.use_public_address === true;
+    modeIntent = false;
+    sharedCandidate = addresses.shared_domain_candidate || "";
+    sharedSupported = addresses.shared_domain_supported === true;
+    sharedEnabled.checked = savedShared;
     label(byId("relayPublicStatus"), addresses.public_verified ? "relay.public_verified" : "relay.public_unconfirmed");
     byId("relayPublicStatus").hidden = !savedPublic;
     byId("relayProxyLabel").hidden = byId("relayProxyValue").hidden = !addresses.proxy_target;
@@ -190,6 +228,12 @@
     delete copyResult.dataset.i18n;
     publicAddress.value = addresses.public_wss_url || "";
     usePublicAddress.checked = addresses.use_public_address === true;
+    if (!offeredInitialMode && addresses.relay_first_setup && sharedSupported && sharedCandidate) {
+      offeredInitialMode = true;
+      publicAddress.value = sharedCandidate;
+      sharedEnabled.checked = usePublicAddress.checked = true;
+      modeIntent = true;
+    }
     ownReceipts.checked = addresses.own_receipts === true;
     receiptUrl.textContent = addresses.receipt_url || "";
     receiptUrl.hidden = !addresses.receipt_url;
@@ -287,9 +331,30 @@
   }
   byId("relayNotificationCopy").addEventListener("click", () =>
     copyAddress(notificationUrl, byId("relayNotificationCopyResult")));
+  accessMode.addEventListener("change", () => {
+    const mode = accessMode.value;
+    if (mode === "shared" && (!sharedSupported || !sharedCandidate)) return;
+    modeIntent = true;
+    sharedEnabled.checked = mode === "shared";
+    usePublicAddress.checked = mode !== "private";
+    if (mode === "shared") publicAddress.value = sharedCandidate;
+    else if (mode === "custom" && publicAddress.value === sharedCandidate) publicAddress.value = "";
+    updateButtons();
+  });
+  byId("relayAdoptShared").addEventListener("click", () => {
+    if (!sharedSupported || !sharedCandidate) return;
+    modeIntent = true; publicAddress.value = sharedCandidate;
+    sharedEnabled.checked = usePublicAddress.checked = true; updateButtons();
+  });
+  publicAddress.addEventListener("input", updateButtons);
   byId("relayAddressForm").addEventListener("submit", async event => {
     event.preventDefault();
     if (saveAddress.disabled) return;
+    const sharedChange = savedShared !== sharedEnabled.checked ||
+      (sharedEnabled.checked && publicAddress.value.trim() !== (savedPublic || ""));
+    const modeChange = modeIntent || sharedChange || savedPreference !== usePublicAddress.checked ||
+      (usePublicAddress.checked && publicAddress.value.trim() !== (savedPublic || ""));
+    if (modeChange && !window.confirm(t("relay.confirm_mode_save"))) return;
     savingAddress = true;
     addressMessage.hidden = true;
     updateButtons();
@@ -301,16 +366,23 @@
           public_wss_url: publicAddress.value,
           revision: addressRevision,
           use_public_address: usePublicAddress.checked,
-          own_receipts: ownReceipts.checked,
-          notifications: notifications.value,
+          ...(modeChange && {activate_relay: true, shared_domain_enabled: sharedEnabled.checked, confirm_shared_relay_change: true}),
+          ...(ownReceipts.checked !== (snapshot?.addresses?.own_receipts === true) && {own_receipts: ownReceipts.checked}),
+          ...(notifications.value !== (snapshot?.addresses?.notifications || "external") && {notifications: notifications.value}),
         }),
       });
+      if (modeChange && usePublicAddress.checked) {
+        try { sessionStorage.setItem("bolt12-relay-verify", JSON.stringify({url: addresses.public_wss_url, revision: addresses.revision})); } catch {}
+        location.reload();
+        return;
+      }
       if (addresses.public_wss_url !== previousPublic) {
         location.reload(); // Update the page CSP for the newly saved WSS origin.
         return;
       }
+      if (modeChange) { location.reload(); return; }
       renderAddresses(addresses);
-      label(addressMessage, "relay.address_saved");
+      label(addressMessage, addresses.relay_refresh_pending ? "relay.shared_refresh_pending" : "relay.address_saved");
       addressMessage.dataset.error = "false";
     } catch (error) {
       label(addressMessage, error.message === "422" ? "relay.address_invalid" : "relay.error_action");
@@ -321,36 +393,25 @@
       updateButtons();
     }
   });
-  checkPublic.addEventListener("click", async () => {
+  async function verifyPublic() {
     if (checkPublic.disabled) return;
     checkingPublic = true;
+    checkFailed = false;
+    savedVerified = false;
     updateButtons();
     try {
-      const check = await request("/api/admin/relay/probe", { method: "POST" });
-      const proof = await new Promise((resolve, reject) => {
-        const ws = new WebSocket(check.url);
-        const timer = setTimeout(() => { ws.close(); reject(); }, 6000);
-        ws.onopen = () => ws.send(check.challenge);
-        ws.onclose = ws.onerror = () => { clearTimeout(timer); reject(); };
-        ws.onmessage = event => {
-          clearTimeout(timer);
-          ws.close();
-          if (typeof event.data === "string" && /^[0-9a-f]{64}$/.test(event.data)) resolve(event.data);
-          else reject();
-        };
-      });
-      const result = await request("/api/admin/relay/probe/confirm", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proof }),
-      });
+      const result = await window.Bolt12RelayAccess.verify(request);
       await update();
       if (!result.verified) throw new Error();
     } catch {
-      label(byId("relayPublicStatus"), "relay.public_check_failed");
+      checkFailed = true;
+      savedVerified = false;
     } finally {
       checkingPublic = false;
       updateButtons();
     }
-  });
+  }
+  checkPublic.addEventListener("click", verifyPublic);
   byId("relayLogout").addEventListener("click", async () => {
     try {
       const result = await fetch("/api/auth/logout", { method: "POST" });
@@ -364,5 +425,16 @@
     if (snapshot?.state === "ready") renderMetrics(snapshot.metrics || {});
   });
 
-  update();
+  (async () => {
+    await update();
+    let pending;
+    try {
+      pending = JSON.parse(sessionStorage.getItem("bolt12-relay-verify") || "null");
+      sessionStorage.removeItem("bolt12-relay-verify");
+    } catch { return; }
+    if (window.Bolt12RelayAccess.matchesPending(pending, savedPublic, addressRevision, snapshot?.addresses?.use_public_address)) {
+      if (snapshot.state === "ready") await verifyPublic();
+      else { checkFailed = true; updateButtons(); }
+    }
+  })();
 })();

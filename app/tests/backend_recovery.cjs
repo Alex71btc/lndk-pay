@@ -62,3 +62,18 @@ const samples=()=>changes.filter(e=>e.type==='lightning:reachability-changed');
   assert.equal(requests.length,5,'hidden tabs and deactivated wallets perform no extra probes');
   console.log('Backend reachability: native recovery, scoped retries, stale probes and lifecycle passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// The actual collapse gate: only a successful initial selection, and all
+// requested backends must be configured; a failed connection keeps it open.
+const source = fs.readFileSync(path.join(__dirname,'../assets/lightning-backend.js'),'utf8');
+const readyFn = vm.runInNewContext('(' + source.slice(source.indexOf('function initialBackendReady'),source.indexOf('  const choosingMode')) .trim() + ')');
+assert.equal(readyFn('lnd',state),true);
+assert.equal(readyFn('phoenixd',state),true);
+assert.equal(readyFn('dual',state),true);
+assert.equal(readyFn('dual',{...state,phoenixd:null}),false);
+assert.equal(readyFn('dual',{...state,lnd_reachable:false}),false);
+assert.equal(readyFn('phoenixd',{...state,phoenixd_reachable:false}),false);
+assert.equal(readyFn('',state),false);
+assert.equal(readyFn('lnd',{...state,active:null}),false);
+assert.ok(source.includes("if (backendGroup) backendGroup.open = true"));
+assert.ok(source.includes("backendGroup.open = false"));

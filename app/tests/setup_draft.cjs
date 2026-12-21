@@ -287,3 +287,87 @@ const edited = structuredClone(startosInitial);
 edited.nip05_domain = {source: "custom", value: "id.example.net"};
 model.applyStartosDomain(startosFresh, startosInitial, edited);
 assert.deepEqual(edited.nip05_domain, {source: "custom", value: "id.example.net"});
+
+// WP1e.1b: the candidate is not a setting until explicitly adopted.
+const sharedServer = {...fresh, shared_domain_supported: true,
+  public_wss_url: "wss://separate.example.com/", relay_use_public_address: false};
+const sharedInitial = model.readServer(sharedServer);
+const sharedDraft = structuredClone(sharedInitial);
+sharedDraft.base_domain = "pay.example.com";
+assert.equal(model.sharedRelayCandidate(sharedServer, sharedDraft), "wss://pay.example.com/relay/ws");
+assert.equal(sharedDraft.public_wss_url, "wss://separate.example.com/");
+assert.equal(model.payload(sharedServer, sharedInitial, sharedDraft).shared_domain_enabled, undefined);
+assert.equal(model.adoptSharedRelay(sharedServer, sharedDraft), true);
+assert.equal(model.payload(sharedServer, sharedInitial, sharedDraft).shared_domain_enabled, true);
+assert.equal(model.payload(sharedServer, sharedInitial, sharedDraft).relay_use_public_address, true);
+assert.equal(model.payload(sharedServer, sharedInitial, sharedDraft).public_wss_url, "wss://pay.example.com/relay/ws");
+const savedShared = structuredClone(sharedDraft);
+sharedDraft.base_domain = "other.example.com";
+assert.equal(model.sharedRelayCandidate(sharedServer, sharedDraft), "wss://other.example.com/relay/ws");
+assert.equal(sharedDraft.public_wss_url, savedShared.public_wss_url);
+assert.equal(model.payload(sharedServer, savedShared, sharedDraft).public_wss_url, undefined);
+assert.equal(model.sharedRelayCandidate(sharedServer, {...sharedDraft, base_domain:"host.local"}), "");
+const modeDraft = structuredClone(sharedInitial);
+assert.equal(model.relayMode(modeDraft), "private");
+modeDraft.base_domain = "pay.example.com";
+assert(model.selectRelayMode(sharedServer, modeDraft, "shared"));
+assert.equal(model.relayMode(modeDraft), "shared");
+assert(model.selectRelayMode(sharedServer, modeDraft, "private"));
+assert.equal(modeDraft.public_wss_url,"wss://pay.example.com/relay/ws");
+assert(!modeDraft.shared_domain_enabled && !modeDraft.relay_use_public_address);
+assert(model.selectRelayMode(sharedServer,modeDraft,"custom"));
+assert.equal(modeDraft.public_wss_url,"");
+assert.equal(model.relayMode(modeDraft),"custom");
+
+// WP1e.1d: a fresh browser origin is only a draft suggestion, after backend setup.
+const firstDomain = {...fresh, relay_first_setup:true, setup_backend_required:true, shared_domain_supported:true};
+const beforeBackend = model.readServer(firstDomain);
+const afterBackend = structuredClone(beforeBackend);
+assert(!model.applyBrowserDomain(firstDomain, beforeBackend, afterBackend, "https://fresh.example.com/app?setup=1"));
+firstDomain.setup_backend_required = false;
+assert(model.applyBrowserDomain(firstDomain, beforeBackend, afterBackend, "https://fresh.example.com/app?setup=1"));
+assert.equal(afterBackend.base_domain, "fresh.example.com");
+assert.equal(model.effective(firstDomain, afterBackend).nip05_domain, "fresh.example.com");
+assert(model.adoptSharedRelay(firstDomain, afterBackend));
+assert.equal(afterBackend.public_wss_url, "wss://fresh.example.com/relay/ws");
+assert.equal(model.normalizeBaseInput("https://Fresh.Example.com/app?setup=1"), "fresh.example.com");
+for (const address of ["http://fresh.example.com", "https://127.0.0.1:18051", "https://foo.local", "https://foo.onion", "https://u:p@fresh.example.com"]) {
+  const local = structuredClone(beforeBackend);
+  assert(!model.applyBrowserDomain(firstDomain, beforeBackend, local, address));
+}
+assert(!model.applyBrowserDomain({...firstDomain,startos_primary_domain:"start.example.com"}, beforeBackend,
+  structuredClone(beforeBackend), "https://fresh.example.com"));
+assert(!model.applyBrowserDomain({...firstDomain,relay_first_setup:false}, beforeBackend,
+  structuredClone(beforeBackend), "https://fresh.example.com"));
+
+// Runtime and public proof are independent; draft values never inherit proof.
+require("../assets/setup-ui.js");
+const present = globalThis.Bolt12SetupUi.relayPresentation;
+const sharedSaved = {...afterBackend};
+const ready = {relay_state:"ready",relay_enabled:true,relay_use_public_address:true,relay_public_verified:true};
+assert.equal(present(ready,sharedSaved,sharedSaved).runtime[1],"positive");
+assert.equal(present(ready,sharedSaved,sharedSaved).publicStatus[0],"relay.setup_public_verified");
+assert.equal(present({...ready,relay_state:"restarting"},sharedSaved,sharedSaved).publicStatus[1],"neutral");
+assert.equal(present(ready,sharedSaved,{...sharedSaved,public_wss_url:"wss://other.example.com/relay/ws"}).publicStatus[0],"relay.setup_public_draft");
+const failed = present({...ready,relay_public_verified:false},sharedSaved,sharedSaved,{failed:true});
+assert.equal(failed.publicStatus[1],"warning");
+assert.equal(failed.retry,true);
+const privateSaved = {...sharedSaved,shared_domain_enabled:false,relay_use_public_address:false};
+assert.equal(present(ready,privateSaved,privateSaved).publicStatus[1],"neutral");
+assert.equal(present(ready,privateSaved,privateSaved).retry,false);
+assert.equal(present({...ready,relay_state:"unavailable"},sharedSaved,sharedSaved).runtime[1],"warning");
+
+// On opening Setup, exactly one automatic attempt per saved endpoint/revision.
+const autoKey = globalThis.Bolt12SetupUi.autoRelayCheckKey;
+const autoState = {...ready, authenticated_setup:true, relay_public_verified:false,
+  revision:"revision", public_wss_url:"wss://pay.example.com/relay/ws"};
+const attempted = new Set();
+const firstKey = autoKey(autoState,false,attempted);
+assert.ok(firstKey);
+attempted.add(firstKey);
+assert.equal(autoKey(autoState,false,attempted),null);
+assert.ok(autoKey({...autoState,revision:"new revision"},false,attempted));
+assert.equal(autoKey({...autoState,relay_public_verified:true},false,new Set()),null);
+assert.equal(autoKey({...autoState,relay_use_public_address:false},false,new Set()),null);
+assert.equal(autoKey({...autoState,relay_state:"unavailable"},false,new Set()),null);
+assert.equal(autoKey(autoState,true,new Set()),null);

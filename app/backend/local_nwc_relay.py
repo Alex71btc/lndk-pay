@@ -16,9 +16,10 @@ from contextlib import ExitStack
 
 import httpx
 
-from .config import RELAY_CLIENT_URL_KEY, RELAY_ENABLED_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY
+from .config import RELAY_CLIENT_URL_KEY, RELAY_ENABLED_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY, RELAY_SHARED_DOMAIN_KEY
 from .nwc import PAIR_RELAY_ACCESS
 from .nwc_history import trace_runtime
+from .shared_relay import SharedRelayBridge
 
 
 HOST = "127.0.0.1"
@@ -164,6 +165,8 @@ class LocalNwcRelay:
         self.public_wss_url = None
         use_public_address = (config or {}).get(RELAY_USE_PUBLIC_ADDRESS_KEY)
         self.public_address_selection = use_public_address if type(use_public_address) is bool else None
+        selection = (config or {}).get(RELAY_SHARED_DOMAIN_KEY)
+        self.shared_domain_selection = selection if type(selection) is bool else None
         try:
             self.public_wss_url = prospective_public_url((config or {}).get(RELAY_PUBLIC_URL_KEY))
         except (ValueError, AttributeError):
@@ -197,6 +200,7 @@ class LocalNwcRelay:
                         self.client_port = client_port
         except ValueError:
             pass
+        self.shared_bridge = SharedRelayBridge(self)
 
     def status(self) -> dict:
         state = self._state
@@ -238,17 +242,28 @@ class LocalNwcRelay:
 
     def set_public_wss_url(self, url: str | None) -> None:
         if url != self.public_wss_url:
+            self.shared_bridge.invalidate()
             self._pending_probe = self._verified_public_url = None
             self.public_wss_url = url
+            self.shared_bridge.update_origin()
+
+    def set_shared_domain_selection(self, value):
+        if value is not self.shared_domain_selection:
+            self.shared_bridge.invalidate()
+            self._pending_probe = self._verified_public_url = None
+            self.shared_domain_selection = value
+            self.shared_bridge.update_origin()
 
     @property
     def public_verified(self) -> bool:
         return bool(self.public_wss_url and self.public_wss_url == self._verified_public_url
-                    and self.status()["state"] == "ready")
+                    and self.status()["state"] == "ready"
+                    and (self.shared_domain_selection is not True or self.shared_bridge.ready()))
 
     def begin_public_probe(self, session: str) -> dict:
         url = self.validate_public_client_address(self.public_wss_url)
-        if not session or self.status()["state"] != "ready":
+        if (not session or self.status()["state"] != "ready"
+                or (self.shared_domain_selection is True and not self.shared_bridge.ready())):
             raise ValueError("Relay proof is unavailable")
         challenge = secrets.token_hex(32)
         self._pending_probe = (session, url, challenge, time.monotonic() + PROBE_LIFETIME)
@@ -262,7 +277,10 @@ class LocalNwcRelay:
         self._pending_probe = None
         _, url, challenge, expires = pending
         expected = hmac.new(self._probe_key, challenge.encode("ascii"), hashlib.sha256).hexdigest()
+        if self.shared_domain_selection is True:
+            expected = self.shared_bridge.route_proof(expected)
         if (time.monotonic() >= expires or url != self.public_wss_url or self.status()["state"] != "ready"
+                or (self.shared_domain_selection is True and not self.shared_bridge.ready())
                 or not re.fullmatch(r"[0-9a-f]{64}", proof) or not hmac.compare_digest(expected, proof)):
             return False
         self._verified_public_url = url
@@ -367,6 +385,7 @@ class LocalNwcRelay:
         }
 
     def fail(self, reason: str) -> None:
+        self.shared_bridge.invalidate()
         self.error = reason
         self._state = "unavailable"
 
@@ -396,6 +415,7 @@ class LocalNwcRelay:
 
     def restart(self) -> None:
         if self.supervising:
+            self.shared_bridge.invalidate()
             self._state = "restarting"
             self._ready.clear()
             self._restart.set()
@@ -405,11 +425,13 @@ class LocalNwcRelay:
         return self._task is not None and not self._task.done()
 
     async def close(self) -> None:
+        withdrawn = self.shared_bridge.invalidate()
         self._closing.set()
         self._ready.set()
         if self._task is not None:
             await self._task
             self._task = None
+        await self.shared_bridge.wait_drained(withdrawn)
         self.error = None
         self._state = "stopped" if self.enabled else "disabled"
         self._ready.set()
@@ -479,7 +501,8 @@ class LocalNwcRelay:
         frame = {
             "runtime": hashlib.sha256(self._runtime_token.encode("ascii")).hexdigest(),
             "probe_key": self._probe_key.hex(),
-            "pairs": sorted(pairs, key=lambda pair: (pair["wallet"], pair["client"], pair["digest"])),
+            "pairs": sorted(({key: pair[key] for key in ("wallet", "client", "digest")} for pair in pairs),
+                            key=lambda pair: (pair["wallet"], pair["client"], pair["digest"])),
         }
         if self._receipt_view and self.receipt_url():
             receipts = self._receipt_view()
@@ -505,6 +528,8 @@ class LocalNwcRelay:
             try:
                 pairs = self._access_pairs(self)
                 frame = self._access_frame(pairs)
+                snapshot = self.shared_bridge.snapshot(pairs, frame)
+                withdrawn = self.shared_bridge.restrict(snapshot)
                 if frame != self._sent_policy:
                     process.stdin.write(frame)
                     await asyncio.wait_for(process.stdin.drain(), START_TIMEOUT)
@@ -514,11 +539,31 @@ class LocalNwcRelay:
                     trace_runtime("policy_applied", pairs=len(pairs))
                 else:
                     trace_runtime("policy_unchanged", pairs=len(pairs))
+                # Go has revoked the grants; finish the affected ASGI sessions
+                # before reporting the update or admitting any new grants.
+                await self.shared_bridge.wait_drained(withdrawn)
+                if (process is not self._policy_process or self.status()["state"] != "ready"
+                        or self._closing.is_set() or self._restart.is_set()):
+                    return False
+                await self.shared_bridge.wait_drained(self.shared_bridge.acknowledge(process, snapshot))
                 return (
                     self.status()["state"] == "ready"
                     and (required_client is None or any(pair["client"] == required_client for pair in pairs))
                 )
+            except asyncio.CancelledError:
+                self.shared_bridge.invalidate()
+                if self.shared_bridge.origin:
+                    # An interrupted policy exchange cannot establish which
+                    # ACK belongs to which frame. Stop this generation.
+                    self._ready.clear()
+                    self._state = "restarting"
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                raise
             except Exception:
+                self.shared_bridge.invalidate()
                 # Any failed policy construction or acknowledgement can leave
                 # stale access installed. Fail closed, including unexpected
                 # projection errors; cancellation still propagates.
@@ -555,7 +600,9 @@ class LocalNwcRelay:
                 expected = b"ready\n"
                 if not self.legacy_loopback:
                     expected = b"ready-secured\n"
-                    self._sent_policy = self._access_frame(self._access_pairs(self))
+                    pairs = self._access_pairs(self)
+                    self._sent_policy = self._access_frame(pairs)
+                    snapshot = self.shared_bridge.snapshot(pairs, self._sent_policy)
                     process.stdin.write(self._sent_policy)
                     await asyncio.wait_for(process.stdin.drain(), START_TIMEOUT)
                 line = await asyncio.wait_for(process.stdout.readline(), START_TIMEOUT)
@@ -568,6 +615,8 @@ class LocalNwcRelay:
                 self._policy_process = process
                 self._started_at = time.monotonic()
                 self._state = "ready"
+                if not self.legacy_loopback:
+                    self.shared_bridge.acknowledge(process, snapshot)
                 self._ready.set()
             print("[Local NWC relay] Ready", flush=True)
 
@@ -588,6 +637,7 @@ class LocalNwcRelay:
             self.fail("start_failed")
             print("[Local NWC relay] Readiness check failed", flush=True)
         finally:
+            withdrawn = self.shared_bridge.invalidate()
             if not self._closing.is_set():
                 self._ready.clear()
             if not self.error and self._closing.is_set():
@@ -601,5 +651,7 @@ class LocalNwcRelay:
                 except ProcessLookupError:
                     pass
                 await process.wait()
+            # No previous-generation forwarding owner may survive into ready.
+            await self.shared_bridge.wait_drained(withdrawn)
             self._policy_process = None
             self._process = None

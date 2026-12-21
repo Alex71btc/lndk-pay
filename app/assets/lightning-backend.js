@@ -70,6 +70,12 @@
   const lndEnabled = () => Boolean(current?.lnd_configured && current.lnd?.enabled !== false && !current.lnd?.removed);
   const lndAvailable = () => Boolean(current?.lnd_configured || current?.lnd_access_managed);
   const phoenixEnabled = () => Boolean(current?.phoenixd?.id && !current.phoenixd.paused);
+  function initialBackendReady(mode, state) {
+    if (!state?.active) return false;
+    const lnd = Boolean(state.lnd_configured && state.lnd?.enabled !== false && !state.lnd?.removed && state.lnd_reachable !== false);
+    const phoenix = Boolean(state.phoenixd?.id && !state.phoenixd.paused && state.phoenixd_reachable !== false);
+    return mode === 'lnd' ? lnd : mode === 'phoenixd' ? phoenix : mode === 'dual' && lnd && phoenix;
+  }
   const choosingMode = () => Boolean(current?.lifecycle_version && !current.active &&
     !current.phoenixd && current.lnd?.removed && !current.lnd?.revision);
   const canSwitch = () => lndEnabled() && phoenixEnabled() && Boolean(current.active);
@@ -560,12 +566,23 @@
       const result = panel.querySelector('#backendResult');
       const activityLink = panel.querySelector('#backendActivityLink');
       let resultKey;
+      let initialInstallMode = "";
+      function finishInitialSetup() {
+        if (!initialInstallMode || !backendGroup) return;
+        if (!initialBackendReady(initialInstallMode, current)) return;
+        initialInstallMode = "";
+        backendGroup.open = false;
+        backendGroup.querySelector('summary').focus?.({preventScroll: true});
+      }
       function showResult(message, error) {
         result.textContent = message;
         resultKey = error?.translationKey;
         result.toggleAttribute('data-error', Boolean(error));
         activityLink.hidden = error?.code !== 'lnd_error_payments';
-        if (error) (activityLink.hidden ? result : activityLink).scrollIntoView?.({block: 'nearest'});
+        if (error) {
+          if (backendGroup) backendGroup.open = true;
+          (activityLink.hidden ? result : activityLink).scrollIntoView?.({block: 'nearest'});
+        }
       }
       window.addEventListener('i18n:language-changed', () => {
         if (resultKey) result.textContent = t(resultKey);
@@ -605,6 +622,7 @@
       panel.querySelector('#privacyCancel').onclick = () => void privacyAction({action:'cancel'});
       async function submit(test) {
         const mode = choosingMode() ? panel.querySelector('#lightningInstallMode').value : '';
+        if (!test && mode) initialInstallMode = mode;
         if (!test && mode === 'lnd') {
           await previewOptions('lnd', 'add', panel.querySelector('#saveBackendBtn'));
           return;
@@ -626,6 +644,7 @@
             if (panel.querySelector('#phoenixdUrl').value.trim() === data.url && active === 'phoenixd') urlDirty = false;
             await refresh();
             if (mode === 'dual') await previewOptions('lnd', 'add', panel.querySelector('#toggleLnd'));
+            else finishInitialSetup();
           }
         } catch (error) { showResult(error.message, error); }
         finally { buttons.forEach(button => { button.disabled = false; }); updateSelection(); }
@@ -657,6 +676,7 @@
             try { await refresh(); } catch (error) {
               if (!updated.lnd_provisioning_required && action !== 'remove') throw error;
             }
+            if (action === 'add' && !updated.lnd_provisioning_required) finishInitialSetup();
             return;
           }
           const previousUrl = snapshot.phoenixd.url;
@@ -728,6 +748,7 @@
         const action = pendingAction;
         pendingAction = undefined;
         if (options.returnValue === 'confirm' && action) void manage(action);
+        else initialInstallMode = '';
       });
       let previewLoading = false;
       async function previewOptions(wallet, action, button) {

@@ -20,6 +20,7 @@ RELAY_ENABLED_KEY = "local_nwc_relay_enabled"
 RELAY_CLIENT_URL_KEY = "local_nwc_relay_client_url"
 RELAY_PUBLIC_URL_KEY = "local_nwc_relay_public_wss_url"
 RELAY_USE_PUBLIC_ADDRESS_KEY = "local_nwc_relay_use_public_address"
+RELAY_SHARED_DOMAIN_KEY = "local_nwc_relay_shared_domain"
 RELAY_OWN_RECEIPTS_KEY = "local_relay_own_zap_receipts"
 RELAY_NOTIFICATIONS_KEY = "local_relay_zap_notifications"
 
@@ -140,7 +141,7 @@ SETUP_CONFIG_FIELDS = frozenset({
     "lnurl_base_domain", "lnurl_base_url", "dns_mode", "cloudflare",
     "retired_payment_aliases", "public_standard_offer", "payment_mode",
     "address_privacy", "setup_domains", "nip05_domain", "allow_unsigned_bip353", "identity_map",
-    RELAY_PUBLIC_URL_KEY, RELAY_CLIENT_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY,
+    RELAY_PUBLIC_URL_KEY, RELAY_CLIENT_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY, RELAY_SHARED_DOMAIN_KEY,
     RELAY_OWN_RECEIPTS_KEY, RELAY_NOTIFICATIONS_KEY, RELAY_ENABLED_KEY,
 })
 
@@ -203,7 +204,7 @@ def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
             # must not drop a newly queued zap or restore migrated plaintext.
             for key in (
                 "identity_map", "pending_zaps", "nostr_server_privkey", "nostr_notify_nsec",
-                RELAY_ENABLED_KEY, RELAY_CLIENT_URL_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY,
+                RELAY_ENABLED_KEY, RELAY_CLIENT_URL_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY, RELAY_SHARED_DOMAIN_KEY,
                 RELAY_OWN_RECEIPTS_KEY, RELAY_NOTIFICATIONS_KEY,
             ):
                 if key in previous:
@@ -385,6 +386,7 @@ def initialize_backend_lifecycle(defaults_path: str) -> None:
             with open(defaults_path, encoding="utf-8") as defaults:
                 cfg = json.load(defaults)
         cfg["address_privacy"] = dict(NEW_ADDRESS_PRIVACY)
+        cfg[RELAY_NOTIFICATIONS_KEY] = {"mode": "disabled"}
         cfg["lightning_backend"] = {
             "lifecycle_version": BACKEND_LIFECYCLE_VERSION,
             "active": None,

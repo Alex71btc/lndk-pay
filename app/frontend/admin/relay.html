@@ -7,14 +7,15 @@
   <link rel="icon" href="/assets/icon.png">
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=82"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=85"></script>
   <script>window.Bolt12I18n.use("pay");</script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
   <link rel="stylesheet" href="/assets/header-nav.css?v=1">
   <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
   <link rel="stylesheet" href="/assets/relay-manager.css?v=5">
   <script defer src="/assets/header-nav.js?v=1"></script>
-  <script defer src="/assets/relay-manager.js?v=11"></script>
+  <script defer src="/assets/relay-access.js?rev=2"></script>
+  <script defer src="/assets/relay-manager.js?v=14"></script>
 </head>
 <body>
   <main class="relayManager">
@@ -32,6 +33,7 @@
         <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home">Home</span></a>
         <a href="/pay"><img src="/assets/icons/bolt.svg" alt=""><span data-i18n="title.app_wallet">Wallet Manager</span></a>
         <a href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt=""><span data-i18n="nav.console">Lightning Address Manager</span></a>
+        <a href="/app?setup=1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg><span data-i18n="backend.setup">Setup</span></a>
       </nav>
     </div>
 
@@ -64,6 +66,11 @@
     <section class="relayCard" aria-labelledby="relayAddressesHeading">
       <h2 id="relayAddressesHeading" data-i18n="relay.addresses">Relay addresses</h2>
       <dl class="relayAddresses">
+        <dt data-i18n="relay.effective_address">Address for new NWC connections</dt>
+        <dd><code id="relayEffectiveAddress" aria-live="polite"></code></dd>
+      </dl>
+      <details><summary data-i18n="relay.technical_details"></summary>
+      <dl class="relayAddresses">
         <dt data-i18n="relay.runtime_address">Internal runtime address</dt>
         <dd><code id="relayRuntimeAddress"></code></dd>
         <dt data-i18n="relay.local_address">Local relay address</dt>
@@ -72,8 +79,6 @@
           <button type="button" class="secondary" id="relayCopy" data-i18n="btn.copy_address" hidden>Copy address</button>
           <span id="relayCopyResult" role="status"></span>
         </dd>
-        <dt data-i18n="relay.effective_address">Address for new NWC connections</dt>
-        <dd><code id="relayEffectiveAddress" aria-live="polite"></code></dd>
         <dt data-i18n="relay.client_listener">Client listener</dt>
         <dd><code id="relayClientListener"></code></dd>
         <dt id="relayProxyLabel" data-i18n="relay.proxy_target" hidden>Proxy target</dt>
@@ -91,21 +96,32 @@
         <dt id="relayInterfaceLabel" data-i18n="relay.proxy_target" hidden>Proxy target</dt>
         <dd id="relayInterfaceValue" data-i18n="relay.proxy_interface" hidden>Use the separate relay interface in your server settings.</dd>
       </dl>
+      </details>
       <form class="relayAddressForm" id="relayAddressForm">
-        <label for="relayPublicAddress" data-i18n="relay.public_address">Public relay address (WSS)</label>
+        <label for="relayAccessMode" data-i18n="relay.access_mode"></label>
+        <select id="relayAccessMode" disabled>
+          <option value="shared" data-i18n="relay.mode_shared"></option>
+          <option value="custom" data-i18n="relay.mode_custom"></option>
+          <option value="private" data-i18n="relay.mode_private"></option>
+        </select>
+        <label id="relayPublicLabel" for="relayPublicAddress" data-i18n="relay.public_address"></label>
         <input id="relayPublicAddress" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" aria-describedby="relayPublicHint" disabled>
-        <span id="relayPublicHint" data-i18n="relay.public_hint">WSS address of the separately configured proxy.</span>
-        <label class="relayAddressChoice">
-          <input id="relayUsePublicAddress" type="checkbox" aria-describedby="relayAddressHint" disabled>
-          <span data-i18n="relay.use_public_address">Use public address for new NWC connections</span>
-        </label>
-        <span id="relayAddressHint" data-i18n="relay.address_hint">Leave unchecked to use the private client address.</span>
+        <span id="relayPublicHint" data-i18n="relay.public_hint"></span>
+        <code id="relaySharedCandidate" hidden></code>
+        <button type="button" class="secondary" id="relayAdoptShared" data-i18n="relay.shared_adopt" hidden></button>
+        <input id="relaySharedEnabled" type="checkbox" hidden disabled>
+        <input id="relayUsePublicAddress" type="checkbox" hidden disabled>
+        <span id="relaySharedHint" data-i18n="relay.shared_hint" hidden></span>
+        <span id="relayHybridHint" data-i18n="relay.hybrid_hint" hidden></span>
+        <span id="relayPrivateHint" data-i18n="relay.private_hint" hidden></span>
         <label class="relayAddressChoice">
           <input id="relayOwnReceipts" type="checkbox" aria-describedby="relayReceiptHint" disabled>
           <span data-i18n="relay.own_receipts">Publish Zap Receipts on own relay</span>
         </label>
         <span id="relayReceiptHint" data-i18n="relay.own_receipts_hint">Optionally make your recent Zap Receipts publicly available on your own relay. You can receive Zaps with this option off. External relays continue to receive Zap Receipts. Receipts include the original Zap request and invoice.</span>
         <code id="relayReceiptUrl" hidden></code>
+        <details>
+          <summary data-i18n="relay.notifications"></summary>
         <label for="relayNotifications" data-i18n="relay.notifications">Encrypted Zap notifications</label>
         <select id="relayNotifications" aria-describedby="relayNotificationHint" disabled>
           <option value="external" data-i18n="relay.notification_external">External Identity relays</option>
@@ -114,11 +130,13 @@
           <option value="disabled" data-i18n="label.disabled">Disabled</option>
         </select>
         <span id="relayNotificationHint" data-i18n="relay.notification_hint">Disabled stops only additional encrypted direct messages. Zap receipts and Android Companion remain unaffected. For integrated direct messages, add the notification address to a client supporting NIP-42. Primal Android still needs external delivery.</span>
+        <a href="/pay?view=zap-notifications" data-i18n="relay.notification_settings"></a>
         <div class="relayAddressValue" id="relayNotificationAddress" hidden>
           <code id="relayNotificationUrl"></code>
           <button type="button" class="secondary" id="relayNotificationCopy" data-i18n="btn.copy_address">Copy address</button>
           <span id="relayNotificationCopyResult" role="status"></span>
         </div>
+        </details>
         <div class="relayAddressValue">
           <button type="submit" class="secondary" id="relaySaveAddress" data-i18n="relay.save_address" disabled>Save</button>
           <button type="button" class="secondary" id="relayCheckPublic" data-i18n="relay.public_check" disabled>Check public connection</button>

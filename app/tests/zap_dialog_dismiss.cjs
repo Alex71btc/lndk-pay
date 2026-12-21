@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const elements = new Map();
 function element() {
-  return {value: '', checked: false, hidden: false, handlers: {}, attrs: {}, scrollTop: 0,
+  return {value: '', checked: false, hidden: false, handlers: {}, attrs: {}, dataset: {}, scrollTop: 0,
     setAttribute(name, value) { this.attrs[name] = value; },
     addEventListener(name, fn) { this.handlers[name] = fn; },
     replaceChildren(...children) { this.children = children; },
@@ -62,8 +62,8 @@ async function open(result = fixture) {
   resolveRequest({...result});
   await settle();
   assert.equal(byId('Close').disabled, false);
-  assert.equal(byId('ZapOption').checked, result.zap_enabled);
-  assert.equal(byId('Nip05Option').checked, result.nip05_enabled);
+  assert.equal(byId('ZapOption').checked, result.zap_enabled || result.new_identity === true);
+  assert.equal(byId('Nip05Option').checked, result.nip05_enabled || (result.new_identity === true && result.nip05_default === true));
 }
 (async () => {
   await open();
@@ -90,8 +90,10 @@ async function open(result = fixture) {
   dialog.handlers.cancel({preventDefault() { prevented = true; }});
   assert.equal(prevented, true);
   assert.equal(dialog.open, true, 'save in progress cannot be dismissed');
-  resolveRequest({...fixture, zap_enabled: false});
+  resolveRequest({...fixture, zap_enabled: false, status: 'off'});
   await saving;
+  assert.equal(dialog.open, false, 'successful save closes immediately');
+  assert.equal(badge.children[2].dataset.i18nTitle, 'zap.activation.state_off');
   click(outside);
   assert.equal(dialog.open, false);
   assert.equal(requests.length, 4);
@@ -105,7 +107,8 @@ async function open(result = fixture) {
   assert.equal(byId('Enable').disabled, false);
   assert.equal(identityShortcut.disabled, true);
   assert.equal(relayShortcut.disabled, true);
-  identityShortcut.onclick(); relayShortcut.onclick();
+  identityShortcut.onclick(); relayShortcut.onclick(); byId("Notifications").onclick();
+  assert.equal(byId("Notifications").disabled, true);
   assert.equal(dialog.open, true);
   assert.equal(destination, undefined);
   const savingRelays = byId('Enable').onclick();
@@ -116,6 +119,8 @@ async function open(result = fixture) {
   assert.equal(relays.disabled, true);
   resolveRequest({...fixture, identity: {...fixture.identity, relays: ['wss://new.example', 'ws://private.example:8080']}});
   await savingRelays;
+  assert.equal(dialog.open, false);
+  await open({...fixture, identity: {...fixture.identity, relays: ['wss://new.example', 'ws://private.example:8080']}});
   assert.equal(byId('Enable').disabled, true);
   assert.equal(identityShortcut.disabled, false);
   const section = document.getElementById('managerNostr');
@@ -198,8 +203,27 @@ async function open(result = fixture) {
   await open();
   relayShortcut.onclick();
   assert.equal(destination, '/relay');
+  byId('Notifications').onclick();
+  assert.equal(destination, '/pay?view=zap-notifications');
   assert.equal(requests.filter(r => r.options.method === 'POST').length, 2,
     'only the two explicit dialog saves may write; shortcut loads never POST');
+  byId('Close').onclick();
+  await open();
+  byId('Nip05Option').checked = false; byId('Nip05Option').onchange();
+  assert.equal(byId('Status').textContent, 'zap.activation.draft_pending');
+  const failing = byId('Enable').onclick();
+  resolveRequest(new Error('invalid')); await failing;
+  assert.equal(dialog.open, true);
+  assert.equal(byId('Nip05Option').checked, false);
+  assert.equal(byId('Status').textContent, 'zap.activation.failed');
+  byId('Close').onclick();
+  await open({...fixture, identity:null, zap_enabled:false, nip05_enabled:false,
+    new_identity:true, nip05_default:true, status:'off',
+    identity_status:{associated:false,nip05_configured:false,zap:'off'}});
+  assert.equal(byId('Status').textContent, 'zap.activation.draft_pending');
+  assert.equal(badge.children[0].dataset.i18nTitle, 'manager.status_identity_off');
+  assert.equal(badge.children[1].dataset.i18nTitle, 'manager.status_nip05_off');
+  assert.equal(badge.children[2].dataset.i18nTitle, 'zap.activation.state_off');
   byId('Close').onclick();
   const removable = {...fixture, removal: {present: true, allowed: true, scope: 'reference', dependents: 0, references: []}};
   const removed = {...fixture, revision: 'r2', identity: null, zap_enabled: false, nip05_enabled: false,
@@ -263,7 +287,7 @@ async function open(result = fixture) {
   assert.equal(dialog.open, true);
   resolveRequest(removed);
   await removing;
-  assert.equal(badge.textContent, 'zap.activation.state_off');
+  assert.equal(badge.children[2].dataset.i18nTitle, 'zap.activation.state_off');
   assert.equal(byId('Status').textContent, 'zap.activation.removed');
   assert.equal(remove.hidden, true);
   assert.equal(confirm.hidden, true);
@@ -347,7 +371,7 @@ async function open(result = fixture) {
   assert.equal(requests.at(-1).options.method, undefined, 'failed removal reloads state but never repeats POST');
   resolveRequest(removed);
   await failed;
-  assert.equal(badge.textContent, 'zap.activation.state_off');
+  assert.equal(badge.children[2].dataset.i18nTitle, 'zap.activation.state_off');
   assert.equal(byId('Status').textContent, 'zap.activation.remove_refresh_failed');
   assert.equal(remove.hidden, true);
   assert.equal(confirm.hidden, true);

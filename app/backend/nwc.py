@@ -151,6 +151,7 @@ def create_nwc_connection(
     integrated_relay: bool = False,
     relay_runtime_url: str | None = None,
     secured_relay: bool = False,
+    shared_relay_ingress: bool = False,
 ) -> dict[str, Any]:
     now = int(time.time())
     client_secret = secrets.token_hex(32)
@@ -181,6 +182,8 @@ def create_nwc_connection(
         item["relay_source"] = "integrated"
         if secured_relay:
             item["relay_access"] = PAIR_RELAY_ACCESS
+            if shared_relay_ingress:
+                item["shared_relay_ingress"] = "shared-domain-v1"
         if relay_runtime_url and relay_runtime_url != item["relay_url"]:
             item["relay_runtime_url"] = relay_runtime_url
 

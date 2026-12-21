@@ -2031,9 +2031,12 @@ def relay_access_pairs(relay: LocalNwcRelay) -> list[dict[str, str]]:
             client = item["client_pubkey"]
             if client == signer or re.fullmatch(r"[a-f0-9]{64}", client) is None:
                 continue
-            pairs.append({"wallet": signer, "client": client, "digest": hashlib.sha256(
+            pair = {"wallet": signer, "client": client, "digest": hashlib.sha256(
                 relay_access_token(item).encode("ascii"),
-            ).hexdigest()})
+            ).hexdigest()}
+            if (bridge := getattr(relay, "shared_bridge", None)) and bridge.matches_pair(item):
+                pair["shared_ingress"] = True
+            pairs.append(pair)
         return pairs
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         _log("Relay access metadata unavailable; revoking all client grants")

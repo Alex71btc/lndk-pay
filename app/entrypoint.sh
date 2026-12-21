@@ -44,4 +44,9 @@ PYTHON
   unset BOLT12_PAY_INITIAL_PASSWORD
 fi
 
-exec uvicorn backend.app:app --host 0.0.0.0 --port 8081 --no-proxy-headers
+# Bound ASGI WebSocket ingress for all launches; configuration can be enabled
+# or withdrawn without restarting the web service. No capability access logs.
+export BOLT12_PAY_SHARED_RELAY_BOUNDED=1
+exec uvicorn backend.app:app --host 0.0.0.0 --port 8081 --no-proxy-headers \
+  --ws websockets --ws-max-size 1048576 --ws-max-queue 1 --ws-per-message-deflate false \
+  --log-level info --no-access-log

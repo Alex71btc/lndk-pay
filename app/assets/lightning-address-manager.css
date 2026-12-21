@@ -171,7 +171,8 @@
 .aliasBadges { display: flex; flex-direction: column; align-items: flex-end; gap: 4px 8px; }
 .managerPage .aliasMeta { margin-top: 5px; font-size: .88rem; line-height: 1.4; overflow-wrap: anywhere; }
 .managerPage .aliasActions { gap: 6px; margin-top: 9px; }
-.managerPage .aliasStatus { padding: 3px 8px; line-height: 1.4; }
+.managerPage .aliasStatus { padding: 0; line-height: 1.4; }
+.managerPage .aliasTop .aliasWallet { justify-self: end; align-self: start; }
 .managerWallet { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; font-weight: 650; font-size: .83rem; color: var(--muted); }
 .managerWallet img { width: 29px; height: 19px; object-fit: contain; }
 .managerWallet[data-backend="lnd"] { color: #cbb3ed; }
@@ -218,7 +219,7 @@
   .managerAddresses:has(.managerCreateActions:not([open])) .managerAddressHint { display: none; }
   .managerAddressFooter { margin-top: 6px; }
   .managerPage .aliasList { margin-top: 10px; }
-  .managerPage .aliasTop { grid-template-columns: minmax(0, 1fr); }
+  .managerPage .aliasTop { grid-template-columns: minmax(0, 1fr) auto; }
   .aliasBadges { flex-flow: row wrap; align-items: center; }
   .aliasBadges .aliasPrivacySwitch { order: 1; margin-inline-start: auto; }
   .setupPrivacy label, .aliasPrivacySwitch { min-height: 44px; }

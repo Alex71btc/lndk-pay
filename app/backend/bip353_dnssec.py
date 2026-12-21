@@ -755,9 +755,11 @@ class UnsignedConfirmations:
             return offer_digest
 
 
-def _worker(address, allow_unsigned=False):
+def _worker(address, allow_unsigned=False, canonical_only=False):
     try:
         names = payment_names(address)
+        if canonical_only:
+            names = names[:1]
         domain = dns.name.from_text(address.lower().split('@')[1] + '.') if allow_unsigned else None
         with _resolver_for_deployment(ROOT_ANCHOR) as resolver:
             candidate = resolve_candidate_with(resolver, names, unsigned_domain=domain)
@@ -769,13 +771,16 @@ def _worker(address, allow_unsigned=False):
     print(json.dumps(result), flush=True)
 
 
-def resolve_candidate(address, *, allow_unsigned=False):
+def resolve_candidate(address, *, allow_unsigned=False, canonical_only=False):
     payment_names(address)  # Reject malformed names before starting a worker.
     if not _SLOTS.acquire(blocking=False):
         raise ResolutionError('unavailable', ERRORS['unavailable'])
     try:
         args = [sys.executable, '-m', 'backend.bip353_dnssec', address]
-        if allow_unsigned is True:
+        if canonical_only is True:
+            args.append('canonical-only')
+            allow_unsigned = False
+        elif allow_unsigned is True:
             args.append('allow-unsigned')
         completed = subprocess.run(
             args, cwd=Path(__file__).resolve().parent.parent,
@@ -803,5 +808,10 @@ def resolve(address):
     return resolve_candidate(address).offer
 
 
+def resolve_publication(address):
+    # Verify the canonical TXT owner only, never the legacy fallback or unsigned exception.
+    return resolve_candidate(address, canonical_only=True).offer
+
+
 if __name__ == '__main__':
-    _worker(sys.argv[1], sys.argv[2:] == ['allow-unsigned'])
+    _worker(sys.argv[1], sys.argv[2:] == ['allow-unsigned'], sys.argv[2:] == ['canonical-only'])

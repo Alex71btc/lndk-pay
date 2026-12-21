@@ -53,10 +53,15 @@ class SetupChanges(SetupInput):
     cloudflare: SetupCloudflare = Field(default_factory=SetupCloudflare)
     address_privacy: SetupAddressPrivacy = Field(default_factory=SetupAddressPrivacy)
     public_wss_url: StrictStr | None = Field(default=None, max_length=300)
+    shared_domain_enabled: StrictBool | None = None
+    relay_use_public_address: StrictBool | None = None
+    confirm_shared_relay_change: StrictBool = False
     confirm_public_address_change: StrictBool = False
 
 
 class SetupPatch(SetupChanges):
+    activate_relay: StrictBool = False
+    relay_own_receipts: StrictBool | None = None
     revision: StrictStr = Field(min_length=64, max_length=64)
     cloudflare_api_token: StrictStr = Field(default="", max_length=4096, repr=False)
 

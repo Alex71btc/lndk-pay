@@ -11,7 +11,7 @@
     "public_listing", "lnurl_wildcard", "show_standard_receiving_qr",
     "show_standard_offer", "show_standard_bip353", "show_standard_lnurl"
   ];
-  const scalars = ["base_domain", "dns_mode", "payment_mode", "cloudflare_zone_id", "public_wss_url"];
+  const scalars = ["base_domain", "dns_mode", "payment_mode", "cloudflare_zone_id", "public_wss_url", "shared_domain_enabled", "relay_use_public_address", "relay_own_receipts"];
   const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const cleanDomain = value => value.trim().toLowerCase().replace(/\.$/, "");
   const normalizeDomain = value => {
@@ -52,7 +52,10 @@
       payment_mode: data.payment_mode || "compatibility",
       cloudflare_zone_id: data.cloudflare?.zone_id || "",
       cloudflare_zone_id_zone: data.cloudflare?.zone_name || data.effective_domains.cloudflare_zone_name || "",
-      public_wss_url: data.public_wss_url || ""
+      public_wss_url: data.public_wss_url || "",
+      shared_domain_enabled: data.shared_domain_enabled === true,
+      relay_use_public_address: data.relay_use_public_address === true,
+      relay_own_receipts: data.relay_own_receipts === true
     };
     for (const key of domains) {
       draft[key] = {
@@ -223,6 +226,64 @@
     else draft[key].source = source;
   }
 
+  function publicHttpsHost(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:" || url.port || url.username || url.password) return "";
+      const host = normalizeDomain(url.hostname);
+      if (!host || ["local", "localhost", "internal", "lan", "home", "onion", "test",
+          "invalid", "example", "localdomain", "alt", "arpa"].includes(host.split(".").pop()) ||
+          !zoneCandidates(host).length) return "";
+      return host;
+    } catch { return ""; }
+  }
+
+  function normalizeBaseInput(value) {
+    return /^https:\/\//i.test(value.trim()) ? publicHttpsHost(value.trim()) : normalizeDomain(value);
+  }
+
+  function applyBrowserDomain(data, initial, draft, locationHref) {
+    if (!(data.domain_first_setup ?? data.relay_first_setup) || !data.guided_defaults || data.setup_backend_required ||
+        initial.base_domain || data.startos_primary_domain || draft.base_domain) return false;
+    const host = publicHttpsHost(locationHref);
+    if (!host) return false;
+    adoptAll(data, draft, host);
+    return true;
+  }
+
+  function sharedRelayCandidate(data, draft) {
+    try {
+      const value = effective(data, draft).lnurl_base_url;
+      const url = new URL(value);
+      if (url.protocol !== "https:" || url.port || url.username || url.password ||
+          url.pathname !== "/" || url.search || url.hash || /[?#]/.test(value)) return "";
+      const host = publicHttpsHost(value);
+      return host ? "wss://" + host + "/relay/ws" : "";
+    } catch { return ""; }
+  }
+
+  function adoptSharedRelay(data, draft) {
+    const candidate = sharedRelayCandidate(data, draft);
+    if (!candidate || !data.shared_domain_supported) return false;
+    draft.public_wss_url = candidate;
+    draft.shared_domain_enabled = true;
+    draft.relay_use_public_address = true;
+    return true;
+  }
+
+  function relayMode(draft) {
+    return draft.shared_domain_enabled ? "shared" : draft.relay_use_public_address ? "custom" : "private";
+  }
+
+  function selectRelayMode(data, draft, mode) {
+    if (mode === "shared") return adoptSharedRelay(data, draft);
+    if (!["custom", "private"].includes(mode)) return false;
+    if (mode === "custom" && draft.public_wss_url === sharedRelayCandidate(data, draft)) draft.public_wss_url = "";
+    draft.shared_domain_enabled = false;
+    draft.relay_use_public_address = mode === "custom";
+    return true; // Keep stored URL for legacy links and delivery settings.
+  }
+
   function changed(initial, draft) {
     return Object.keys(initial).filter(key => {
       const before = initial[key], after = draft[key];
@@ -271,6 +332,7 @@
         if (key === "base_domain" || key === "public_wss_url") patch[key] ||= null;
       }
     }
+    if (draft.shared_domain_enabled && edits.includes("public_wss_url")) patch.shared_domain_enabled = true;
     // Send full addresses when their visible value changes; an untouched
     // placeholder or legacy address is never sent as an empty replacement.
     for (const key of Object.keys(addresses)) {
@@ -329,12 +391,17 @@
             values.cloudflare_zone_id.trim().toLowerCase() === original.cloudflare_zone_id.trim().toLowerCase()))) {
       errors.cloudflare_zone_id = "invalid_zone_id";
     }
+    if (draft.relay_use_public_address && !draft.public_wss_url.trim() && (edits.includes("relay_use_public_address") || edits.includes("public_wss_url"))) errors.public_wss_url = "invalid_wss";
     if (edits.includes("public_wss_url") && draft.public_wss_url.trim()) {
       try {
         const value = draft.public_wss_url.trim();
         const url = new URL(/^[^/:]+\.[^/:]+\/?$/.test(value) ? `wss://${value}` : value);
         if (url.protocol !== "wss:" || url.username || url.password || /[?#\\\s]/.test(value)) throw Error();
       } catch { errors.public_wss_url = "invalid_wss"; }
+    }
+    if (draft.shared_domain_enabled && (edits.includes("shared_domain_enabled") || edits.includes("public_wss_url")) &&
+        (!data.shared_domain_supported || draft.public_wss_url.trim() !== sharedRelayCandidate(data, draft))) {
+      errors.public_wss_url = "wss_rejected";
     }
     return errors;
   }
@@ -354,5 +421,5 @@
   }
 
   globalThis.Bolt12SetupDraft = {domains, addresses, privacy, readServer, effective, suggestions, toggleAddress, editAddress, adoptAll, restoreDomains,
-    selectDomainSource, changed, payload, issues, rebase, normalizeDomain, nip05Impact, zoneCandidates, editZoneId, startosSuggestion, applyStartosDomain};
+    selectDomainSource, changed, payload, issues, rebase, normalizeDomain, nip05Impact, zoneCandidates, editZoneId, startosSuggestion, applyStartosDomain, sharedRelayCandidate, adoptSharedRelay, relayMode, selectRelayMode, normalizeBaseInput, applyBrowserDomain};
 })();

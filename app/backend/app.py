@@ -53,12 +53,13 @@ from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, nwc_history, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
+from backend import shared_relay
 from backend.config import RELAY_OWN_RECEIPTS_KEY
 from backend import zap_notifications
 from backend import ui_password, lnurl_egress, setup_config, cloudflare_zone
 from backend.bitcoin_wallet import MAX_MONEY
 from backend.local_nwc_relay import (
-    KHATRU_REVISION, RELAY_CLIENT_URL_KEY, RELAY_ENABLED_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY,
+    KHATRU_REVISION, RELAY_CLIENT_URL_KEY, RELAY_ENABLED_KEY, RELAY_PUBLIC_URL_KEY, RELAY_USE_PUBLIC_ADDRESS_KEY, RELAY_SHARED_DOMAIN_KEY,
     LocalNwcRelay, MAX_CONNECTIONS_PER_SUBSCRIPTION, prospective_public_url,
 )
 from backend.payment_outcomes import PaymentRejected
@@ -581,6 +582,7 @@ BIP353_DNS_RETRYABLE_ERRORS = (
 
 PUBLIC_BIP353_REPAIR_LOCK = asyncio.Lock()
 ALIAS_BIP353_REPAIR_LOCK = asyncio.Lock()
+PUBLIC_BIP353_VERIFY_LOCK = asyncio.Lock()
 PUBLIC_BIP353_REPAIR_TASK: Optional[asyncio.Task] = None
 PUBLIC_BIP353_REPAIR_JOB: dict[str, Any] = {
     "state": "idle",
@@ -1289,6 +1291,79 @@ def list_offer_history(limit: int = 50):
         item["bip353_aliases"] = list_history_bip353(item["id"])
 
     return items
+
+def _address_offer_references(cfg):
+    """Existing config is the canonical owner; never copy offers to history."""
+    refs = {}
+    def add(offer, backend, address):
+        if not isinstance(offer, str) or not offer.startswith("lno1"):
+            return
+        item = refs.setdefault(offer, {"owners": set(), "addresses": set()})
+        item["owners"].add(backend or lightning_backends.LND_ID)
+        if address:
+            item["addresses"].add(address)
+    domain = get_bip353_base_domain() or get_lnurl_base_domain()
+    for alias, item in (cfg.get("aliases") or {}).items():
+        if isinstance(item, dict):
+            add(item.get("last_offer"), item.get("backend_id"), f"{alias}@{domain}" if domain else alias)
+    for item in cfg.get("bip353_publications") or []:
+        if isinstance(item, dict):
+            name = str(item.get("dns_name") or "")
+            address = name.replace(".user._bitcoin-payment.", "@", 1) if ".user._bitcoin-payment." in name else name
+            add(item.get("offer"), item.get("backend_id"), address)
+    direct = cfg.get("public_standard_offer")
+    if isinstance(direct, dict):
+        add(direct.get("offer"), direct.get("backend_id"), "")
+    return refs
+
+
+def list_manager_offer_history(limit=50):
+    """One read-only view, keeping all address-owned offers out of destructive actions."""
+    cfg = load_config()
+    refs = _address_offer_references(cfg)
+    items = list_offer_history(limit)
+    # Keep older DNS-linked history accessible even outside the ordinary history limit.
+    seen = {item["id"] for item in items}
+    for publication in list_all_history_bip353():
+        history_id = publication["history_id"]
+        if history_id not in seen:
+            row = get_offer_history_item(history_id)
+            if row:
+                items.append({**row, "backend_id": _offer_backend_id(row["offer"]),
+                              "bip353_aliases": list_history_bip353(history_id)})
+                seen.add(history_id)
+    grouped = {}
+    for item in items:
+        offer = item["offer"]
+        if offer not in grouped:
+            grouped[offer] = {**item, "history_ids": [item["id"]],
+                              "bip353_aliases": list(item.get("bip353_aliases") or [])}
+        else:
+            group = grouped[offer]
+            group["history_ids"].append(item["id"])
+            group["bip353_aliases"].extend(item.get("bip353_aliases") or [])
+    for offer, ref in refs.items():
+        owners = ref["owners"]
+        # A conflicting saved binding is not assigned to a guessed wallet.
+        recorded = _offer_backend_candidates(offer, cfg)
+        backend = next(iter(owners)) if len(owners) == 1 and not (recorded - owners) else "unassigned"
+        group = grouped.setdefault(offer, {"id": None, "offer": offer, "label": "", "amount_text": "", "created_at": "",
+                                           "bip353_aliases": [], "history_ids": []})
+        group.update(address_managed=True, managed_addresses=sorted(ref["addresses"]), backend_id=backend)
+    return list(grouped.values())
+
+
+def _clear_unlinked_offer_history():
+    """Clear ordinary history only; keep every address/publication reference and DNS record."""
+    protected = set(_address_offer_references(load_config()))
+    with _db_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("SELECT id, offer FROM offer_history WHERE id NOT IN "
+                            "(SELECT history_id FROM history_bip353)").fetchall()
+        removals = [(row["id"],) for row in rows if row["offer"] not in protected]
+        conn.executemany("DELETE FROM offer_history WHERE id=?", removals)
+    return len(removals)
+
 
 def create_contact(alias: str = "", notes: str = "") -> int:
     now = int(time.time())
@@ -2074,6 +2149,10 @@ class AliasResponse(BaseModel):
     expected_dns_name: Optional[str] = None
     dns_needs_republish: bool = False
     dns_content: Optional[str] = None
+    dns_txt_name: Optional[str] = None
+    dns_txt_content: Optional[str] = None
+    publication_state: Literal["none", "prepared", "published"] = "none"
+    dns_mode: str = "none"
     published: bool = False
     last_offer: Optional[str] = None
     listed: bool = True
@@ -2361,6 +2440,7 @@ app = FastAPI(
     title="LNDK Backend",
     version=APP_VERSION,
 )
+shared_relay.register(app)
 
 _CORS_ORIGIN_LIST = [origin.strip() for origin in CORS_ORIGINS.split(",") if origin.strip()]
 
@@ -4242,6 +4322,17 @@ def _build_alias_response(name: str, alias_data: dict[str, Any], cfg=None) -> di
     expected_dns_name = _alias_dns_name(name) if combined else None
     bip353_domain = get_bip353_base_domain() or get_lnurl_base_domain()
     backend_id = alias_data.get('backend_id', lightning_backends.LND_ID)
+    cfg = load_config() if cfg is None else cfg
+    offer = alias_data.get("last_offer")
+    txt = build_bip353_txt_value(offer) if isinstance(offer, str) and offer.startswith("lno1") else None
+    # published is a historical local preparation flag, not proof of DNS.
+    # A recorded successful Cloudflare publication is evidence only for the
+    # same name/content and currently selected zone. Public verification is separate.
+    zone_id = (cfg.get("cloudflare") or {}).get("zone_id")
+    provider_evidence = bool(txt and expected_dns_name and cfg.get("dns_mode") == "cloudflare"
+        and zone_id and alias_data.get("dns_zone_id") == zone_id
+        and alias_data.get("dns_name") == expected_dns_name
+        and _normalize_dns_txt_record(str(alias_data.get("dns_content") or "")) == _normalize_dns_txt_record(txt))
     lnurl_address = _alias_address(name) if get_lnurl_base_domain() and not privacy_mode_enabled() else None
     return {
         "backend_id": backend_id,
@@ -4262,6 +4353,10 @@ def _build_alias_response(name: str, alias_data: dict[str, Any], cfg=None) -> di
         "dns_needs_republish": bool(alias_data.get("published") and
                                     alias_data.get("dns_name") != expected_dns_name),
         "dns_content": alias_data.get("dns_content"),
+        "dns_txt_name": expected_dns_name if txt and bip353_domain else None,
+        "dns_txt_content": txt,
+        "publication_state": "published" if provider_evidence else "prepared" if txt else "none",
+        "dns_mode": cfg.get("dns_mode", "none"),
         "published": bool(alias_data.get("published", False)),
         "last_offer": alias_data.get("last_offer"),
         "listed": _alias_payment_page_enabled(alias_data),
@@ -4814,6 +4909,21 @@ def _set_public_bip353_runtime_status(
     return result
 
 
+def _provider_dns_error(exc):
+    # The provider wrapper uses HTTP 502 internally; retain a sanitized
+    # upstream status when available, never the API response or credentials.
+    detail = exc.detail if isinstance(exc, HTTPException) else ""
+    if isinstance(detail, str) and re.fullmatch(r"Cloudflare HTTP [1-5][0-9]{2}", detail):
+        return detail
+    if detail == "Cloudflare returned invalid lookup response":
+        return "Cloudflare invalid lookup response"
+    if detail == "Cloudflare config missing: api_token, zone_id or zone_name":
+        return "Cloudflare configuration incomplete"
+    if detail == "Public BOLT12 address must use the configured Cloudflare zone":
+        return "Cloudflare zone does not cover address"
+    return f"HTTP {exc.status_code}" if isinstance(exc, HTTPException) else type(exc).__name__
+
+
 async def _check_public_bip353_record() -> dict[str, Any]:
     cfg = load_config()
     dns_mode = str(cfg.get("dns_mode", "none")).strip().lower()
@@ -4840,13 +4950,13 @@ async def _check_public_bip353_record() -> dict[str, Any]:
         _require_cloudflare_config(cloudflare_config)
     except HTTPException as exc:
         print(
-            f"[BIP353 check] configuration_error (HTTP {exc.status_code})",
+            f"[BIP353 check] configuration_error ({_provider_dns_error(exc)})",
             flush=True,
         )
         return _set_public_bip353_runtime_status(
             "configuration_error",
             address=address,
-            detail=f"HTTP {exc.status_code}",
+            detail=_provider_dns_error(exc),
         )
 
     try:
@@ -4856,7 +4966,7 @@ async def _check_public_bip353_record() -> dict[str, Any]:
         )
     except HTTPException as exc:
         print(
-            f"[BIP353 check] failed (Cloudflare HTTP {exc.status_code}): "
+            f"[BIP353 check] failed ({_provider_dns_error(exc)}): "
             f"{_redacted_bip353_dns_name(dns_name)}",
             flush=True,
         )
@@ -4864,7 +4974,7 @@ async def _check_public_bip353_record() -> dict[str, Any]:
             "error",
             address=address,
             dns_name=dns_name,
-            detail=f"Cloudflare HTTP {exc.status_code}",
+            detail=_provider_dns_error(exc),
         )
     except Exception as exc:
         print(
@@ -5104,13 +5214,17 @@ def _alias_dns_records_revision(records: list[dict[str, Any]]) -> str:
 def _published_bip353_verification_entries(
     cfg: dict[str, Any],
     scope: str,
+    *,
+    alias: Optional[str] = None,
 ) -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
 
     if scope in {"aliases", "all"}:
         aliases = cfg.get("aliases", {}) or {}
+        if alias is not None:
+            aliases = {alias: aliases[alias]} if alias in aliases else {}
         for name, alias_data in sorted(aliases.items()):
-            if not alias_data.get("published"):
+            if not _alias_is_combined(alias_data):
                 continue
 
             alias_name = _normalize_alias_name(str(name))
@@ -5177,7 +5291,7 @@ async def _verify_published_bip353_records(scope: str) -> dict[str, Any]:
             except HTTPException as exc:
                 return dns_name, {
                     "records": [],
-                    "error": f"Cloudflare HTTP {exc.status_code}",
+                    "error": _provider_dns_error(exc),
                 }
             except Exception as exc:
                 return dns_name, {
@@ -5232,6 +5346,7 @@ async def _verify_published_bip353_records(scope: str) -> dict[str, Any]:
                 "name": entry["name"],
                 "address": entry["address"],
                 "dns_name": entry["dns_name"],
+                "expected_offer": entry["expected_offer"],
                 "status": status,
                 "detail": error,
                 "stored_dns_name": entry.get('stored_dns_name', entry['dns_name']),
@@ -5268,6 +5383,77 @@ async def _verify_published_bip353_records(scope: str) -> dict[str, Any]:
         "items": results,
         "revision": _alias_dns_revision(cfg),
     }
+
+
+async def _verify_public_bip353_records(scope: str, *, alias: Optional[str] = None) -> dict[str, Any]:
+    """Strict, provider-independent and read-only; never authorizes repair."""
+    if scope not in {"aliases", "history", "standard", "all"} or (alias is not None and scope != "aliases"):
+        raise HTTPException(400, "Invalid BIP353 verification scope")
+    if alias is not None:
+        alias = _normalize_alias_name(alias)
+    cfg = load_config()
+    entries = _published_bip353_verification_entries(cfg, scope, alias=alias)
+    if alias is not None and (not entries or not entries[0]["expected_offer"].startswith("lno1")):
+        raise HTTPException(404, "Alias has no prepared BIP353 offer")
+    if scope in {"standard", "all"} and cfg.get("public_receiving_backend_id") != privacy_cleanup.UNASSIGNED:
+        address = str(cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS).strip().lower()
+        user, sep, domain = address.partition("@")
+        if sep:
+            name = f"{user}.user._bitcoin-payment.{domain}"
+            previous = next((p for p in reversed(cfg.get("bip353_publications") or [])
+                             if p.get("dns_name") == name), {})
+            entries.append({"source": "standard", "name": user, "address": address,
+                            "dns_name": name, "expected_offer": previous.get("offer") or ""})
+    summary = dict.fromkeys(("checked", "present", "missing", "mismatch", "invalid", "error"), 0)
+    results = []
+    # One diagnostic worker at a time leaves the other resolver slot for payments.
+    # A bounded on-demand batch never queues a long backlog or retries.
+    acquired = not PUBLIC_BIP353_VERIFY_LOCK.locked()
+    if acquired:
+        await PUBLIC_BIP353_VERIFY_LOCK.acquire()
+    deadline = time.monotonic() + 30
+    observations = {}
+    try:
+        for entry in entries:
+            address = entry["address"]
+            expected = entry["expected_offer"]
+            key = (address, entry["dns_name"])
+            if key not in observations:
+                status, resolved, detail = "error", "", "unavailable"
+                try:
+                    canonical = str(bip353_dnssec.payment_names(address)[0]).rstrip(".")
+                    domain = address.rsplit("@", 1)[-1].lower()
+                    if canonical != entry["dns_name"].lower().rstrip("."):
+                        detail = "noncanonical"
+                    elif domain.endswith((".local", ".onion", ".localhost", ".internal")):
+                        detail = "not_public"
+                    elif acquired and time.monotonic() < deadline:
+                        resolved = await asyncio.to_thread(bip353_dnssec.resolve_publication, address)
+                        status, detail = "present", ""
+                    else:
+                        detail = "busy"
+                except bip353_dnssec.ResolutionError as exc:
+                    detail = exc.status
+                    status = ("missing" if detail == "missing" else
+                              "invalid" if detail in {"invalid", "invalid_record", "ambiguous"} else "error")
+                except Exception:
+                    detail = "unavailable"
+                observations[key] = (status, resolved, detail)
+            status, resolved, detail = observations[key]
+            if status == "present" and expected and resolved != expected:
+                status = "mismatch"
+            elif status == "present" and not expected and entry["source"] != "standard":
+                status, detail = "invalid", "no_expected_offer"
+            summary["checked"] += 1
+            summary[status] += 1
+            results.append({**entry, "status": status, "detail": detail,
+                            "expected_known": bool(expected), "needs_update": False,
+                            "repairable": False, "replaceable": False})
+    finally:
+        if acquired:
+            PUBLIC_BIP353_VERIFY_LOCK.release()
+    return {"ok": True, "scope": scope, "source": "public", "status": "completed",
+            "summary": summary, "items": results}
 
 
 @_serialize_offer_publication
@@ -6640,8 +6826,12 @@ def get_setup_config(request: StarletteRequest, response: Response = None):
 def _manager_receiving_addresses(cfg: dict[str, Any], *, include_zaps=False) -> dict[str, Any]:
     """Report the same owner the LNURL callback uses for the standard address."""
     lnurl, _ = _manager_standard_lnurl_binding(cfg, get_public_lnurl_address().strip())
-    if include_zaps and lnurl["available"] and _lnurl_registration_configured(cfg):
-        lnurl["zap_status"] = _zap_activation_status(cfg, _address_username(lnurl["address"]), _zap_activation_signer())
+    if include_zaps and lnurl["address"]:
+        signer = _zap_activation_signer()
+        alias = _address_username(lnurl["address"])
+        lnurl["identity_status"] = _manager_identity_status(cfg, alias, signer)
+        if lnurl["available"] and _lnurl_registration_configured(cfg):
+            lnurl["zap_status"] = lnurl["identity_status"]["zap"]
     return {"bip353_address": get_public_bolt12_address().strip(), "lnurl": lnurl}
 
 
@@ -6675,6 +6865,24 @@ def _zap_activation_status(cfg, alias, signer):
     if not signer or not _zap_public_key(pubkey):
         return "waiting"
     return "on" if _managed_zap_entry(cfg, alias) is not None else "legacy"
+
+
+def _manager_identity_status(cfg, alias, signer):
+    """Authenticated, display-only projection; no public verification or mutation."""
+    identities = _get_identity_map(cfg)
+    entry = identities.get(alias, {})
+    entry = entry if isinstance(entry, dict) else {}
+    environment = NOSTR_NAME_MAP if isinstance(NOSTR_NAME_MAP, dict) else {}
+    _, key = zap_notifications.identity_recipient(identities, environment, alias)
+    associated = bool(_zap_public_key(key))
+    # Match the name-specific NIP-05 resolver, not the Zap enable flag.
+    nip05_key = entry.get("nostr_pubkey")
+    if not nip05_key and entry.get("nip05_use_zap_identity") is True:
+        nip05_key = key
+    nip05 = bool(entry.get("nip05_enabled") and _global_nip05_domain(cfg)
+                 and _zap_public_key(nip05_key))
+    return {"associated": associated, "nip05_configured": nip05,
+            "zap": _zap_activation_status(cfg, alias, signer) if isinstance(NOSTR_NAME_MAP, dict) else "off"}
 
 
 def _zap_configured(cfg, alias):
@@ -6936,14 +7144,17 @@ def _zap_activation_view(cfg, target):
         "wallet": _receiving_wallet_name(owner),
         "revision": _setup_revision(cfg),
         "status": _zap_activation_status(cfg, alias, signer),
+        "identity_status": _manager_identity_status(cfg, alias, signer),
         "zap_enabled": _zap_configured(cfg, alias),
         "signer_ready": bool(signer),
         "nip05_address": f"{alias}@{domain}" if domain else "",
+        "nip05_default": bool(domain and setup_config.startos_public_domain(f"https://{domain}")),
         "nip05_enabled": isinstance(entry, dict) and bool(entry.get("nip05_enabled")),
         "identity": {"alias": source, "npub": _hex_pubkey_to_npub(pubkey),
                      "relays": _identity_relays(identities, source),
                      "relays_editable": _zap_identity_relay_editable(identities, source, pubkey),
                      "relays_inherited": not bool(profile.get("relays"))} if pubkey else None,
+        "new_identity": not pubkey and not removal["present"] and alias not in identities and alias not in NOSTR_NAME_MAP,
         "identity_blocked": not isinstance(entry, dict) or (bool(key or entry.get("zap_identity_alias")) and not pubkey),
         "choices": {} if pubkey else _zap_activation_identities(cfg),
         "removal": removal,
@@ -6999,8 +7210,6 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
     nip05_enabled = payload.nip05_enabled
     if zap_enabled is None and nip05_enabled is None and payload.relays is None:
         raise HTTPException(422, detail={"code": "zap.activation.confirm_required"})
-    if zap_enabled is True and not _zap_activation_signer():
-        raise HTTPException(409, detail={"code": "zap.activation.signer_unavailable"})
     if nip05_enabled is True and not _global_nip05_domain(cfg):
         raise HTTPException(409, detail={"code": "zap.activation.nip05_domain_required"})
 
@@ -7056,6 +7265,13 @@ async def set_zap_activation(payload: ZapActivation, request: StarletteRequest):
         profile = dict(_get_identity_map(updated).get(source, {}))
         profile["relays"] = relays
         _put_identity_entry(updated, source, profile)
+    if zap_enabled is True and not _zap_activation_signer():
+        # Validate the association first. The existing key-store lock ensures
+        # concurrent attempts reuse one signer and never rotate an existing key.
+        try:
+            await _ensure_nostr_server_key_for_nwc(for_zaps=True)
+        except (HTTPException, OSError, RuntimeError, ValueError):
+            raise HTTPException(409, detail={"code": "zap.activation.signer_unavailable"}) from None
     try:
         saved = save_config(updated, expected_config=cfg, strict_setup=True)
     except HTTPException as error:
@@ -7152,8 +7368,14 @@ async def get_public_bip353_repair_status(request: StarletteRequest):
 async def verify_published_bip353_records(
     request: StarletteRequest,
     scope: str = Query(default="all"),
+    source: Literal["provider", "public"] = "provider",
+    alias: Optional[str] = None,
 ):
     require_pay_auth(request)
+    if source == "public":
+        return await _verify_public_bip353_records(scope, alias=alias)
+    if alias is not None:
+        raise HTTPException(400, "Alias selection requires public DNS verification")
     return await _verify_published_bip353_records(scope)
 
 
@@ -7276,6 +7498,7 @@ def _setup_public_fields(cfg, *, authenticated=True):
             "domain_fallbacks": fallbacks,
             "startos_primary_domain": startos_domain or None,
             "startos_domain_prefill": _startos_domain_prefill(cfg, startos_domain),
+            "setup_backend_required": _is_initial_setup_required(cfg),
             "nip05_associations": _setup_nip05_associations(cfg),
             "effective_addresses": {
                 "public_bolt12_address": cfg.get("public_bolt12_address") or PUBLIC_BIP353_ADDRESS,
@@ -7288,6 +7511,7 @@ def _setup_public_fields(cfg, *, authenticated=True):
         "allow_unsigned_bip353": _allow_unsigned_bip353(cfg),
         "public_receiving_backend_id": cfg.get("public_receiving_backend_id", ""),
         "public_wss_url": cfg.get(RELAY_PUBLIC_URL_KEY) if authenticated else None,
+        **(_shared_relay_fields(cfg, getattr(app.state, "local_nwc_relay", None)) if authenticated else {}),
         "previous_bip353_address": _previous_setup_dns_address(cfg) if authenticated else None,
         "public_bolt12_address": cfg.get("public_bolt12_address", ""),
         "public_lnurl_address": cfg.get("public_lnurl_address", ""),
@@ -7491,20 +7715,32 @@ def _apply_setup_changes(cfg, changes, previous, *, legacy=False):
             raise HTTPException(409, detail={"code": "setup.confirm_public_address_change"})
 
 
-async def _commit_setup(previous, cfg, *, authenticated=True):
+async def _commit_setup(previous, cfg, *, authenticated=True, activate_relay=False):
     relay = getattr(app.state, "local_nwc_relay", None)
     wss_changed = cfg.get(RELAY_PUBLIC_URL_KEY) != previous.get(RELAY_PUBLIC_URL_KEY)
-    refresh_relay = relay and (wss_changed or cfg["payment_mode"] != previous["payment_mode"])
+    selection_changed = (cfg.get(RELAY_SHARED_DOMAIN_KEY) != previous.get(RELAY_SHARED_DOMAIN_KEY)
+                         or cfg.get(RELAY_USE_PUBLIC_ADDRESS_KEY) != previous.get(RELAY_USE_PUBLIC_ADDRESS_KEY))
+    receipts_changed = cfg.get(RELAY_OWN_RECEIPTS_KEY) != previous.get(RELAY_OWN_RECEIPTS_KEY)
+    refresh_relay = relay and (activate_relay or wss_changed or selection_changed or receipts_changed or cfg["payment_mode"] != previous["payment_mode"])
     async with app.state.relay_control_lock if refresh_relay else nullcontext():
-        if wss_changed:
+        if wss_changed or (receipts_changed and cfg.get(RELAY_OWN_RECEIPTS_KEY) is True):
             _validate_setup_relay_address(cfg, previous, relay)
         saved = save_config(cfg, expected_config=previous, strict_setup=True)
         if refresh_relay:
             if wss_changed:
                 relay.set_public_wss_url(saved[RELAY_PUBLIC_URL_KEY])
+            if selection_changed:
+                relay.set_shared_domain_selection(saved.get(RELAY_SHARED_DOMAIN_KEY))
+                relay.public_address_selection = saved.get(RELAY_USE_PUBLIC_ADDRESS_KEY)
+            if activate_relay and (not relay.enabled or not relay.supervising):
+                try:
+                    await _activate_saved_relay(relay)
+                except Exception:
+                    return _setup_saved_response(saved, authenticated=authenticated, relay_refresh_pending=True)
             if relay.enabled and relay.status()["state"] == "ready":
                 try:
-                    await asyncio.shield(relay.refresh_access())
+                    if not await asyncio.shield(relay.refresh_access()):
+                        return _setup_saved_response(saved, authenticated=authenticated, relay_refresh_pending=True)
                 except Exception:
                     # Configuration is already durably committed.
                     return _setup_saved_response(saved, authenticated=authenticated, relay_refresh_pending=True)
@@ -7546,8 +7782,32 @@ async def patch_setup_config(payload: setup_config.SetupPatch, request: Starlett
     if "public_wss_url" in changes:
         with setup_config.field_error("public_wss_url"):
             cfg[RELAY_PUBLIC_URL_KEY] = _normalize_setup_relay_address(changes["public_wss_url"])
+    if changes.get("shared_domain_enabled") is not None:
+        cfg[RELAY_SHARED_DOMAIN_KEY] = changes["shared_domain_enabled"]
+    if changes.get("relay_use_public_address") is not None:
+        cfg[RELAY_USE_PUBLIC_ADDRESS_KEY] = changes["relay_use_public_address"]
+    _validate_shared_relay_change(cfg, previous, getattr(app.state, "local_nwc_relay", None),
+        explicit=changes.get("shared_domain_enabled") is not None,
+        confirmed=changes.get("confirm_shared_relay_change") is True)
+    if payload.relay_own_receipts is not None:
+        if payload.relay_own_receipts and previous.get(RELAY_OWN_RECEIPTS_KEY) is not True:
+            if not payload.confirm_shared_relay_change:
+                raise HTTPException(409, detail={"code": "relay.confirm_shared_change"})
+            if zap_notifications.private_mode(cfg):
+                raise HTTPException(422, detail={"code": "relay.address_invalid"})
+            try:
+                _validate_relay_public_address(getattr(app.state, "local_nwc_relay", None),
+                    cfg.get(RELAY_PUBLIC_URL_KEY), required=True)
+            except ValueError:
+                raise HTTPException(422, detail={"code": "relay.address_invalid"}) from None
+        cfg[RELAY_OWN_RECEIPTS_KEY] = payload.relay_own_receipts
+    if payload.activate_relay:
+        _validate_relay_activation(cfg, getattr(app.state, "local_nwc_relay", None),
+                                   explicit=changes.get("relay_use_public_address") is not None,
+                                   confirmed=payload.confirm_shared_relay_change)
+        cfg[RELAY_ENABLED_KEY] = True
     try:
-        return await _commit_setup(previous, cfg)
+        return await _commit_setup(previous, cfg, activate_relay=payload.activate_relay)
     except HTTPException as error:
         if error.status_code == 409 and error.detail == "Configuration changed. Reload Setup before saving.":
             raise HTTPException(409, detail={"code": "setup.revision_conflict"}) from None
@@ -7690,7 +7950,7 @@ async def set_setup_config(payload: dict, request: StarletteRequest):
     try:
         # New inherited fields and WSS writes are available only in the
         # authenticated PATCH, including on an unconfigured installation.
-        protected = {"base_domain", "domain_sources", "nip05_domain", "public_wss_url", "address_privacy"}
+        protected = {"base_domain", "domain_sources", "nip05_domain", "public_wss_url", "address_privacy", "shared_domain_enabled", "relay_use_public_address", "confirm_shared_relay_change"}
         if protected.intersection(changes):
             raise ValueError()
         typed = setup_config.SetupChanges.model_validate(changes)
@@ -8453,11 +8713,13 @@ def list_aliases(request: StarletteRequest):
     aliases = cfg.get("aliases", {}) or {}
 
     items = [_build_alias_response(name, alias_data, cfg) for name, alias_data in sorted(aliases.items())]
-    if any(item["lnurl_available"] for item in items) and _lnurl_registration_configured(cfg):
+    if items:
         signer = _zap_activation_signer()
+        registered = _lnurl_registration_configured(cfg)
         for item in items:
-            if item["lnurl_available"]:
-                item["zap_status"] = _zap_activation_status(cfg, item["name"], signer)
+            item["identity_status"] = _manager_identity_status(cfg, item["name"], signer)
+            if item["lnurl_available"] and registered:
+                item["zap_status"] = item["identity_status"]["zap"]
     return JSONResponse({
         "items": items,
         "address_privacy": _address_privacy(cfg),
@@ -10312,7 +10574,9 @@ async def app_shell(request: StarletteRequest):
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="frontend/public/index.html not found")
 
-    return _admin_page_response(index_file, request, manager=True)
+    relay = getattr(app.state, "local_nwc_relay", None)
+    return _admin_page_response(index_file, request, manager=True,
+                                relay_origin=relay.public_probe_origin() if relay else None)
 
 
 @app.get("/pay")
@@ -13749,18 +14013,112 @@ async def api_admin_relay_probe_confirm(payload: RelayProbeResult, request: Star
 
 
 class RelayClientAddressRequest(BaseModel):
+    activate_relay: StrictBool = False
     client_url: str | None = Field(default=None, max_length=128)
     public_wss_url: str | None = Field(default=None, max_length=300)
     use_public_address: StrictBool | None = None
+    shared_domain_enabled: StrictBool | None = None
+    confirm_shared_relay_change: StrictBool = False
     own_receipts: StrictBool | None = None
     notifications: Literal["external", "both", "integrated", "disabled"] | None = None
     revision: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+def _shared_relay_candidate(cfg):
+    # The HTTPS web endpoint, not the DNS/BIP353 or NIP-05 domain, is the
+    # candidate. Never infer public exposure from a request/Host header.
+    host = setup_config.startos_public_domain(get_lnurl_base_url(cfg))
+    return f"wss://{host}{shared_relay.BASE}" if host else None
+
+
+def _relay_first_setup_empty():
+    try:
+        if load_connection_metadata():
+            return False
+        with closing(sqlite3.connect(Path(DB_PATH).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
+            return not any(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                           for table in ("offer_history", "history_bip353", "tx_history", "backend_objects"))
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return False
+
+
+def _validate_relay_activation(cfg, relay, *, explicit, confirmed):
+    if not confirmed:
+        raise HTTPException(409, detail={"code": "relay.confirm_shared_change"})
+    if not explicit or relay is None or not relay.client_port:
+        raise HTTPException(422, detail={"code": "relay.address_invalid"})
+    if cfg.get(RELAY_USE_PUBLIC_ADDRESS_KEY) is True:
+        try:
+            _validate_relay_public_address(relay, cfg.get(RELAY_PUBLIC_URL_KEY), required=True)
+        except ValueError:
+            raise HTTPException(422, detail={"code": "relay.address_invalid"}) from None
+
+
+async def _activate_saved_relay(relay):
+    # Caller holds the relay control lock and has durably saved explicit consent.
+    relay.enabled = True
+    if not relay.supervising:
+        _start_local_nwc_relay(relay)
+    await sync_local_nwc_runtime(relay)
+
+
+def _shared_relay_fields(cfg, relay):
+    # The first-domain suggestion must also work if the relay is unavailable.
+    # No previously configured relay mode, domain, account activity or legacy
+    # identity is eligible for automatic defaults.
+    first_domain = bool(
+            cfg.get("dns_mode") == "none" and "public_standard_offer" not in cfg
+            and not any(_saved_cloudflare_config(cfg).values())
+            and RELAY_ENABLED_KEY not in cfg
+            and not any(key in cfg for key in (RELAY_PUBLIC_URL_KEY, RELAY_SHARED_DOMAIN_KEY,
+                RELAY_USE_PUBLIC_ADDRESS_KEY, RELAY_CLIENT_URL_KEY, RELAY_OWN_RECEIPTS_KEY))
+            and (cfg.get("lightning_backend") or {}).get("lifecycle_version") == backend_config.BACKEND_LIFECYCLE_VERSION
+            and not any(cfg.get(k) for k in ("pending_zaps", "retired_payment_aliases", "setup_domains"))
+            and isinstance(cfg.get("nostr") or {}, dict) and not (cfg.get("nostr") or {}).get("name_map")
+            and not (NOSTR_NAME_MAP or LNURL_ALIAS_MAP)
+            and (_setup_pristine(cfg, _setup_domain_values(cfg)) or
+                 _startos_domain_prefill(cfg, setup_config.startos_public_domain(os.getenv("BOLT12_PAY_STARTOS_PRIMARY_URL", ""))))
+            and _relay_first_setup_empty())
+    return {
+        "domain_first_setup": first_domain,
+        "shared_domain_enabled": cfg.get(RELAY_SHARED_DOMAIN_KEY) is True,
+        "shared_domain_candidate": _shared_relay_candidate(cfg),
+        "shared_domain_supported": bool(relay and relay.shared_bridge.supported()),
+        "relay_use_public_address": bool(relay.use_public_address if relay else cfg.get(RELAY_USE_PUBLIC_ADDRESS_KEY)),
+        "relay_public_verified": bool(relay and relay.public_verified),
+        "relay_enabled": bool(relay and relay.enabled),
+        "relay_state": relay.status()["state"] if relay else "unavailable",
+        "relay_own_receipts": cfg.get(RELAY_OWN_RECEIPTS_KEY) is True,
+        "relay_first_setup": bool(first_domain and relay and not relay.enabled),
+    }
+
+
+def _validate_shared_relay_change(cfg, previous, relay, *, explicit, confirmed):
+    old = previous.get(RELAY_SHARED_DOMAIN_KEY) is True
+    enabled = cfg.get(RELAY_SHARED_DOMAIN_KEY) is True
+    address_changed = cfg.get(RELAY_PUBLIC_URL_KEY) != previous.get(RELAY_PUBLIC_URL_KEY)
+    changed = old != enabled or (enabled and address_changed)
+    if changed:
+        if not explicit or not confirmed:
+            raise HTTPException(409, detail={"code": "relay.confirm_shared_change"})
+        if enabled and (not relay or not relay.shared_bridge.supported()
+                or not shared_relay.configured_origin(cfg.get(RELAY_PUBLIC_URL_KEY))
+                or cfg.get(RELAY_PUBLIC_URL_KEY) != _shared_relay_candidate(cfg)):
+            raise HTTPException(422, detail={"field": "public_wss_url", "code": "relay.shared_invalid"})
+    # A preference change must not write an unusable address. Consent is
+    # independent of new-NWC selection, so turning that off keeps marked pairs.
+    if cfg.get(RELAY_USE_PUBLIC_ADDRESS_KEY) is True and previous.get(RELAY_USE_PUBLIC_ADDRESS_KEY) is not True:
+        try:
+            _validate_relay_public_address(relay, cfg.get(RELAY_PUBLIC_URL_KEY), required=True)
+        except ValueError:
+            raise HTTPException(422, detail={"field": "public_wss_url", "code": "relay.address_invalid"}) from None
 
 
 def _relay_manager_addresses(relay, request):
     addresses = {**relay.addresses(), "effective_client_url": _relay_address_for_request(relay, request)}
     cfg = load_config()
     addresses["revision"] = _setup_revision(cfg)
+    addresses.update(_shared_relay_fields(cfg, relay))
     mode = zap_notifications.policy(cfg)["mode"]
     if mode != "external":
         addresses["notifications"] = mode
@@ -13791,8 +14149,8 @@ def _validate_relay_public_address(relay, public, *, required):
 
 
 def _validate_setup_relay_address(cfg, previous, relay):
-    public = cfg[RELAY_PUBLIC_URL_KEY]
-    selection = previous.get(RELAY_USE_PUBLIC_ADDRESS_KEY)
+    public = cfg.get(RELAY_PUBLIC_URL_KEY)
+    selection = cfg.get(RELAY_USE_PUBLIC_ADDRESS_KEY)
     override = previous.get(RELAY_CLIENT_URL_KEY)
     # Legacy selection can depend on equality with the old public URL.
     # Preserve that decision by requiring the Relay Manager for such a change.
@@ -13800,9 +14158,9 @@ def _validate_setup_relay_address(cfg, previous, relay):
         matches = lambda value: bool(value and override.rstrip("/") == value.rstrip("/"))
         if matches(public) != matches(previous.get(RELAY_PUBLIC_URL_KEY)):
             raise HTTPException(409, "Change this legacy public selection in the Relay Manager.")
-    required = (selection is True or previous.get(RELAY_OWN_RECEIPTS_KEY) is True
+    required = (selection is True or cfg.get(RELAY_OWN_RECEIPTS_KEY) is True
                 or zap_notifications.policy(previous)["mode"] in zap_notifications.LOCAL_MODES
-                or bool(relay and relay.use_public_address))
+                or bool(selection is None and relay and relay.use_public_address))
     try:
         _validate_relay_public_address(relay, public, required=required)
     except ValueError:
@@ -13836,6 +14194,8 @@ async def _control_local_nwc_relay(enabled: bool | None):
         else:
             _save_local_relay_fields({RELAY_ENABLED_KEY: enabled})
             relay.enabled = enabled
+            if not enabled:
+                relay.shared_bridge.invalidate()
             if enabled and not relay.supervising:
                 _start_local_nwc_relay(relay)
             await sync_local_nwc_runtime(relay)
@@ -13880,6 +14240,8 @@ async def api_admin_relay_address(payload: RelayClientAddressRequest, request: S
             raise HTTPException(422, "Invalid relay address or public WSS selection.") from None
 
         changes = {RELAY_PUBLIC_URL_KEY: public, RELAY_USE_PUBLIC_ADDRESS_KEY: use_public}
+        if payload.shared_domain_enabled is not None:
+            changes[RELAY_SHARED_DOMAIN_KEY] = payload.shared_domain_enabled
         if use_public is None:
             changes[RELAY_CLIENT_URL_KEY] = override
         if payload.own_receipts is not None:
@@ -13890,6 +14252,16 @@ async def api_admin_relay_address(payload: RelayClientAddressRequest, request: S
                 {"mode": mode} if mode not in zap_notifications.LOCAL_MODES
                 else {"mode": mode, "epoch": previous.get("epoch") or secrets.token_hex(32)}
             )
+        if (payload.shared_domain_enabled is not None or payload.activate_relay) and payload.revision is None:
+            # New consent-bearing updates must not bypass the existing revision
+            # guard. Legacy clients without the new field remain compatible.
+            raise HTTPException(409, detail={"code": "setup.revision_conflict"})
+        _validate_shared_relay_change({**previous_config, **changes}, previous_config, relay,
+            explicit=payload.shared_domain_enabled is not None, confirmed=payload.confirm_shared_relay_change)
+        if payload.activate_relay:
+            _validate_relay_activation({**previous_config, **changes}, relay, explicit=use_public is not None,
+                                       confirmed=payload.confirm_shared_relay_change)
+            changes[RELAY_ENABLED_KEY] = True
         try:
             if any(previous_config.get(key) != value or key not in previous_config
                    for key, value in changes.items()):
@@ -13899,10 +14271,24 @@ async def api_admin_relay_address(payload: RelayClientAddressRequest, request: S
         if use_public is None:
             relay.client_url_override = override
         relay.set_public_wss_url(public)
+        if payload.shared_domain_enabled is not None:
+            relay.set_shared_domain_selection(payload.shared_domain_enabled)
         relay.public_address_selection = use_public
+        if relay.shared_bridge.origin and not relay.shared_bridge.configured():
+            relay.shared_bridge.invalidate()
+        pending = False
+        if payload.activate_relay and (not relay.enabled or not relay.supervising):
+            try:
+                await _activate_saved_relay(relay)
+            except Exception:
+                pending = True
         if relay.enabled and relay.status()["state"] == "ready":
-            await asyncio.shield(relay.refresh_access())
-        return JSONResponse(_relay_manager_addresses(relay, request), headers=_no_store_headers())
+            try:
+                pending = not await asyncio.shield(relay.refresh_access()) or pending
+            except Exception:
+                # The settings are already persisted; do not claim a live policy update.
+                pending = True
+        return JSONResponse({**_relay_manager_addresses(relay, request), **({"relay_refresh_pending": True} if pending else {})}, headers=_no_store_headers())
 
 
 @app.on_event("shutdown")
@@ -14662,7 +15048,7 @@ async def api_delete_contact(
 @app.get("/api/history")
 def api_get_offer_history(request: StarletteRequest, limit: int = 50):
     require_pay_auth(request)
-    return {"items": list_offer_history(limit)}
+    return {"items": list_manager_offer_history(limit)}
 
 
 @app.post("/api/history")
@@ -14829,9 +15215,12 @@ async def api_delete_offer_history_item(item_id: str, request: StarletteRequest,
 @app.delete("/api/history")
 @_serialize_offer_publication
 async def api_clear_offer_history(request: StarletteRequest, delete_dns: bool = True,
-                                  confirm_legacy_dns: str = ""):
+                                  confirm_legacy_dns: str = "", unpublished_only: bool = True):
     require_pay_auth(request)
     _require_csrf(request)
+    if unpublished_only:
+        _assert_no_pending_privacy_cleanup()
+        return {"ok": True, "cleared": _clear_unlinked_offer_history(), "deleted_bip353": 0, "dns_deleted": []}
     count, results = await _delete_history_publications(delete_dns=delete_dns,
                                                         confirm_legacy_dns=confirm_legacy_dns)
     return {"ok": True, "deleted_bip353": count, "dns_deleted": results}
@@ -15885,6 +16274,9 @@ def _store_nwc_pair(payload, wallet_service_pubkey, relay_url, *, relay=None):
     cfg = load_config()
     backend_id = lightning_backends.nwc_creation_backend(
         cfg, payload.backend_id, lnd_configured=_lnd_is_configured())
+    shared_ingress = bool(relay and relay.shared_bridge.issue_for(relay_url))
+    if relay and relay.shared_bridge.origin == relay_url and not shared_ingress:
+        raise HTTPException(409, "relay.nwc_address_unavailable")
     return create_nwc_connection(
         backend_id=backend_id,
         wallet_service_pubkey=wallet_service_pubkey,
@@ -15893,6 +16285,7 @@ def _store_nwc_pair(payload, wallet_service_pubkey, relay_url, *, relay=None):
         integrated_relay=relay is not None,
         relay_runtime_url=relay.url if relay else None,
         secured_relay=relay is not None and not relay.legacy_loopback,
+        shared_relay_ingress=shared_ingress,
         allow_get_info=payload.allow_get_info,
         allow_get_balance=payload.allow_get_balance,
         allow_pay_invoice=payload.allow_pay_invoice,

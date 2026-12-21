@@ -395,7 +395,9 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.connections_path.read_bytes(), previous)
         addresses = result.json()
         self.assertEqual(len(addresses.pop('revision')), 64)
-        self.assertEqual(local_nwc_relay.LocalNwcRelay(config.load_config()).addresses(), addresses)
+        restored = local_nwc_relay.LocalNwcRelay(config.load_config())
+        self.assertEqual({key: addresses[key] for key in restored.addresses()}, restored.addresses())
+        self.assertFalse(addresses["shared_domain_enabled"])
         self.assertEqual((await self.client.put(setting, json={"client_url": "ws://example:18475"})).status_code, 422)
         self.assertEqual((await self.client.put(setting, json={"public_wss_url": "ws://example"})).status_code, 422)
 
@@ -809,6 +811,10 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('id="relayPreferredAddress"', page)
         self.assertEqual(page.count('id="relayPublicAddress"'), 1)
         self.assertIn('id="relayEffectiveAddress"', page)
+        self.assertIn('id="relaySharedEnabled" type="checkbox"', page)
+        self.assertIn('id="relayAccessMode"', page)
+        self.assertIn('id="relaySharedCandidate" hidden', page)
+        self.assertIn('id="relayPublicStatus" role="status" hidden', page)
 
     def test_pairing_path_cannot_be_saved_as_relay_base(self):
         capability = "ab" * 32
@@ -916,3 +922,79 @@ class RelayManagerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             external.cancel()
             await asyncio.gather(external, return_exceptions=True)
+
+    async def test_shared_domain_manager_consent_and_private_preference(self):
+        config.save_config({"lnurl_base_url": "https://pay.example.com", config.RELAY_ENABLED_KEY: False})
+        self.relay.shared_bridge.bounded = True
+        private = [{"id": "synthetic", "relay_url": "wss://private.example.com/", "client_secret": "fixture-only"}]
+        self.connections_path.write_text(json.dumps(private))
+        before = self.connections_path.read_bytes()
+        endpoint = "/api/admin/relay/address"
+        payload = {"public_wss_url": "wss://pay.example.com/relay/ws", "shared_domain_enabled": True,
+                   "use_public_address": True, "own_receipts": False, "notifications": "external"}
+        missing_revision = await self.client.put(endpoint, json={**payload, "confirm_shared_relay_change": True})
+        self.assertEqual(missing_revision.status_code, 409)
+        payload["revision"] = backend._setup_revision(config.load_config())
+        denied = await self.client.put(endpoint, json=payload)
+        self.assertEqual(denied.status_code, 409)
+        self.assertFalse(config.load_config().get(config.RELAY_SHARED_DOMAIN_KEY))
+        accepted = await self.client.put(endpoint, json={**payload, "confirm_shared_relay_change": True})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertTrue(accepted.json()["shared_domain_enabled"])
+        self.assertFalse(accepted.json()["public_verified"])
+        self.assertTrue(self.relay.shared_bridge.configured())
+        # Private selection for new pairs does not revoke the explicitly enabled shared ingress.
+        changed = await self.client.put(endpoint, json={"public_wss_url": payload["public_wss_url"], "use_public_address": False})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertTrue(self.relay.shared_bridge.configured())
+        self.assertFalse(self.relay.use_public_address)
+        self.assertEqual(self.connections_path.read_bytes(), before)
+        self.assertFalse(config.load_config().get(config.RELAY_OWN_RECEIPTS_KEY))
+        self.assertEqual(backend.zap_notifications.policy(config.load_config())["mode"], "external")
+        with patch.object(backend, "_start_local_nwc_relay") as start, patch.object(backend, "sync_local_nwc_runtime", AsyncMock()):
+            private_mode = await self.client.put(endpoint, json={
+                "revision": backend._setup_revision(config.load_config()), "public_wss_url": payload["public_wss_url"],
+                "use_public_address": False, "shared_domain_enabled": False, "activate_relay": True,
+                "confirm_shared_relay_change": True})
+            self.assertEqual(private_mode.status_code, 200, private_mode.text)
+            self.assertTrue(config.load_config()[config.RELAY_ENABLED_KEY])
+            self.assertFalse(self.relay.shared_bridge.configured())
+            self.assertEqual(self.connections_path.read_bytes(), before)
+            start.assert_called_once_with(self.relay)
+
+    async def test_one_click_activation_is_explicit_atomic_and_preserves_policy(self):
+        from starlette.requests import Request
+        from fastapi import HTTPException
+        config.save_config({"lnurl_base_url": "https://pay.example.com", config.RELAY_ENABLED_KEY: False,
+                            config.RELAY_PUBLIC_URL_KEY: "wss://old.example.com/",
+                            config.RELAY_OWN_RECEIPTS_KEY: True,
+                            config.RELAY_NOTIFICATIONS_KEY: {"mode": "both", "epoch": "a" * 64}})
+        self.relay.shared_bridge.bounded = True
+        self.connections_path.write_text(json.dumps([{"id": "existing", "relay_url": "wss://private.example.com/"}]))
+        before = self.connections_path.read_bytes()
+        self.relay.set_public_wss_url("wss://old.example.com/")
+        req = Request({"type":"http","scheme":"https","headers":[],"client":("127.0.0.1",1),
+                       "server":("localhost",443),"path":"/api/admin/relay/address"})
+        body = dict(public_wss_url="wss://pay.example.com/relay/ws", shared_domain_enabled=True,
+                    use_public_address=True, activate_relay=True, revision=backend._setup_revision(config.load_config()))
+        with patch.object(backend, "require_pay_auth"), patch.object(backend, "_start_local_nwc_relay") as start,                 patch.object(backend, "sync_local_nwc_runtime", AsyncMock()) as sync:
+            with self.assertRaises(HTTPException) as err:
+                await backend.api_admin_relay_address(backend.RelayClientAddressRequest(**body), req)
+            self.assertEqual(err.exception.status_code, 409)
+            start.assert_not_called()
+            self.assertFalse(config.load_config()[config.RELAY_ENABLED_KEY])
+            result = await backend.api_admin_relay_address(backend.RelayClientAddressRequest(
+                **body, confirm_shared_relay_change=True), req)
+            self.assertEqual(result.status_code, 200)
+            self.assertTrue(config.load_config()[config.RELAY_ENABLED_KEY])
+            start.assert_called_once_with(self.relay)
+            sync.assert_awaited_once_with(self.relay)
+            self.assertFalse(self.relay.public_verified)
+            self.assertIsNone(self.relay.preferred_client_url)
+            self.assertTrue(config.load_config()[config.RELAY_OWN_RECEIPTS_KEY])
+            self.assertEqual(config.load_config()[config.RELAY_NOTIFICATIONS_KEY], {"mode": "both", "epoch": "a"*64})
+            self.assertEqual(self.connections_path.read_bytes(), before)
+            with self.assertRaises(HTTPException) as stale:
+                await backend.api_admin_relay_address(backend.RelayClientAddressRequest(
+                    **body, confirm_shared_relay_change=True), req)
+            self.assertEqual(stale.exception.status_code, 409)

@@ -599,3 +599,111 @@ class UnifiedSetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adopted.status_code, 200, adopted.text)
         self.assertEqual(adopted.json()["effective_domains"]["lnurl_base_url"], "https://proxy.example.net")
         self.assertEqual(adopted.json()["public_lnurl_address"], "tips@receive.example.com")
+
+    async def test_shared_domain_consent_candidate_and_preservation(self):
+        with patch.dict(backend.os.environ, {"BOLT12_PAY_SHARED_RELAY_BOUNDED": "1"}):
+            config.save_config({"lnurl_base_url": "https://pay.example.com", "lnurl_base_domain": "pay.example.com",
+                                backend.RELAY_PUBLIC_URL_KEY: "wss://custom.example.com/relay",
+                                backend.RELAY_USE_PUBLIC_ADDRESS_KEY: False, backend.RELAY_ENABLED_KEY: False,
+                                "nwc_fixture": {"paired": True}})
+            await self.login()
+            relay = self.enterContext(patch.object(backend.app.state, "local_nwc_relay",
+                backend.LocalNwcRelay(config.load_config(), lambda: []), create=True))
+            self.enterContext(patch.object(backend.app.state, "relay_control_lock", asyncio.Lock(), create=True))
+            initial = await self.view()
+            self.assertEqual(initial["shared_domain_candidate"], "wss://pay.example.com/relay/ws")
+            self.assertFalse(initial["shared_domain_enabled"])
+            self.assertFalse(initial["relay_public_verified"])
+            self.assertEqual(initial["public_wss_url"], "wss://custom.example.com/relay")
+            candidate = initial["shared_domain_candidate"]
+            request = {"public_wss_url": candidate, "shared_domain_enabled": True, "relay_use_public_address": True}
+            rejected = await self.change(**request)
+            self.assertEqual(rejected.status_code, 409)
+            self.assertFalse(config.load_config().get(backend.RELAY_SHARED_DOMAIN_KEY))
+            self.assertEqual(config.load_config()[backend.RELAY_PUBLIC_URL_KEY], initial["public_wss_url"])
+            rejected = await self.change(**{**request, "public_wss_url": "wss://wrong.example.com/relay/ws"}, confirm_shared_relay_change=True)
+            self.assertEqual(rejected.status_code, 422)
+            saved = await self.change(**request, confirm_shared_relay_change=True)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(saved.json()["shared_domain_enabled"])
+            self.assertFalse(saved.json()["relay_public_verified"])
+            self.assertTrue(relay.shared_bridge.configured())
+            self.assertFalse(relay.enabled)
+            self.assertIsNone(relay.preferred_client_url)
+            # Domain changes never silently adopt another relay URL.
+            changed = await self.change(lnurl_base_url="https://new.example.com", confirm_public_address_change=True)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.json()["shared_domain_candidate"], "wss://new.example.com/relay/ws")
+            self.assertEqual(relay.public_wss_url, candidate)
+            self.assertEqual(config.load_config()["nwc_fixture"], {"paired": True})
+            disabled = await self.change(shared_domain_enabled=False, confirm_shared_relay_change=True)
+            self.assertEqual(disabled.status_code, 200, disabled.text)
+            self.assertFalse(relay.shared_bridge.configured())
+            self.assertEqual(relay.public_wss_url, candidate)
+            with patch.object(backend, "_start_local_nwc_relay") as start, patch.object(backend, "sync_local_nwc_runtime", AsyncMock()):
+                private = await self.change(shared_domain_enabled=False, relay_use_public_address=False,
+                    activate_relay=True, confirm_shared_relay_change=True)
+                self.assertEqual(private.status_code, 200, private.text)
+                self.assertTrue(config.load_config()[backend.RELAY_ENABLED_KEY])
+                self.assertFalse(relay.use_public_address)
+                self.assertEqual(relay.public_wss_url, candidate)
+                start.assert_called_once_with(relay)
+
+    def test_setup_relay_status_projection(self):
+        from unittest.mock import Mock
+        relay = Mock(enabled=True, public_verified=False, use_public_address=False)
+        relay.status.return_value = {"state": "ready"}
+        cfg = {"dns_mode": "manual"}
+        result = backend._shared_relay_fields(cfg, relay)
+        self.assertEqual(result["relay_state"], "ready")
+        self.assertFalse(result["relay_public_verified"])
+        relay.status.return_value = {"state": "restarting"}
+        self.assertEqual(backend._shared_relay_fields(cfg, relay)["relay_state"], "restarting")
+        self.assertEqual(backend._shared_relay_fields(cfg, None)["relay_state"], "unavailable")
+
+    async def test_one_click_setup_activation_and_first_setup_guard(self):
+        from starlette.requests import Request
+        config.initialize_backend_lifecycle(self.root / "no-default-file.json")
+        with patch.dict(backend.os.environ, {"BOLT12_PAY_SHARED_RELAY_BOUNDED": "1"}),                 patch.object(backend, "load_connection_metadata", return_value=[]),                 patch.multiple(backend, NOSTR_NAME_MAP={}, LNURL_ALIAS_MAP={}):
+            relay = self.enterContext(patch.object(backend.app.state, "local_nwc_relay",
+                backend.LocalNwcRelay(config.load_config(), lambda: []), create=True))
+            self.enterContext(patch.object(backend.app.state, "relay_control_lock", asyncio.Lock(), create=True))
+            fresh = config.load_config()
+            self.assertTrue(backend._shared_relay_fields(fresh, relay)["relay_first_setup"])
+            self.assertEqual(fresh[config.RELAY_NOTIFICATIONS_KEY], {"mode": "disabled"})
+            self.assertTrue(backend._setup_public_fields(fresh)["setup_backend_required"])
+            # Password and backend are configured before the first domain save.
+            config.initialize_ui_password("synthetic-wp1e1d-password")
+            fresh = config.load_config()
+            self.assertTrue(backend._shared_relay_fields(fresh, relay)["relay_first_setup"])
+            fresh["lightning_backend"].update(active="phoenixd-fixture", phoenixd={"id":"phoenixd-fixture"})
+            config.save_config(fresh)
+            fresh = config.load_config()
+            self.assertFalse(backend._setup_public_fields(fresh)["setup_backend_required"])
+            self.assertTrue(backend._shared_relay_fields(fresh, relay)["relay_first_setup"])
+            self.assertFalse(backend._shared_relay_fields({**fresh, config.RELAY_ENABLED_KEY:False}, relay)["relay_first_setup"])
+            req = Request({"type":"http","scheme":"https","headers":[],"client":("127.0.0.1",1),
+                           "server":("localhost",443),"path":"/api/setup/config"})
+            fields = dict(revision=backend._setup_revision(fresh), base_domain="pay.example.com",
+                domain_sources=dict.fromkeys(backend.setup_config.DOMAIN_FIELDS, "inherited"),
+                public_wss_url="wss://pay.example.com/relay/ws", shared_domain_enabled=True,
+                relay_use_public_address=True, activate_relay=True, relay_own_receipts=True,
+                dns_mode="cloudflare", cloudflare={"zone_id":"fixture-id"}, cloudflare_api_token="synthetic-token")
+            with patch.object(backend,"require_pay_auth"), patch.object(backend,"_require_csrf"),                     patch.object(backend,"_assert_no_pending_privacy_cleanup"),                     patch.object(backend,"_start_local_nwc_relay") as start,                     patch.object(backend,"sync_local_nwc_runtime", AsyncMock()):
+                with self.assertRaises(HTTPException):
+                    await backend.patch_setup_config(backend.setup_config.SetupPatch(**fields),req)
+                start.assert_not_called()
+                result = await backend.patch_setup_config(backend.setup_config.SetupPatch(
+                    **fields, confirm_shared_relay_change=True),req)
+                self.assertEqual(result.status_code,200)
+                start.assert_called_once_with(relay)
+                stored = config.load_config()
+                self.assertTrue(stored[config.RELAY_ENABLED_KEY])
+                self.assertTrue(stored[config.RELAY_OWN_RECEIPTS_KEY])
+                self.assertEqual(stored["cloudflare"]["zone_name"], "example.com")
+                self.assertEqual(stored["cloudflare"]["zone_id"], "fixture-id")
+                self.assertEqual(stored["cloudflare"]["api_token"], "synthetic-token")
+                self.assertNotIn("synthetic-token", result.body.decode())
+                self.assertEqual(stored[config.RELAY_NOTIFICATIONS_KEY], {"mode":"disabled"})
+                self.assertFalse(relay.public_verified)
+                self.assertIsNone(relay.preferred_client_url)

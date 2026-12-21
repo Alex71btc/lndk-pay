@@ -1,4 +1,5 @@
 """The manager keeps standalone LNURL and combined BIP353 actions distinct."""
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -11,17 +12,18 @@ class ConsoleAliasAddressTests(unittest.TestCase):
         script = r'''
 const assert = require('node:assert/strict');
 const node = () => ({children:[],dataset:{},style:{},classList:{add(){}},nodes:{},
-  querySelector(key){return this.nodes[key] ||= node();},
+  querySelector(key){if (!this.nodes[key]) {this.nodes[key] = node(); if (key.includes('dnsResult')) this.nodes[key].hidden = true;} return this.nodes[key];},
   querySelectorAll(){return [];},
   get lastElementChild(){return this.nodes.label ||= node();},
   appendChild(child){this.children.push(child);}, append(child){this.appendChild(child);},
   prepend(child){this.children.unshift(child);},
   replaceChildren(...children){this.children=children;},
   addEventListener(name, callback){this[name]=callback;}});
-const document={createElement:node,getElementById:node};
-const window={__t:key=>key,applyTranslations(){}};
+global.document={createElement:node,getElementById:node};
+require('./assets/zap-activation.js');
+const window=global.window={__t:key=>key,applyTranslations(){}};
 const aliasList=node(), copied=[], qr=[];
-const setLabel=(element,key)=>{element.key=key;};
+const setLabel=(element,key,params)=>{element.key=key;element.params=params;};
 const setValueOrLabel=(element,value)=>{element.textContent=value;};
 const shortenMiddle=x=>x;
 const aliasPublicUrl=name=>'https://startos.example.com/alias/'+name;
@@ -32,11 +34,11 @@ const renderWalletBadge=(element,wallet)=>{element.wallet=wallet;};
 renderAliasList([{name:'alice',address:'alice@startos.example.com',
   bip353_address:'alice@example.com',lnurl_address:'alice@startos.example.com',
   backend_id:'lnd-default',
-  published:true,dns_name:'alice.user._bitcoin-payment.example.com',description:'Combined'},
+  identity_status:{associated:true,nip05_configured:true,zap:'off'},published:true,publication_state:'published',dns_mode:'cloudflare',dns_name:'alice.user._bitcoin-payment.example.com',description:'Combined'},
  {name:'bob',address:'bob@startos.example.com',bip353_address:null,
-  lnurl_address:'bob@startos.example.com',backend_id:'phoenixd-example',published:false,description:'<img src=x onerror=alert(1)>'},
- {name:'shared',bip353_address:'shared@example.com',lnurl_address:'shared@example.com',published:true},
- {name:'paused',bip353_address:'paused@example.com',lnurl_address:'paused@example.com',lnurl_available:false,published:true},
+  lnurl_address:'bob@startos.example.com',backend_id:'phoenixd-example',identity_status:{associated:true,nip05_configured:false,zap:'on'},published:false,description:'<img src=x onerror=alert(1)>'},
+ {name:'shared',bip353_address:'shared@example.com',lnurl_address:'shared@example.com',published:true,publication_state:'prepared',dns_mode:'none',last_offer:'lno1abc',expected_dns_name:'shared.user._bitcoin-payment.example.com',dns_txt_name:'shared.user._bitcoin-payment.example.com',dns_txt_content:'bitcoin:?lno=lno1abc'},
+ {name:'paused',bip353_address:'paused@example.com',lnurl_address:'paused@example.com',lnurl_available:false,published:true,publication_state:'published'},
  {name:'draft'}]);
 const [combined, standalone, shared, paused, draft]=aliasList.children;
 assert.equal(combined.querySelector('[data-field="primary"]').textContent,'alice@startos.example.com');
@@ -46,14 +48,26 @@ assert.equal(standalone.querySelector('[data-row="bip353"]').hidden,true);
 assert.equal(standalone.querySelector('[data-field="description"]').textContent,'<img src=x onerror=alert(1)>');
 assert.equal(combined.querySelector('.aliasWallet').wallet,'LND');
 assert.equal(standalone.querySelector('.aliasWallet').wallet,'Phoenixd');
-assert.equal(standalone.querySelector('.aliasProtocol').key,'manager.lnurl_label');
 assert.equal(shared.querySelector('[data-field="primary"]').textContent,'shared@example.com');
 assert.equal(shared.querySelector('[data-row="bip353"]').hidden,true);
-assert.equal(shared.querySelector('.aliasProtocol').hidden,true);
-assert.equal(shared.querySelector('.aliasStatus').key,'list.published');
+assert.equal(shared.querySelector('.aliasStatus').key,'list.bip353_prepared');
+assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'warning');
+assert.equal(shared.querySelector('.aliasLnurlStatus').key,'manager.dot_lnurl');
+assert.equal(shared.querySelector('.aliasLnurlStatus').dataset.tone,'positive');
+assert.deepEqual(combined.querySelector('.aliasIdentityStates').children.map(x=>x.dataset.i18nTitle), ['manager.status_identity','manager.status_nip05','zap.activation.state_off']);
+assert.deepEqual(standalone.querySelector('.aliasIdentityStates').children.map(x=>x.dataset.i18nTitle), ['manager.status_identity','manager.status_nip05_off','zap.activation.state_on']);
+assert.equal(combined.querySelector('.aliasIdentityStates').children[1].dataset.tone, 'positive');
 assert.equal(paused.querySelector('[data-row="bip353"]').hidden,true);
-assert.equal(paused.querySelector('.aliasProtocol').key,'list.bip353_address');
 assert.equal(paused.querySelector('.aliasStatus').key,'list.bip353_published');
+assert.equal(paused.querySelector('.aliasLnurlStatus').dataset.tone,'neutral');
+const evidence = {source:'alias',name:'shared',address:'shared@example.com',dns_name:'shared.user._bitcoin-payment.example.com',expected_offer:'lno1abc',status:'present'};
+applyAliasDnsEvidence({source:'public',items:[{...evidence,expected_offer:'lno1stale'}]});
+assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'warning');
+applyAliasDnsEvidence({source:'public',items:[evidence]});
+assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'positive');
+applyAliasDnsEvidence({source:'public',items:[{...evidence,status:'mismatch'}]});
+assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'warning');
+assert.equal(shared.querySelector('[data-field="txt"]').textContent,'bitcoin:?lno=lno1abc');
 assert.equal(draft.querySelector('[data-field="primary"]').hidden,true);
 assert.equal(draft.querySelector('[data-field="name"]').textContent,'draft');
 combined.querySelector('[data-field="primary"]').click();
@@ -79,9 +93,82 @@ assert.deepEqual(copied,['alice@startos.example.com','alice@example.com','shared
   'alice@startos.example.com','alice@example.com','bob@startos.example.com','shared@example.com','shared@example.com']);
 assert.deepEqual(qr,[['alice@startos.example.com','lnurl_address'],['alice@example.com','bip353_address'],
   ['bob@startos.example.com','lnurl_address'],['shared@example.com','lnurl_address'],['shared@example.com','bip353_address']]);
+
+// Both controls use one read-only, scoped request; result and status stay in sync.
+(async () => {
+  const state=renderAliasList.dnsNodes.get('shared');
+  const top=state.primaryCheck, more=state.moreCheck, calls=[];
+  assert.equal(top.key,'bip353.public.check');
+  assert.equal(top.hidden,false);
+  assert.equal(more.hidden,false);
+  assert.equal(renderAliasList.dnsNodes.get('bob').primaryCheck,undefined);
+  assert.equal(renderAliasList.dnsNodes.get('draft').primaryCheck,undefined);
+  assert.equal(shared.querySelector('[data-field="dnsResult"]').hidden,true);
+  shared.querySelector('[data-field="dns"]').click();
+  shared.querySelector('[data-field="txt"]').click();
+  assert.deepEqual(copied.slice(-2),['shared.user._bitcoin-payment.example.com','bitcoin:?lno=lno1abc']);
+  let pending;
+  global.fetch=(url,options)=>{calls.push([url,options]);return new Promise(resolve=>{pending=resolve;});};
+  global.readJsonOrThrow=async response=>response.data;
+  const reply=(status, detail='')=>({ok:true,data:{source:'public',items:[{...evidence,status,detail}]}});
+  const olderBatch=captureAliasDnsChecks();
+  const first=top.click();
+  assert.equal(top.disabled,true);
+  assert.equal(more.disabled,true);
+  await more.click();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][0],'/api/bip353/verify-published?scope=aliases&source=public&alias=shared');
+  assert.equal(calls[0][1].method,undefined);
+  assert.equal(calls[0][1].cache,'no-store');
+  assert.equal(state.outputs[0].key,'bip353.verify.checking');
+  pending(reply('present'));
+  await first;
+  assert.equal(top.hidden,true);
+  assert.equal(more.hidden,false);
+  assert.equal(state.status.dataset.tone,'positive');
+  assert.equal(state.outputs[0].key,'bip353.public.present');
+  assert.equal(state.outputs[1].key,'bip353.public.present');
+  // A central response begun before the individual check cannot overwrite it.
+  applyAliasDnsEvidence({source:'public',items:[{...evidence,status:'error',detail:'busy'}]},null,olderBatch);
+  assert.equal(state.status.dataset.tone,'positive');
+  assert.equal(top.disabled,false);
+  const retry=more.click();
+  pending(reply('mismatch')); await retry;
+  assert.equal(top.hidden,false);
+  assert.equal(state.status.dataset.tone,'warning');
+  assert.equal(state.outputs[0].key,'bip353.public.mismatch');
+  const unavailable=top.click();
+  pending(reply('error','bogus')); await unavailable;
+  assert.equal(state.outputs[1].key,'bip353.public.error');
+  assert.equal(state.outputs[1].params.detail,'bogus');
+  const stale=more.click();
+  renderAliasList([{name:'shared',bip353_address:'shared@example.com',publication_state:'prepared',
+    last_offer:'lno1new',expected_dns_name:evidence.dns_name,dns_txt_name:evidence.dns_name,dns_txt_content:'new'}]);
+  const replacement=renderAliasList.dnsNodes.get('shared');
+  pending(reply('present')); await stale;
+  assert.equal(replacement.status.dataset.tone,'warning');
+  assert.equal(replacement.outputs[0].hidden,true);
+  const failed=replacement.primaryCheck.click();
+  pending({ok:false,data:{detail:'unavailable'}}); await failed;
+  assert.equal(replacement.outputs[0].key,'bip353.verify.failed');
+  assert.equal(replacement.primaryCheck.disabled,false);
+})().catch(error=>{console.error(error);process.exitCode=1;});
 '''
-        result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, timeout=10)
+        result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, timeout=10, cwd=Path(__file__).resolve().parents[1])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_setup_status_dots_and_distinct_standard_dns_label(self):
+        app = Path(__file__).resolve().parents[1]
+        html = (app / 'frontend/public/index.html').read_text()
+        self.assertIn(':is(.aliasItem, .standardReceiveRow, .setupRelayCard) .managerStatus {', html)
+        self.assertRegex(html, r'\.setupRelayCard\) \.managerStatus \{\s*border:0;')
+        self.assertIn('id="setupCheckDnsBtn" data-i18n="bip353.public.check_standard"', html)
+        self.assertIn('id="verifyAliasDnsBtn" type="button" data-i18n="bip353.public.check"', html)
+        self.assertIn('scope=standard&source=public', (app / 'assets/setup-ui.js').read_text())
+        for lang in ('en', 'de', 'es', 'fr', 'pl'):
+            catalog = json.loads((app / 'i18n/console' / f'{lang}.json').read_text())
+            self.assertTrue(catalog['bip353.public.check_standard'])
+            self.assertNotEqual(catalog['bip353.public.check_standard'], catalog['bip353.public.check'])
 
     def test_all_manager_writes_send_the_csrf_header(self):
         html = (Path(__file__).resolve().parents[1] / 'frontend/public/index.html').read_text()

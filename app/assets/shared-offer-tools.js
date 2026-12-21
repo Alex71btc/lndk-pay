@@ -244,11 +244,12 @@
 
       for (const item of data.items) {
         const presentation = bip353VerificationPresentation(item.status);
+        if (data.source === "public") presentation.key = "bip353.public." + item.status;
         const row = document.createElement("div");
         row.className = "dnsVerificationItem";
 
         const statusLine = document.createElement("div");
-        statusLine.textContent = `${presentation.icon} ${item.address || item.name} — ${t(presentation.key)}`;
+        statusLine.textContent = `${presentation.icon} ${item.address || item.name} — ${t(presentation.key, {detail: item.detail || "—"})}`;
         row.appendChild(statusLine);
 
         const dnsName = document.createElement("div");
@@ -267,7 +268,7 @@
 
       try {
         const response = await fetch(
-          "/api/bip353/verify-published?scope=history",
+          "/api/bip353/verify-published?scope=history&source=public",
           {
             cache: "no-store",
             credentials: "same-origin",
@@ -297,7 +298,7 @@
       } finally {
         verifyHistoryDnsBtn.disabled = false;
         if (verifyHistoryDnsLabel) {
-          setUiText(verifyHistoryDnsLabel, "history.verify.button");
+          setUiText(verifyHistoryDnsLabel, "bip353.public.check");
         }
       }
     }
@@ -351,9 +352,9 @@
           ? t("history.amountless")
           : minimum ? t("history.minimum", {amount: minimum[1]}) : storedAmount;
 
-        meta.textContent = `${createdAt ? formatHistoryDate(createdAt) : item.timeText || ""} · ${amountText}${item.label ? " · " + item.label : ""}`;
-        const backend = item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND';
-        meta.textContent += ' · ' + t('history.original_backend', {backend});
+        meta.textContent = [createdAt ? formatHistoryDate(createdAt) : item.timeText, amountText, item.label].filter(Boolean).join(" · ");
+        const backend = item.backend_id === 'unassigned' ? null : item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : 'LND';
+        meta.textContent += (meta.textContent ? ' · ' : '') + (backend ? t('history.original_backend', {backend}) : t('history.unknown_backend'));
         const backendIcon = document.createElement("img");
         backendIcon.className = "historyBackendIcon";
         backendIcon.src = `/assets/backend-icons/${backend === 'Phoenixd' ? 'phoenixd' : 'lnd'}.svg?v=5`;
@@ -361,7 +362,7 @@
         backendIcon.width = backend === 'Phoenixd' ? 18 : 28;
         backendIcon.height = 16;
         backendIcon.onerror = () => { backendIcon.hidden = true; };
-        meta.prepend(backendIcon);
+        if (backend) meta.prepend(backendIcon);
         const offer = document.createElement("div");
         offer.className = "mono copyable";
         offer.title = t("hint.tap_copy");
@@ -372,15 +373,30 @@
         });
 
         const bip353Box = document.createElement("div");
+        if (item.address_managed) {
+          const note = document.createElement("div");
+          note.className = "historyMeta";
+          note.textContent = t("history.address_managed");
+          bip353Box.appendChild(note);
+          for (const address of item.managed_addresses || []) {
+            const row = document.createElement("div");
+            row.className = "mono copyable";
+            row.textContent = address;
+            row.addEventListener("click", () => copyText(address, t("toast.address_copied")));
+            bip353Box.appendChild(row);
+          }
+        }
 
-        if (item.bip353_aliases?.length) {
+        const independentPublications = (item.bip353_aliases || []).filter(alias =>
+          !item.address_managed || !item.managed_addresses?.includes(alias.address));
+        if (independentPublications.length) {
           const title = document.createElement("div");
           title.className = "historyMeta";
           title.style.marginTop = "8px";
           title.textContent = t("history.bip353_address");
           bip353Box.appendChild(title);
 
-          for (const alias of item.bip353_aliases) {
+          for (const alias of independentPublications) {
             const row = document.createElement("div");
             row.style.marginTop = "4px";
 
@@ -506,6 +522,10 @@
             showErrorDetail(errorToMessage(error), error.liquidity);
           }
         });
+        // The Lightning Address Manager is the only owner of these offers.
+        // Duplicate legacy history rows have no unambiguous single delete target.
+        const managed = item.address_managed || !item.id || (item.history_ids?.length > 1);
+        publishBtn.hidden = delBtn.hidden = Boolean(managed);
         actions.append(usePayBtn, useQrBtn, copyBtn, publishBtn, delBtn);
         wrap.append(meta, offer, bip353Box, actions);
         historyList.appendChild(wrap);
@@ -516,9 +536,13 @@
       .getElementById("clearHistoryBtn")
       ?.addEventListener("click", async () => {
         try {
-          if (!await deleteHistoryRequest("/api/history")) return;
+          if (!confirm(t("history.clear_unlinked_confirm"))) return;
+          const response = await fetch("/api/history?unpublished_only=true&delete_dns=false", {
+            method: "DELETE", headers: {"X-CSRF-Token": getCookie("csrf_token")},
+          });
+          await readJsonOrThrow(response);
           await renderHistory();
-          setStatus(t("toast.history_cleared"));
+          setStatus(t("history.clear_unlinked_done"));
         } catch (error) {
           showErrorDetail(errorToMessage(error), error.liquidity);
         }

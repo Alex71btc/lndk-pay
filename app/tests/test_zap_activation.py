@@ -154,11 +154,11 @@ class ZapActivationTests(unittest.IsolatedAsyncioTestCase):
         names = (await self.client.get("/.well-known/nostr.json", params={"name": "wallet"})).json()["names"]
         self.assertEqual(names, {"wallet": NEW_PROFILE})
 
-    async def test_signer_initialization_requires_separate_confirmed_action(self):
+    async def test_signer_created_only_on_valid_zap_save_and_reused(self):
         self.signer.return_value = ""
-        draft = await self.preview("environment")
+        draft = await self.preview("tip")
+        self.assertTrue(draft["new_identity"])
         self.assertFalse(draft["signer_ready"])
-        self.assertEqual(draft["identity"]["npub"], owner._hex_pubkey_to_npub(PROFILE))
         before = self.file.read_bytes()
 
         async def initialize(*, for_zaps):
@@ -167,17 +167,35 @@ class ZapActivationTests(unittest.IsolatedAsyncioTestCase):
             return SIGNER
 
         with patch.object(owner, "_ensure_nostr_server_key_for_nwc", AsyncMock(side_effect=initialize)) as key:
-            self.assertEqual((await self.change(draft)).status_code, 409)
-            self.assertEqual((await self.change(draft, action="initialize_signer", confirmed=False)).status_code, 422)
+            self.assertEqual((await self.change(draft, action="save", zap_enabled=True,
+                nostr_pubkey="invalid")).status_code, 422)
+            self.assertEqual((await self.change(draft, action="save", zap_enabled=True,
+                identity_alias="legacy", confirmed=False)).status_code, 422)
             key.assert_not_called()
-            initialized = await self.change(draft, action="initialize_signer")
-            self.assertEqual(initialized.status_code, 200, initialized.text)
-            self.assertTrue(initialized.json()["signer_ready"])
             self.assertEqual(self.file.read_bytes(), before)
+            result = await self.change(draft, action="save", zap_enabled=True,
+                                       nip05_enabled=True, identity_alias="legacy")
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(result.json()["signer_ready"])
+            self.assertFalse(result.json()["new_identity"])
+            self.assertTrue(result.json()["nip05_enabled"])
             key.assert_awaited_once()
-        result = await self.change(initialized.json())
-        self.assertEqual(result.status_code, 200, result.text)
-        self.assertNotIn("nostr_pubkey", config.load_config()["identity_map"]["environment"])
+            again = await self.change(result.json(), action="save", zap_enabled=True)
+            self.assertEqual(again.status_code, 200, again.text)
+            key.assert_awaited_once()
+        self.assertNotIn("nostr_pubkey", config.load_config()["identity_map"]["tip"])
+
+    async def test_automatic_signer_failure_leaves_identity_unchanged(self):
+        self.signer.return_value = ""
+        draft = await self.preview("tip")
+        before = self.file.read_bytes()
+        with patch.object(owner, "_ensure_nostr_server_key_for_nwc",
+                          AsyncMock(side_effect=HTTPException(503, "locked"))):
+            result = await self.change(draft, action="save", zap_enabled=True,
+                                       nip05_enabled=True, identity_alias="legacy")
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(result.json()["detail"]["code"], "zap.activation.signer_unavailable")
+        self.assertEqual(self.file.read_bytes(), before)
 
     async def test_zap_signer_creation_preserves_pending_receipts(self):
         self.signer.return_value = ""
@@ -241,21 +259,75 @@ class ZapActivationTests(unittest.IsolatedAsyncioTestCase):
         self.signer.return_value = ""
         draft = await self.preview("tip")
         before = self.file.read_bytes()
-        failed = await self.change(draft, action="save", zap_enabled=True, nip05_enabled=True, nostr_pubkey=NEW_PROFILE)
-        self.assertEqual(failed.status_code, 409)
-        self.assertEqual(self.file.read_bytes(), before)
-        result = await self.change(draft, action="save", nip05_enabled=True, nostr_pubkey=NEW_PROFILE)
-        self.assertEqual(result.status_code, 200, result.text)
-        self.assertFalse(result.json()["zap_enabled"])
-        self.assertTrue(result.json()["nip05_enabled"])
-        self.signer.return_value = SIGNER
-        metadata = (await self.client.get("/.well-known/lnurlp/tip")).json()
-        self.assertFalse(metadata["allowsNostr"])
-        result = await self.change(result.json(), action="save", zap_enabled=True)
-        self.assertTrue(result.json()["nip05_enabled"])
-        result = await self.change(result.json(), action="save", zap_enabled=False)
-        self.assertFalse(result.json()["zap_enabled"])
-        self.assertTrue(result.json()["nip05_enabled"])
+        original = config.load_config()
+
+        # Missing signer no longer implies failure: WP1e.1d initializes it
+        # on explicit Zap activation. Simulate an actual unavailable store
+        # rather than depending on real key files or previous tests.
+        with patch.object(owner, "_ensure_nostr_server_key_for_nwc",
+                          AsyncMock(side_effect=HTTPException(503, "locked"))) as bootstrap:
+            failed = await self.change(draft, action="save", zap_enabled=True,
+                                       nip05_enabled=True, nostr_pubkey=NEW_PROFILE)
+            self.assertEqual(failed.status_code, 409)
+            self.assertEqual(failed.json()["detail"]["code"], "zap.activation.signer_unavailable")
+            bootstrap.assert_awaited_once_with(for_zaps=True)
+            self.assertEqual(self.file.read_bytes(), before)
+
+            bootstrap.reset_mock()
+            result = await self.change(draft, action="save", nip05_enabled=True, nostr_pubkey=NEW_PROFILE)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertFalse(result.json()["zap_enabled"])
+            self.assertFalse(result.json()["signer_ready"])
+            self.assertTrue(result.json()["nip05_enabled"])
+            bootstrap.assert_not_awaited()
+            identity = config.load_config()["identity_map"]["tip"]
+            self.assertIs(identity["zap_managed"], True)
+            self.assertIs(identity["zap_enabled"], False)
+            self.assertIs(identity["nip05_enabled"], True)
+            self.assertEqual(identity["nostr_pubkey"], NEW_PROFILE)
+            names = (await self.client.get("/.well-known/nostr.json", params={"name": "tip"})).json()["names"]
+            self.assertEqual(names, {"tip": NEW_PROFILE})
+            metadata = (await self.client.get("/.well-known/lnurlp/tip")).json()
+            self.assertFalse(metadata["allowsNostr"])
+            # Even a signer later becoming available for another feature
+            # must not turn a NIP-05-only alias into a Zap recipient.
+            self.signer.return_value = SIGNER
+            metadata = (await self.client.get("/.well-known/lnurlp/tip")).json()
+            self.assertFalse(metadata["allowsNostr"])
+            self.signer.return_value = ""
+
+            async def initialize(*, for_zaps):
+                self.assertTrue(for_zaps)
+                self.signer.return_value = SIGNER
+                return SIGNER
+
+            # Explicitly enabling Zaps later bootstraps the signer once and
+            # preserves the NIP-05 identity. Disabling Zaps preserves both.
+            bootstrap.side_effect = initialize
+            result = await self.change(result.json(), action="save", zap_enabled=True)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(result.json()["signer_ready"])
+            self.assertTrue(result.json()["zap_enabled"])
+            self.assertTrue(result.json()["nip05_enabled"])
+            bootstrap.assert_awaited_once_with(for_zaps=True)
+            metadata = (await self.client.get("/.well-known/lnurlp/tip")).json()
+            self.assertTrue(metadata["allowsNostr"])
+            result = await self.change(result.json(), action="save", zap_enabled=False)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertFalse(result.json()["zap_enabled"])
+            self.assertTrue(result.json()["signer_ready"])
+            self.assertTrue(result.json()["nip05_enabled"])
+            bootstrap.assert_awaited_once_with(for_zaps=True)
+            metadata = (await self.client.get("/.well-known/lnurlp/tip")).json()
+            self.assertFalse(metadata["allowsNostr"])
+            names = (await self.client.get("/.well-known/nostr.json", params={"name": "tip"})).json()["names"]
+            self.assertEqual(names, {"tip": NEW_PROFILE})
+        after = config.load_config()
+        self.assertEqual(after["identity_map"]["tip"], identity)
+        self.assertEqual({k: v for k, v in after["identity_map"].items() if k != "tip"},
+                         original["identity_map"])
+        for key in ("aliases", "lightning_backend", "public_receiving_backend_id"):
+            self.assertEqual(after[key], original[key])
 
     async def test_legacy_requires_configured_recipient_and_enabled_zaps(self):
         entries = (await self.client.get("/api/alias")).json()["items"]
@@ -559,6 +631,21 @@ class RemoveIdentityTransactionTests(unittest.IsolatedAsyncioTestCase):
             },
         })
 
+    def test_manager_identity_status_independent_and_read_only(self):
+        cfg = config.load_config()
+        original = self.file.read_bytes()
+        cfg["identity_map"]["tip"]["zap_enabled"] = False
+        self.assertEqual(owner._manager_identity_status(cfg, "tip", ""), {
+            "associated": True, "nip05_configured": True, "zap": "off"})
+        cfg["identity_map"]["tip"]["zap_enabled"] = True
+        cfg["identity_map"]["tip"]["nip05_enabled"] = False
+        self.assertEqual(owner._manager_identity_status(cfg, "tip", SIGNER), {
+            "associated": True, "nip05_configured": False, "zap": "on"})
+        self.assertEqual(owner._manager_identity_status(cfg, "tip", "")["zap"], "waiting")
+        self.assertEqual(owner._manager_identity_status(cfg, "unknown", SIGNER), {
+            "associated": False, "nip05_configured": False, "zap": "off"})
+        self.assertEqual(self.file.read_bytes(), original)
+
     def payload(self, alias):
         return owner.ZapActivation(action="remove", confirmed=True, address=f"{alias}@{DOMAIN}",
                                    revision=owner._setup_revision(config.load_config()))
@@ -569,6 +656,71 @@ class RemoveIdentityTransactionTests(unittest.IsolatedAsyncioTestCase):
             await owner._remove_zap_identity(payload)
         self.assertEqual(error.exception.detail["code"], "zap.activation." + expected)
         self.assertEqual(self.file.read_bytes(), before)
+
+    async def test_one_save_signer_and_nip05_only_without_signer(self):
+        from starlette.requests import Request
+        request = Request({"type":"http","headers":[],"client":("127.0.0.1",1)})
+        before = config.load_config()
+        public = owner.coincurve.PrivateKey(b"\x34" * 32).public_key_xonly.format().hex()
+        def payload(**options):
+            return owner.ZapActivation(action="save", confirmed=True, address=f"wallet@{DOMAIN}",
+                                       revision=owner._setup_revision(config.load_config()), **options)
+        with (patch.object(owner, "require_pay_auth"), patch.object(owner, "_require_csrf"),
+              patch.object(owner, "_assert_no_pending_privacy_cleanup"),
+              patch.object(owner, "_refresh_nostr_identity_access", AsyncMock()),
+              patch.object(owner, "_nostr_server_pubkey_hex", return_value="") as signer,
+              patch.object(owner, "_ensure_nostr_server_key_for_nwc", AsyncMock()) as create):
+            create.side_effect = HTTPException(503, "locked")
+            original = self.file.read_bytes()
+            # Same initial request as the release test: both features requested
+            # and signer unavailable. No association may be written on failure.
+            with self.assertRaises(HTTPException) as error:
+                await owner.set_zap_activation(payload(nip05_enabled=True, zap_enabled=True,
+                                                       nostr_pubkey=public), request)
+            self.assertEqual(error.exception.status_code, 409)
+            self.assertEqual(error.exception.detail["code"], "zap.activation.signer_unavailable")
+            create.assert_awaited_once_with(for_zaps=True)
+            self.assertEqual(self.file.read_bytes(), original)
+            create.reset_mock()
+            # Omission of zap_enabled must disable legacy fallback on a new
+            # NIP-05-only association even while signer bootstrap is unavailable.
+            result = await owner.set_zap_activation(payload(nip05_enabled=True, nostr_pubkey=public), request)
+            self.assertEqual(result.status_code, 200)
+            create.assert_not_awaited()
+            state = json.loads(result.body)
+            self.assertFalse(state["signer_ready"])
+            self.assertFalse(state["zap_enabled"])
+            self.assertTrue(state["nip05_enabled"])
+            stored = config.load_config()["identity_map"]["wallet"]
+            self.assertIs(stored["zap_managed"], True)
+            self.assertIs(stored["zap_enabled"], False)
+            self.assertEqual(stored["nostr_pubkey"], public)
+            # Explicit false also must not invoke signer provisioning.
+            result = await owner.set_zap_activation(payload(nip05_enabled=True, zap_enabled=False), request)
+            self.assertEqual(result.status_code, 200)
+            create.assert_not_awaited()
+            saved = self.file.read_bytes()
+            create.side_effect = HTTPException(503, "locked")
+            with self.assertRaises(HTTPException) as error:
+                await owner.set_zap_activation(payload(zap_enabled=True), request)
+            self.assertEqual(error.exception.detail["code"], "zap.activation.signer_unavailable")
+            self.assertEqual(self.file.read_bytes(), saved)
+            async def generate(*, for_zaps):
+                self.assertTrue(for_zaps)
+                signer.return_value = SIGNER
+                return SIGNER
+            create.reset_mock()
+            create.side_effect = generate
+            result = await owner.set_zap_activation(payload(zap_enabled=True), request)
+            self.assertTrue(json.loads(result.body)["signer_ready"])
+            await owner.set_zap_activation(payload(zap_enabled=True), request)
+            create.assert_awaited_once()
+        after = config.load_config()
+        for key in ("aliases", "lightning_backend", "public_receiving_backend_id"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual({k:v for k,v in after["identity_map"].items() if k != "wallet"}, before["identity_map"])
+        self.assertEqual(self.nwc_file.read_bytes(), b"synthetic NWC identity URI permissions budget")
+        self.assertEqual(self.history_file.read_bytes(), b"synthetic payment history")
 
     def test_abandoned_alias_domains_are_ignored_and_not_accepted_by_api(self):
         from pydantic import ValidationError

@@ -151,11 +151,11 @@ class HistoryDnsDeleteTests(unittest.IsolatedAsyncioTestCase):
         self.delete_dns.side_effect = [{'deleted_record_ids': ['first'], 'retained_bolt12': False},
                                        httpx.ReadTimeout('fixture')]
         with self.assertRaises(HTTPException):
-            await owner.api_clear_offer_history(None)
+            await owner.api_clear_offer_history(None, unpublished_only=False)
         self.assertEqual(self.snapshot(), before)
         self.delete_dns.side_effect = None
         self.delete_dns.return_value = {'deleted_record_ids': [], 'retained_bolt12': False}
-        self.assertEqual((await owner.api_clear_offer_history(None))['deleted_bip353'], 2)
+        self.assertEqual((await owner.api_clear_offer_history(None, unpublished_only=False))['deleted_bip353'], 2)
         self.assertEqual(self.snapshot(), ([], []))
 
     async def test_bulk_preflight_checks_every_zone_before_remote_delete(self):
@@ -166,7 +166,7 @@ class HistoryDnsDeleteTests(unittest.IsolatedAsyncioTestCase):
             conn.commit()
         before = self.snapshot()
         with self.assertRaises(HTTPException):
-            await owner.api_clear_offer_history(None)
+            await owner.api_clear_offer_history(None, unpublished_only=False)
         self.delete_dns.assert_not_awaited()
         self.assertEqual(self.snapshot(), before)
 
@@ -177,7 +177,7 @@ class HistoryDnsDeleteTests(unittest.IsolatedAsyncioTestCase):
             return {'deleted_record_ids': ['mine'], 'retained_bolt12': False}
         self.delete_dns.side_effect = remote
         with self.assertRaises(HTTPException) as raised:
-            await owner.api_clear_offer_history(None)
+            await owner.api_clear_offer_history(None, unpublished_only=False)
         self.assertEqual(raised.exception.status_code, 409)
         self.assertEqual([r['id'] for r in self.snapshot()[1]], ['one', 'two'])
 
@@ -203,10 +203,10 @@ class HistoryDnsDeleteTests(unittest.IsolatedAsyncioTestCase):
         self.bind()
         self.cfg['dns_mode'] = 'manual'
         with self.assertRaises(HTTPException):
-            await owner.api_clear_offer_history(None)
+            await owner.api_clear_offer_history(None, unpublished_only=False)
         self.delete_dns.assert_not_awaited()
         self.assertEqual(len(self.snapshot()[0]), 1)
-        await owner.api_clear_offer_history(None, delete_dns=False)
+        await owner.api_clear_offer_history(None, delete_dns=False, unpublished_only=False)
         self.assertEqual(self.snapshot(), ([], []))
 
     def prepare_publish(self):

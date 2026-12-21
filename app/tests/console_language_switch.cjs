@@ -13,7 +13,7 @@ function element(attrs = {}) {
     if (name.startsWith("data-")) dataset[dataKey(name)] = value;
   }
   return {
-    attrs, dataset, value: attrs.value || "", textContent: "", handlers: {}, children: [],
+    attrs, dataset, type: attrs.type || "", checked: false, value: attrs.value || "", textContent: "", handlers: {}, children: [],
     showModal() { this.open = true; },
     close() { this.open = false; },
     classList: { toggle() {}, remove() {} }, style: {},
@@ -91,6 +91,7 @@ for (const [code, label] of Object.entries({
   selects[0].value = code;
   selects[0].handlers.change();
   assert.equal(byId("saveSetupBtn").textContent, label);
+  assert.equal(byId("setupRelayMode").attrs.id, "setupRelayMode");
   assert.equal(byId("managerPrivacySettings").textContent, tab.__t("manager.privacy_settings"));
   const modeTitle = doc.querySelectorAll('[data-i18n="setup.paymentModeTitle"]');
   assert.equal(modeTitle.length, 1);
@@ -109,7 +110,9 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("setupBip353Domain").value, 'example.test');
   assert.equal(byId("setupPassword").value, "editing in progress");
   const automaticZoneLabels = doc.querySelectorAll('[data-i18n="setup.cloudflare.automatic_zone"]');
-  assert.equal(automaticZoneLabels.length, 2);
+  assert.equal(automaticZoneLabels.length, 1);
+  assert.equal(byId("setupVerifyRelay").textContent, tab.__t("relay.public_check"));
+  assert.notEqual(tab.__t("relay.public_checking"), "relay.public_checking");
   for (const option of automaticZoneLabels) {
     assert.equal(option.textContent, tab.__t("setup.cloudflare.automatic_zone"));
     assert.notEqual(option.textContent, "setup.cloudflare.automatic_zone");
@@ -131,6 +134,14 @@ for (const [code, label] of Object.entries({
   assert.equal(byId("zapActivationRemoveTitle").textContent, tab.__t("zap.activation.remove_title"));
   assert.ok(tab.__t("zap.activation.remove_shared") !== "zap.activation.remove_shared");
   assert.ok(!tab.__t("zap.activation.remove_shared").includes("{count}"));
+  for (const key of ["relay.setup_title", "relay.setup_ready", "relay.setup_unavailable",
+    "relay.setup_stopped", "relay.setup_unknown", "relay.setup_public_draft",
+    "relay.setup_public_verified", "relay.public_check_failed", "relay.starting", "relay.restarting", "relay.stopping",
+    "manager.status_advanced", "manager.status_identity", "manager.status_identity_off",
+    "manager.status_nip05", "manager.status_nip05_off", "manager.status_zap_configured",
+    "zap.activation.draft_pending", "zap.activation.nip05_disable_draft"]) {
+    assert.ok(tab.__t(key) && tab.__t(key) !== key, key + " translated: " + code);
+  }
   for (const key of ["zap.activation.nip05_disabled", "zap.activation.nip05_draft",
     "setup.domains.nip05_enabled_alias", "setup.domains.nip05_disabled_alias"]) {
     assert.notEqual(tab.__t(key), key);

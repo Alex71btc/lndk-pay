@@ -9,17 +9,18 @@
   <script src="/assets/qr-dialog.js?rev=2"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=38"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=83"></script>
+  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=43"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=86"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
   <script src="/assets/shared-tools.js?rev=11"></script>
-  <script src="/assets/shared-offer-tools.js?rev=4"></script>
+  <script src="/assets/shared-offer-tools.js?rev=5"></script>
   <script defer src="/assets/dnssec-notice.js?rev=1"></script>
   <script src="/assets/cloudflare-zone-rules.js?rev=1"></script>
-  <script src="/assets/setup-draft.js?rev=7"></script>
-  <script src="/assets/setup-ui.js?rev=11"></script>
-  <script src="/assets/zap-activation.js?rev=9"></script>
+  <script src="/assets/setup-draft.js?rev=10"></script>
+  <script src="/assets/relay-access.js?rev=2"></script>
+  <script src="/assets/setup-ui.js?rev=16"></script>
+  <script src="/assets/zap-activation.js?rev=13"></script>
   <script
     src="/pwa-install.js?v=0.4.5"
     data-manifest="/pay.webmanifest"
@@ -430,13 +431,14 @@
     }
 
     .aliasStatus {
-      display: inline-block;
+      display: inline-flex; align-items:center; gap:6px;
       padding: 4px 8px;
       border-radius: 999px;
       font-size: .78rem;
       border: 1px solid var(--border);
     }
 
+    .aliasStatus::before { content:""; width:7px; height:7px; flex:none; border-radius:50%; background:currentColor; }
     .aliasStatus.published {
       color: var(--ok);
       border-color: rgba(143, 227, 136, .35);
@@ -449,7 +451,31 @@
       background: rgba(255, 209, 102, .08);
     }
 
+    .managerStatusList { display:flex; flex-wrap:wrap; gap:6px; align-items:center; min-width:0; margin-block:8px; }
+    .managerStatusList .managerStatusList { margin:0; }
+    .managerStatus { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border:1px solid var(--border);
+      border-radius:999px; font-size:.78rem; max-width:100%; overflow-wrap:anywhere; color:var(--muted); }
+    .managerStatus::before { content:""; width:7px; height:7px; flex:none; border-radius:50%; background:currentColor; }
+    .managerStatus[data-tone="positive"] { color:var(--ok); border-color:rgba(143,227,136,.35); }
+    .managerStatus[data-tone="warning"] { color:var(--warn); border-color:rgba(255,209,102,.35); }
+    :is(.aliasItem, .standardReceiveRow, .setupRelayCard) .managerStatus {
+      border:0; border-radius:0; padding:0; background:none; color:var(--text); font-size:.8rem; gap:5px;
+    }
+    :is(.aliasItem, .standardReceiveRow, .setupRelayCard) .managerStatus::before { background:#8090a6; }
+    :is(.aliasItem, .standardReceiveRow, .setupRelayCard) .managerStatus[data-tone="positive"]::before { background:var(--ok); }
+    :is(.aliasItem, .standardReceiveRow, .setupRelayCard) .managerStatus[data-tone="warning"]::before { background:var(--warn); }
+    .aliasStatusLine { gap:7px 12px; margin-block:7px 3px; }
+    .aliasStatusLine .managerStatusList { gap:7px 12px; }
+    .aliasDnsData { display:grid; gap:4px; min-width:0; margin-block:8px; }
+    .aliasDnsData .aliasAddressValue { overflow-wrap:anywhere; word-break:break-all; text-align:start; min-width:0; }
+    .aliasDnsData [data-field="dnsCheckMore"] { justify-self:start; max-width:100%; white-space:normal; }
+    .setupRelayCard { border:1px solid var(--border); border-radius:14px; padding:12px; margin-block:12px; }
+    .setupRelayHeading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; color:#67e8f9; }
+    .setupRelayReceiptChoice { display:flex; align-items:center; gap:8px; margin-block:10px; }
+    .setupRelayReceiptChoice input[type="checkbox"] { width:auto; flex:none; margin:0; }
+    .managerCyanLink { color:#67e8f9; }
     #zapActivationDialog {
+      position:fixed; inset:0; margin:auto; box-sizing:border-box; width:min(520px,calc(100% - 28px));
       text-align: start; max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px);
       overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere;
     }
@@ -458,6 +484,11 @@
     #zapActivationRemoveReferences { margin: 8px 0; padding-inline-start: 24px; }
     #zapActivationRemoveReferences li { margin-block: 4px; overflow-wrap: anywhere; }
     #zapActivationDialog .managerQrDialogControls button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+    @media (min-height: 480px) {
+      #zapActivationDialog { scroll-padding-block:60px 110px; }
+      #zapActivationDialog h2 { position:sticky; top:-18px; z-index:1; background:var(--card); padding-block:8px; }
+      #zapActivationDialog .managerQrDialogControls { position:sticky; bottom:-18px; z-index:1; background:var(--card); padding-block:10px; }
+    }
     #zapActivationDialog dd { margin: 0 0 8px; overflow-wrap: anywhere; }
     #zapActivationDialog output { display: block; overflow-wrap: anywhere; }
     #zapActivationRelayInput {
@@ -768,11 +799,11 @@
         outline-offset: 2px;
       }
     </style>
-    <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=15" />
+    <link rel="stylesheet" href="/assets/lightning-address-manager.css?rev=16" />
     <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons" />
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <script defer src="/assets/payment-notifications.js?v=0.4.5-7"></script>
-  <script src="/assets/lightning-backend.js?v=0.4.5&amp;rev=25" defer></script>
+  <script src="/assets/lightning-backend.js?v=0.4.5&amp;rev=26" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
@@ -949,10 +980,37 @@ protocol.custom-init=39</pre>
           <p id="setupStartosDomainHint" class="hint"></p>
           <button type="button" class="secondary" id="adoptStartosDomainBtn" data-i18n="setup.domains.startos_adopt"></button>
         </div>
+        <section class="setupRelayCard">
+        <div class="setupRelayHeading"><strong data-i18n="relay.setup_title"></strong>
+          <span id="setupRelayRuntimeStatus" class="managerStatus" role="status"></span></div>
+        <label class="label" for="setupRelayMode" data-i18n="relay.access_mode"></label>
+        <select id="setupRelayMode">
+          <option value="shared" data-i18n="relay.mode_shared"></option>
+          <option value="custom" data-i18n="relay.mode_custom"></option>
+          <option value="private" data-i18n="relay.mode_private"></option>
+        </select>
         <label id="setupWssLabel" class="label" for="setupPublicWss" data-i18n="setup.label.wss"></label>
         <input id="setupPublicWss" data-field="public_wss_url" type="text" inputmode="url" maxlength="300"
           aria-describedby="setupWssHint" autocapitalize="none" spellcheck="false">
-        <p id="setupWssHint" class="hint" data-i18n="setup.relay.hint"></p>
+        <button type="button" class="secondary" id="setupAdoptSharedRelay" data-i18n="relay.shared_adopt" hidden></button>
+        <input hidden type="checkbox" data-field="shared_domain_enabled">
+        <input hidden type="checkbox" data-field="relay_use_public_address">
+        <p id="setupSharedHint" class="hint" data-i18n="relay.shared_hint" hidden></p>
+        <div class="managerStatusList"><span id="setupSharedStatus" class="managerStatus" role="status" aria-live="polite"></span></div>
+        <button id="setupVerifyRelay" type="button" class="secondary" data-i18n-scope="pay" data-i18n="relay.public_check" hidden></button>
+        <div id="setupRelayReceipts" hidden>
+          <label class="setupRelayReceiptChoice"><input type="checkbox" data-field="relay_own_receipts"> <span data-i18n-scope="pay" data-i18n="relay.own_receipts"></span></label>
+          <p class="hint" data-i18n-scope="pay" data-i18n="relay.own_receipts_hint"></p>
+        </div>
+        <details id="setupRelayAdvanced">
+          <summary data-i18n="manager.status_advanced"></summary>
+          <code id="setupSharedCandidate" hidden></code>
+          <p id="setupWssHint" class="hint" data-i18n="setup.relay.hint"></p>
+          <p id="setupHybridHint" class="hint" data-i18n="relay.hybrid_hint" hidden></p>
+          <p id="setupPrivateHint" class="hint" data-i18n="relay.private_hint" hidden></p>
+        </details>
+        <a class="managerCyanLink" href="/relay" data-i18n="relay.shared_manage"></a>
+        </section>
         <div class="row">
           <button type="button" class="secondary" id="adoptSetupDomainsBtn" data-i18n="setup.domains.adopt" disabled></button>
           <button type="button" class="secondary" id="restoreSetupDomainsBtn" data-i18n="setup.domains.restore" disabled></button>
@@ -1031,18 +1089,6 @@ protocol.custom-init=39</pre>
             <input id="setupNip05Domain" data-field="nip05_domain" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
             <output class="mono" data-effective="nip05_domain" aria-live="polite"></output>
           </div>
-          <div class="setupDomainRow" data-domain-row="cloudflare_zone_name">
-            <label class="label" for="cfZoneName" data-i18n="setup.label.cf_zone_name"></label>
-            <select id="cfZoneNameSource" data-domain-source="cloudflare_zone_name" aria-labelledby="cfZoneNameLabel">
-              <option value="legacy" data-i18n="setup.source.legacy"></option>
-              <option value="inherited" data-i18n="setup.cloudflare.automatic_zone"></option>
-              <option value="custom" data-i18n="setup.source.custom"></option>
-            </select>
-            <span id="cfZoneNameLabel" hidden data-i18n="setup.label.cf_zone_name"></span>
-            <input id="cfZoneName" data-field="cloudflare_zone_name" list="setupZoneCandidates" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
-            <output class="mono" data-effective="cloudflare_zone_name" aria-live="polite"></output>
-          </div>
-          <p class="hint" data-i18n="setup.cf_zone_hint"></p>
           <p class="hint" data-i18n="setup.domains.nip05_hint"></p>
           <div class="setupFullAddress">
             <label><input type="checkbox" data-address-custom="public_bolt12_address">
@@ -1080,12 +1126,12 @@ protocol.custom-init=39</pre>
 
       <div id="cloudflareFields" class="section" hidden>
         <label class="label" for="setupDnsZoneName" data-i18n="setup.label.cf_zone_name"></label>
-        <select id="setupDnsZoneSource" aria-label="Cloudflare Zone Domain" data-i18n-aria-label="setup.label.cf_zone_name">
+        <select id="setupDnsZoneSource" data-domain-source="cloudflare_zone_name" aria-label="Cloudflare Zone Domain" data-i18n-aria-label="setup.label.cf_zone_name">
           <option value="legacy" data-i18n="setup.source.legacy"></option>
           <option value="inherited" data-i18n="setup.cloudflare.automatic_zone"></option>
           <option value="custom" data-i18n="setup.source.custom"></option>
         </select>
-        <input id="setupDnsZoneName" list="setupZoneCandidates" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
+        <input id="setupDnsZoneName" data-field="cloudflare_zone_name" list="setupZoneCandidates" type="text" maxlength="254" autocapitalize="none" spellcheck="false">
         <p class="hint" data-i18n="setup.cf_zone_hint"></p>
         <p id="setupZoneChangeHint" class="hint" hidden data-i18n="setup.cloudflare.zone_change"></p>
         <label class="label" for="cfZoneId" data-i18n="setup.label.cf_zone_id"></label>
@@ -1096,7 +1142,6 @@ protocol.custom-init=39</pre>
           <input id="cfApiToken" type="text" style="-webkit-text-security:disc" disabled autocomplete="off"
                  spellcheck="false" autocapitalize="none" data-i18n-placeholder="setup.ph.cf_api_token">
         </form>
-        <button id="saveSetupCloudflareBtn" type="button" class="secondary" data-i18n="setup.btn.save_cf_config" disabled></button>
         <button id="removeSetupTokenBtn" type="button" class="secondary" data-i18n="setup.security.remove_token" hidden></button>
       </div>
 
@@ -1108,7 +1153,7 @@ protocol.custom-init=39</pre>
         <details>
           <summary data-i18n="dnssec.notice.title" style="cursor:pointer;"></summary>
           <div data-i18n="dnssec.notice.body"></div>
-          <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" style="color:#a476e0;" data-i18n="dnssec.notice.guide"></a>
+          <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" class="managerCyanLink" data-i18n="dnssec.notice.guide"></a>
           <div style="font-size:.85em;margin-top:4px;" data-i18n="dnssec.notice.policy"></div>
         </details>
       </aside>
@@ -1121,10 +1166,12 @@ protocol.custom-init=39</pre>
 
           <p class="hint" id="setupDnsStatus" role="status" data-i18n="setup.dns.unchecked"></p>
           <div class="row">
-            <button type="button" class="secondary" id="setupCheckDnsBtn" data-i18n="setup.dns.check"></button>
+            <button type="button" class="secondary" id="setupCheckDnsBtn" data-i18n="bip353.public.check_standard"></button>
+            <button type="button" class="secondary" id="setupProviderDnsBtn" data-i18n="setup.dns.provider_check" hidden></button>
             <button type="button" class="secondary" id="setupPublishDnsBtn" data-i18n="setup.dns.publish" hidden></button>
             <button type="button" class="secondary" id="deletePreviousSetupDnsBtn" data-i18n="setup.delete_old_record.delete" hidden></button>
           </div>
+          <p id="setupPublicDnsStatus" class="hint" role="status" hidden></p>
           <button type="button" class="secondary" id="reassignSetupReceivingBtn" data-i18n="setup.security.reassign" hidden></button>
         </details>
 
@@ -1342,7 +1389,6 @@ protocol.custom-init=39</pre>
           <dd id="zapActivationNip05"><button id="zapActivationCopyNip05" type="button" class="mono aliasAddressValue"
                 data-i18n-title="manager.click_to_copy"></button></dd>
         </dl>
-        <p class="hint" data-i18n="zap.activation.separate"></p>
         <div id="zapActivationChoose" hidden>
           <label class="label" for="zapActivationIdentity" data-i18n="zap.activation.identity"></label>
           <select id="zapActivationIdentity"></select>
@@ -1354,6 +1400,9 @@ protocol.custom-init=39</pre>
         <div id="zapActivationProfile" hidden>
           <p id="zapActivationIdentitySource" class="hint"></p>
           <output id="zapActivationNpub" class="mono"></output>
+          <details id="zapActivationExternalRelays">
+          <summary data-i18n="manager.status_advanced"></summary>
+          <p class="hint" data-i18n="zap.activation.separate"></p>
           <label class="label" for="zapActivationRelayInput" data-i18n="zap.activation.external_relays"></label>
           <textarea id="zapActivationRelayInput" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false"
                     aria-describedby="zapActivationRelayEditHint zapActivationRelayScope" maxlength="5140"></textarea>
@@ -1361,6 +1410,7 @@ protocol.custom-init=39</pre>
           <p id="zapActivationRelayEditHint" class="hint" data-i18n="zap.activation.relays_edit_hint"></p>
           <p id="zapActivationRelayReadonly" class="hint" hidden></p>
           <p id="zapActivationRelayScope" class="hint" data-i18n="zap.activation.relays_scope"></p>
+          </details>
         </div>
         <p id="zapActivationSignerHint" class="hint" data-i18n="zap.activation.signer_hint" hidden></p>
         <div>
@@ -1375,6 +1425,11 @@ protocol.custom-init=39</pre>
         <button id="zapActivationIdentitySettings" type="button" class="secondary" data-i18n="zap.activation.identity_settings" data-i18n-title="zap.activation.identity_settings"></button>
         <button id="zapActivationRelayManager" type="button" class="secondary"><span class="relayNavIcon" aria-hidden="true"></span><span data-i18n-scope="pay" data-i18n="relay.title"></span></button>
       </div>
+      <details id="zapActivationNotificationAdvanced">
+        <summary data-i18n="relay.notification_advanced"></summary>
+        <button id="zapActivationNotifications" type="button" class="secondary" data-i18n="relay.notification_settings"></button>
+        <p id="zapActivationNotificationHint" class="hint" data-i18n="relay.notification_client_hint"></p>
+      </details>
       <p id="zapActivationShortcutHint" class="hint" data-i18n="zap.activation.shortcut_hint" hidden></p>
       <p id="zapActivationStatus" role="status" aria-live="polite"></p>
       <div class="managerQrDialogControls">
@@ -1451,7 +1506,7 @@ protocol.custom-init=39</pre>
         <details>
           <summary data-i18n="dnssec.notice.title" style="cursor:pointer;"></summary>
           <div data-i18n="dnssec.notice.body"></div>
-          <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" style="color:#a476e0;" data-i18n="dnssec.notice.guide"></a>
+          <a href="https://github.com/Alex71btc/lndk-pay#dnssec-setup-for-bip353-addresses" target="_blank" rel="noopener noreferrer" class="managerCyanLink" data-i18n="dnssec.notice.guide"></a>
           <div style="font-size:.85em;margin-top:4px;" data-i18n="dnssec.notice.policy"></div>
         </details>
       </aside>
@@ -1487,9 +1542,9 @@ protocol.custom-init=39</pre>
               </div>
               <button id="fallbackAddressBox" type="button" data-i18n="ui.loading_address" class="mono standardAddressValue"
                       data-i18n-title="manager.click_to_copy" disabled></button>
+              <div class="managerStatusList"><span id="standardLnurlStatus" class="managerStatus" hidden></span><span id="standardZapStatus" class="managerStatusList"></span></div>
               <div id="standardZapActions" class="managerQrActions" hidden>
                 <button id="standardZapButton" type="button" class="secondary"></button>
-                <span id="standardZapStatus" class="hint"></span>
               </div>
             </div>
             <div class="managerQrActions">
@@ -1503,8 +1558,8 @@ protocol.custom-init=39</pre>
       <details class="managerAddressDetail" id="managerDns">
         <summary data-i18n="manager.dns"></summary>
         <div class="managerControls">
-          <button class="secondary" id="verifyAliasDnsBtn" type="button" data-i18n="alias.verify.button"></button>
-          <button id="repairAliasDnsBtn" class="secondary" type="button" hidden data-i18n="alias.dns_repair.review"></button>
+          <button class="secondary" id="verifyAliasDnsBtn" type="button" data-i18n="bip353.public.check"></button>
+          <button id="repairAliasDnsBtn" class="secondary" type="button" hidden data-i18n="setup.dns.provider_check"></button>
         </div>
         <div id="aliasDnsVerificationResult" class="dnsVerificationResult" aria-live="polite" hidden></div>
       </details>
@@ -1930,6 +1985,7 @@ function getCookie(name) {
     function showSetupCard() {
       setupCard.hidden = false;
       payCard.hidden = true;
+      setupUi.autoVerifyRelay();
     }
 
     function showPayCard() {
@@ -2177,7 +2233,7 @@ function getCookie(name) {
       } else if (data.status === 'invalid') {
         setStatus('setup.repair_record.invalid', 'warn', true);
       } else if (data.status === 'error' || data.status === 'configuration_error') {
-        setStatus('setup.repair_record.check_error', 'warn', true);
+        setStatus('setup.dns.provider_error', 'warn', true, {detail: data.detail || '—'});
       }
 
       return data;
@@ -2233,6 +2289,7 @@ function getCookie(name) {
       if (!configData?.revision) throw translatedError('error.load_setup');
       setupUi.configure(configData);
       loadedSetupDnsMode = configData.dns_mode || 'none';
+      repairAliasDnsBtn.hidden = loadedSetupDnsMode !== 'cloudflare';
       const receiving = configData.receiving_addresses || {};
       standardLnurlBinding = receiving.lnurl || {};
       currentAddress = receiving.bip353_address ?? configData.public_bolt12_address ?? '';
@@ -2276,9 +2333,18 @@ function getCookie(name) {
       if (!lnurl.hidden) renderWalletBadge(lnurl, lnurlWallet, lnurlAvailable);
       const zaps = matching ? standardLnurlBinding.zap_status : null;
       document.getElementById('standardZapActions').hidden = !zaps;
+      const identity = matching ? standardLnurlBinding.identity_status : null;
+      const lnurlStatus = document.getElementById('standardLnurlStatus');
+      lnurlStatus.hidden = !matching || !standardLnurlAddress;
+      lnurlStatus.dataset.tone = lnurlAvailable === true ? 'positive' : 'neutral';
+      setLabel(lnurlStatus, 'manager.dot_lnurl');
+      lnurlStatus.dataset.i18nTitle = lnurlAvailable === true ? 'list.lnurl_active' : 'list.lnurl_unavailable';
+      lnurlStatus.dataset.i18nAriaLabel = lnurlStatus.dataset.i18nTitle;
+      lnurlStatus.title = window.__t(lnurlStatus.dataset.i18nTitle);
+      Bolt12ZapActivation.renderIdentityBadges(document.getElementById('standardZapStatus'), identity, lnurlAvailable === true, setLabel);
       if (zaps) zapActivation.bind(document.getElementById('standardZapButton'),
-        document.getElementById('standardZapStatus'), standardLnurlAddress, zaps,
-        status => { standardLnurlBinding.zap_status = status; });
+        document.getElementById('standardZapStatus'), standardLnurlAddress, identity,
+        status => { standardLnurlBinding.identity_status = status; standardLnurlBinding.zap_status = status.zap; }, lnurlAvailable === true);
     }
 
     async function loadPublicInfo() {
@@ -2312,6 +2378,7 @@ function getCookie(name) {
     }
 
 function renderAliasList(items) {
+  renderAliasList.dnsNodes = new Map();
   delete aliasList.dataset.i18n;
   delete aliasList.dataset.i18nParams;
   if (!items?.length) {
@@ -2334,41 +2401,44 @@ function renderAliasList(items) {
     const lightningAddress = item.lnurl_address || '';
     const usableLnurl = item.lnurl_available ?? Boolean(lightningAddress);
     const sharedAddress = Boolean(lightningAddress && lightningAddress === bip353Address);
-    const showsBothProtocols = item.published && usableLnurl && !item.dns_needs_republish;
     const primaryAddress = lightningAddress || bip353Address;
     const card = document.createElement('div');
     card.className = 'aliasItem';
     card.innerHTML = `
       <div class="aliasTop">
-        <div>
-          <div class="aliasTitle">
-            <span class="aliasProtocol"></span>
-            <button type="button" class="mono aliasAddressValue" data-field="primary" data-i18n-title="manager.click_to_copy"></button>
-            <span class="mono" data-field="name" hidden></span>
-          </div>
-          <div class="aliasMeta">
-            <div data-row="bip353">
-              <span data-i18n="list.bip353_address"></span>
-              <button type="button" class="mono aliasAddressValue" data-field="bip353"
-                      data-i18n-title="manager.click_to_copy"></button>
-            </div>
-            <span data-field="description"></span> · <span data-field="amount"></span>
-          </div>
+        <div class="aliasTitle">
+          <button type="button" class="mono aliasAddressValue" data-field="primary" data-i18n-title="manager.click_to_copy"></button>
+          <span class="mono" data-field="name" hidden></span>
         </div>
-        <div class="aliasBadges">
-          <label class="aliasPrivacySwitch">
-            <input type="checkbox" role="switch" name="payment_page_enabled">
-            <span data-i18n="privacy.page_toggle"></span>
-          </label>
-          <span class="aliasWallet"></span><span class="aliasStatus"></span>
+        <span class="aliasWallet"></span>
+      </div>
+      <div class="managerStatusList aliasStatusLine"><span class="managerStatus aliasStatus"></span><span class="managerStatus aliasLnurlStatus"></span><span class="managerStatusList aliasIdentityStates"></span></div>
+      <div class="aliasMeta aliasDescription">
+        <div data-row="bip353">
+          <span data-i18n="list.bip353_address"></span>
+          <button type="button" class="mono aliasAddressValue" data-field="bip353" data-i18n-title="manager.click_to_copy"></button>
         </div>
+        <span data-field="description"></span> · <span data-field="amount"></span>
       </div>
       <div class="aliasActions aliasPrimaryActions"></div>
+      <p class="hint" data-field="dnsResult" role="status" hidden></p>
       <details class="aliasMore">
         <summary data-i18n="manager.more_actions"></summary>
+        <label class="aliasPrivacySwitch">
+          <input type="checkbox" role="switch" name="payment_page_enabled">
+          <span data-i18n="privacy.page_toggle"></span>
+        </label>
         <div class="aliasMeta">
           <div data-row="url"><span data-i18n="list.public_page"></span> <span class="mono" data-field="url"></span></div>
-          <div data-row="dns"><span data-i18n="list.dns"></span> <span class="mono" data-field="dns"></span></div>
+          <div data-row="dns" class="aliasDnsData">
+            <span data-i18n="list.dns"></span>
+            <button type="button" class="mono aliasAddressValue" data-field="dns" data-i18n-title="manager.click_to_copy"></button>
+            <span data-i18n="list.dns_txt"></span>
+            <button type="button" class="mono aliasAddressValue" data-field="txt" data-i18n-title="manager.click_to_copy"></button>
+            <button type="button" class="secondary" data-field="dnsCheckMore" data-i18n="bip353.public.check" hidden></button>
+            <p class="hint" data-field="dnsResultMore" hidden></p>
+            <p class="hint" data-i18n="list.manual_dns_hint" data-field="manualHint"></p>
+          </div>
           <div data-row="offer"><span data-i18n="list.offer"></span> <span class="mono offerPreview" data-field="offer"></span></div>
         </div>
         <div class="aliasActions aliasSecondaryActions"></div>
@@ -2384,12 +2454,6 @@ function renderAliasList(items) {
       name.textContent = item.name;
       name.hidden = false;
     }
-    const protocol = card.querySelector('.aliasProtocol');
-    protocol.hidden = !primaryAddress || (sharedAddress && showsBothProtocols);
-    if (!protocol.hidden) {
-      setLabel(protocol, lightningAddress && (!sharedAddress || usableLnurl)
-        ? 'manager.lnurl_label' : 'list.bip353_address');
-    }
     const wallet = item.backend_id === 'lnd-default' ? 'LND' :
       item.backend_id?.startsWith('phoenixd-') ? 'Phoenixd' : null;
     renderWalletBadge(card.querySelector('.aliasWallet'), wallet);
@@ -2403,26 +2467,32 @@ function renderAliasList(items) {
       bip353.textContent = bip353Address;
       bip353.addEventListener('click', () => copyAliasAddress(bip353Address));
     }
-    card.querySelector('[data-field="dns"]').textContent = item.dns_name || '-';
-    card.querySelector('[data-row="dns"]').hidden = !item.dns_name;
+    const dns = card.querySelector('[data-field="dns"]');
+    const txt = card.querySelector('[data-field="txt"]');
+    dns.textContent = item.dns_txt_name || '';
+    txt.textContent = item.dns_txt_content || '';
+    card.querySelector('[data-row="dns"]').hidden = !item.dns_txt_name || !item.dns_txt_content;
+    card.querySelector('[data-field="manualHint"]').hidden = item.dns_mode === 'cloudflare';
+    dns.addEventListener('click', () => copyAliasAddress(item.dns_txt_name));
+    txt.addEventListener('click', () => copyAliasAddress(item.dns_txt_content));
     card.querySelector('[data-field="url"]').textContent = aliasPublicUrl(item.name);
     card.querySelector('[data-field="offer"]').textContent =
       item.last_offer ? shortenMiddle(item.last_offer) : '-';
     card.querySelector('[data-row="offer"]').hidden = !item.last_offer;
     const status = card.querySelector('.aliasStatus');
-    status.classList.add(
-      item.dns_needs_republish ? 'draft' : item.published || usableLnurl ? 'published' : 'draft'
-    );
-    setLabel(
-      status,
-      item.dns_needs_republish
-        ? 'list.dns_republish_required'
-        : item.published
-          ? (usableLnurl ? 'list.published' : 'list.bip353_published')
-          : usableLnurl
-            ? 'list.lnurl_active'
-            : 'list.lnurl_unavailable'
-    );
+    const publication = item.publication_state || 'none';
+    setAliasPublicationStatus(status, publication);
+    const dnsState = {status, address: item.bip353_address,
+      offer: item.last_offer, dns: item.expected_dns_name, card, publication};
+    renderAliasList.dnsNodes.set(item.name, dnsState);
+    const lnurlStatus = card.querySelector('.aliasLnurlStatus');
+    lnurlStatus.dataset.tone = usableLnurl ? 'positive' : 'neutral';
+    setLabel(lnurlStatus, 'manager.dot_lnurl');
+    lnurlStatus.dataset.i18nTitle = usableLnurl ? 'list.lnurl_active' : 'list.lnurl_unavailable';
+    lnurlStatus.title = window.__t(lnurlStatus.dataset.i18nTitle);
+    lnurlStatus.dataset.i18nAriaLabel = lnurlStatus.dataset.i18nTitle;
+    const identityStates = card.querySelector('.aliasIdentityStates');
+    Bolt12ZapActivation.renderIdentityBadges(identityStates, item.identity_status, usableLnurl, setLabel);
     if (item.dns_needs_republish) {
       const hint = document.createElement('div');
       hint.className = 'hint';
@@ -2451,11 +2521,8 @@ function renderAliasList(items) {
       addAction('list.lightning_qr', () => showAliasAddressQr(item.name, lightningAddress), {icon:'qr'});
       addAction('list.copy_lightning', () => copyAliasAddress(lightningAddress), {icon:'copy'});
       if (item.zap_status) {
-        const zapStatus = document.createElement('span');
-        zapStatus.className = 'hint';
         const zapButton = addAction('zap.activation.enable');
-        actions.appendChild(zapStatus);
-        zapActivation.bind(zapButton, zapStatus, lightningAddress, item.zap_status);
+        zapActivation.bind(zapButton, identityStates, lightningAddress, item.identity_status, next => { item.identity_status = next; item.zap_status = next.zap; }, usableLnurl);
       }
     }
     if (bip353Address) {
@@ -2463,8 +2530,19 @@ function renderAliasList(items) {
       addAction('list.copy_bip353', () => copyAliasAddress(bip353Address), {icon:'copy'});
     }
     addAction('list.edit', () => editAlias(item.name, item.description, item.amount_sat), {icon:'edit'});
-    if (item.published) addAction('list.renew_offer', () => refreshAliasOffer(item.name), {secondary:true});
-    else addAction('list.publish', () => publishAlias(item.name), {secondary:true});
+    // Both controls share the same per-card request and result.
+    if (bip353Address && item.last_offer && item.expected_dns_name && item.dns_txt_content && item.dns_txt_name) {
+      dnsState.primaryCheck = addAction('bip353.public.check', () => verifySingleAliasDns(item.name, dnsState));
+      dnsState.moreCheck = card.querySelector('[data-field="dnsCheckMore"]');
+      dnsState.moreCheck.hidden = false;
+      dnsState.moreCheck.addEventListener('click', () => verifySingleAliasDns(item.name, dnsState));
+      dnsState.outputs = [card.querySelector('[data-field="dnsResult"]'), card.querySelector('[data-field="dnsResultMore"]')];
+      dnsState.primaryCheck.hidden = publication !== 'prepared';
+    }
+    const manual = item.dns_mode !== 'cloudflare';
+    if (item.published || item.last_offer) addAction(manual ? 'list.prepare_new_offer' : 'list.renew_offer',
+      () => refreshAliasOffer(item.name, manual), {secondary:true});
+    else addAction(manual ? 'list.prepare_bip353' : 'list.publish', () => publishAlias(item.name), {secondary:true});
     const open = addAction('list.open', () => openAliasPage(item.name), {secondary:true});
     const copyLink = addAction('list.copy_link', () => copyAliasPageLink(item.name), {secondary:true});
     if (item.last_offer) {
@@ -2472,7 +2550,7 @@ function renderAliasList(items) {
       addAction('list.copy_offer', () => copyAliasOffer(item.last_offer), {secondary:true});
     }
     addAction('list.delete', () => deleteAlias(item.name), {secondary:true, danger:true});
-    if (item.dns_name) {
+    if (item.dns_name && item.dns_mode === 'cloudflare') {
       addAction('list.delete_dns', () => deleteAliasWithDns(item.name), {secondary:true, danger:true});
     }
     const toggle = card.querySelector('[name="payment_page_enabled"]');
@@ -2561,6 +2639,78 @@ function renderAliasList(items) {
     }
     setupCreateDirectOffer.addEventListener('click', () => changeDirectOffer('create'));
     setupRemoveDirectOffer.addEventListener('click', () => changeDirectOffer('remove'));
+    function setAliasPublicationStatus(node, publication) {
+      node.dataset.tone = publication === 'published' ? 'positive' : publication === 'prepared' ? 'warning' : 'neutral';
+      setLabel(node, publication === 'published' ? 'list.bip353_published' :
+        publication === 'prepared' ? 'list.bip353_prepared' : 'manager.dot_bip353');
+    }
+
+    function showAliasDnsResult(state, key, params = {}) {
+      for (const output of state.outputs || []) {
+        output.hidden = false;
+        setLabel(output, key, params);
+      }
+    }
+
+    function captureAliasDnsChecks() {
+      return new Map(Array.from(renderAliasList.dnsNodes || [], ([name, state]) =>
+        [name, {state, version: state.checkVersion, checking: state.checking}]));
+    }
+
+    function applyAliasDnsEvidence(data, target = null, batch = null) {
+      let applied = false;
+      for (const result of data.items || []) {
+        const current = renderAliasList.dnsNodes?.get(result.name);
+        // Never paint a newer offer/domain using stale asynchronous results.
+        const captured = batch?.get(result.name);
+        if (!current || (target && current !== target) || (!target && current.checking) ||
+            (batch && (!captured || captured.state !== current || captured.checking || captured.version !== current.checkVersion)) ||
+            result.source !== 'alias' || result.expected_offer !== current.offer ||
+            result.dns_name !== current.dns || result.address !== current.address) continue;
+        // An explicit strict public check takes precedence over a later provider-only read.
+        if (data.source !== 'public' && current.publicChecked) continue;
+        if (data.source === 'public') current.publicChecked = true;
+        current.publication = result.status === 'present' ? 'published' : current.offer ? 'prepared' : 'none';
+        setAliasPublicationStatus(current.status, current.publication);
+        if (current.primaryCheck) current.primaryCheck.hidden = current.publication !== 'prepared';
+        if (data.source === 'public' && (target || current.outputs?.some(output => !output.hidden))) {
+          const status = ['present', 'missing', 'mismatch', 'invalid', 'error'].includes(result.status) ? result.status : 'error';
+          showAliasDnsResult(current, 'bip353.public.' + status, {detail: result.detail || '—'});
+        }
+        applied = true;
+      }
+      return applied;
+    }
+
+    async function verifySingleAliasDns(name, state) {
+      if (state.checking || renderAliasList.dnsNodes?.get(name) !== state) return;
+      state.checking = true;
+      state.checkVersion = (state.checkVersion || 0) + 1;
+      const buttons = [state.primaryCheck, state.moreCheck];
+      for (const button of buttons) button.disabled = true;
+      showAliasDnsResult(state, 'bip353.verify.checking');
+      try {
+        const response = await fetch('/api/bip353/verify-published?scope=aliases&source=public&alias=' + encodeURIComponent(name), {
+          cache: 'no-store', credentials: 'same-origin'
+        });
+        const data = await readJsonOrThrow(response);
+        if (renderAliasList.dnsNodes?.get(name) !== state) return;
+        if (!response.ok || data.source !== 'public' || !applyAliasDnsEvidence(data, state)) {
+          showAliasDnsResult(state, 'bip353.verify.failed');
+        }
+      } catch {
+        if (renderAliasList.dnsNodes?.get(name) === state) showAliasDnsResult(state, 'bip353.verify.failed');
+      } finally {
+        state.checking = false;
+        for (const button of buttons) button.disabled = false;
+      }
+    }
+
+    function revealManualDns(name) {
+      const row = renderAliasList.dnsNodes?.get(name);
+      if (row) row.card.querySelector('.aliasMore').open = true;
+    }
+
     async function loadAliases() {
       try {
         const response = await fetch('/api/alias', { cache: 'no-store' });
@@ -2595,8 +2745,9 @@ function renderAliasList(items) {
       };
     }
 
-    function renderAliasDnsVerification(data) {
-      repairAliasDnsBtn.hidden = !(data.items || []).some(item => item.needs_update);
+    function renderAliasDnsVerification(data, batch = null) {
+      applyAliasDnsEvidence(data, null, batch);
+      repairAliasDnsBtn.hidden = loadedSetupDnsMode !== 'cloudflare';
       delete aliasDnsVerificationResult.dataset.i18n;
       aliasDnsVerificationResult.hidden = false;
       aliasDnsVerificationResult.innerHTML = '';
@@ -2613,19 +2764,23 @@ function renderAliasList(items) {
 
       const summary = document.createElement('div');
       summary.style.fontWeight = '700';
+      const heading = document.createElement('div');
+      setLabel(heading, data.source === 'public' ? 'bip353.public.heading' : 'setup.dns.provider_check');
+      aliasDnsVerificationResult.appendChild(heading);
       summary.style.marginBottom = '6px';
       setLabel(summary, 'bip353.verify.summary', verificationSummaryParams(data.summary));
       aliasDnsVerificationResult.appendChild(summary);
 
       for (const item of data.items) {
         const presentation = verificationStatusPresentation(item.status);
+        if (data.source === 'public') presentation.key = 'bip353.public.' + item.status;
         const row = document.createElement('div');
         row.className = 'dnsVerificationItem';
 
         const statusLine = document.createElement('div');
         statusLine.append(`${presentation.icon} ${item.address || item.name} — `);
         const result = document.createElement('span');
-        setLabel(result, presentation.key);
+        setLabel(result, presentation.key, {detail: item.detail || '—'});
         statusLine.appendChild(result);
         row.appendChild(statusLine);
 
@@ -2637,12 +2792,13 @@ function renderAliasList(items) {
       }
     }
 
-    async function verifyAliasDnsRecords() {
+    async function verifyAliasDnsRecords(provider = false) {
+      const batch = captureAliasDnsChecks();
       verifyAliasDnsBtn.disabled = true;
       setLabel(verifyAliasDnsBtn, 'bip353.verify.checking');
 
       try {
-        const response = await fetch('/api/bip353/verify-published?scope=aliases', {
+        const response = await fetch('/api/bip353/verify-published?scope=aliases&source=' + (provider === true ? 'provider' : 'public'), {
           cache: 'no-store',
           credentials: 'same-origin'
         });
@@ -2652,8 +2808,8 @@ function renderAliasList(items) {
           throw new Error(data?.detail || window.__t('bip353.verify.failed'));
         }
 
-        renderAliasDnsVerification(data);
-        showAliasDnsWarning(data, true);
+        renderAliasDnsVerification(data, batch);
+        if (provider === true) showAliasDnsWarning(data, true);
         if (data.status === 'completed') {
           const hasProblems =
             (data.summary?.missing || 0) +
@@ -2669,7 +2825,7 @@ function renderAliasList(items) {
         setStatus('bip353.verify.failed_detail', 'error', true, {detail: errorDetail(error)});
       } finally {
         verifyAliasDnsBtn.disabled = false;
-        setLabel(verifyAliasDnsBtn, 'alias.verify.button');
+        setLabel(verifyAliasDnsBtn, 'bip353.public.check');
       }
     }
 
@@ -2801,7 +2957,7 @@ function renderAliasList(items) {
 
     aliasDnsRepairLaterBtn.addEventListener('click', () => closeAliasDnsWarning());
     aliasDnsRepairNowBtn.addEventListener('click', repairAliasDnsFromWarning);
-    repairAliasDnsBtn.addEventListener('click', verifyAliasDnsRecords);
+    repairAliasDnsBtn.addEventListener('click', () => verifyAliasDnsRecords(true));
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape' && aliasDnsRepairModal.classList.contains('show') && !aliasDnsRepairBusy) {
         event.preventDefault();
@@ -2898,12 +3054,14 @@ function renderAliasList(items) {
 
         await loadAliases();
         await checkAliasDnsAfterUpdate(false, false);
-        setStatus('alias.published', 'ok', false, {name: data.address});
+        if (data.dns_mode !== 'cloudflare') revealManualDns(name);
+        setStatus(data.dns_mode === 'cloudflare' ? 'alias.published' : 'alias.prepared', 'ok', false, {name: data.address});
       } catch (error) {
         setStatus('error.publish_alias_detail', 'error', true, {detail: errorDetail(error)});
       }
     }
-    async function refreshAliasOffer(name) {
+    async function refreshAliasOffer(name, manual = false) {
+      if (manual && !confirm(window.__t('alias.confirm_prepare_new'))) return;
       try {
         const response = await fetch(`/api/alias/${encodeURIComponent(name)}/refresh-offer`, {
           method: 'POST',
@@ -2919,7 +3077,8 @@ function renderAliasList(items) {
 
         await loadAliases();
         await checkAliasDnsAfterUpdate(false, false);
-        setStatus('alias.renewed', 'ok', false, {name: data.address});
+        if (data.dns_mode !== 'cloudflare') revealManualDns(name);
+        setStatus(data.dns_mode === 'cloudflare' ? 'alias.renewed' : 'alias.prepared', 'ok', false, {name: data.address});
       } catch (error) {
         setStatus('error.refresh_offer_detail', 'error', true, {detail: errorDetail(error)});
       }
@@ -3312,7 +3471,7 @@ logoutBtn?.addEventListener('click', async () => {
       await loadAliases();
       await checkAliasDnsAfterUpdate(false, false);
     });
-    verifyAliasDnsBtn.addEventListener('click', verifyAliasDnsRecords);
+    verifyAliasDnsBtn.addEventListener('click', () => verifyAliasDnsRecords());
     openSetupBtn.addEventListener('click', () => {
       window.location.href = `${window.location.pathname}?setup=1`;
     });
