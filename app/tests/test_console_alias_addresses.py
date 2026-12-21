@@ -12,7 +12,7 @@ class ConsoleAliasAddressTests(unittest.TestCase):
         script = r'''
 const assert = require('node:assert/strict');
 const node = () => ({children:[],dataset:{},style:{},classList:{add(){}},nodes:{},
-  querySelector(key){if (!this.nodes[key]) {this.nodes[key] = node(); if (key.includes('dnsResult')) this.nodes[key].hidden = true;} return this.nodes[key];},
+  querySelector(key){if (!this.nodes[key]) {this.nodes[key] = node(); if (key.includes('dnsResult') || key.includes('dnsVerifiedAt')) this.nodes[key].hidden = true;} return this.nodes[key];},
   querySelectorAll(){return [];},
   get lastElementChild(){return this.nodes.label ||= node();},
   appendChild(child){this.children.push(child);}, append(child){this.appendChild(child);},
@@ -26,6 +26,7 @@ const aliasList=node(), copied=[], qr=[];
 const setLabel=(element,key,params)=>{element.key=key;element.params=params;};
 const setValueOrLabel=(element,value)=>{element.textContent=value;};
 const shortenMiddle=x=>x;
+const getCookie=()=> 'csrf-fixture';
 const aliasPublicUrl=name=>'https://startos.example.com/alias/'+name;
 const copyAliasAddress=address=>copied.push(address);
 const showAliasAddressQr=(name,address,protocol='lnurl_address')=>qr.push([address,protocol]);
@@ -60,12 +61,12 @@ assert.equal(combined.querySelector('.aliasIdentityStates').children[1].dataset.
 assert.equal(paused.querySelector('[data-row="bip353"]').hidden,true);
 assert.equal(paused.querySelector('.aliasStatus').key,'list.bip353_published');
 assert.equal(paused.querySelector('.aliasLnurlStatus').dataset.tone,'neutral');
-const evidence = {source:'alias',name:'shared',address:'shared@example.com',dns_name:'shared.user._bitcoin-payment.example.com',expected_offer:'lno1abc',status:'present'};
+const evidence = {source:'alias',name:'shared',address:'shared@example.com',dns_name:'shared.user._bitcoin-payment.example.com',expected_offer:'lno1abc',status:'present',public_dns_verification:{status:'present',checked_at:1700000000000,last_verified_at:1700000000000}};
 applyAliasDnsEvidence({source:'public',items:[{...evidence,expected_offer:'lno1stale'}]});
 assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'warning');
 applyAliasDnsEvidence({source:'public',items:[evidence]});
 assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'positive');
-applyAliasDnsEvidence({source:'public',items:[{...evidence,status:'mismatch'}]});
+applyAliasDnsEvidence({source:'public',items:[{...evidence,status:'mismatch',public_dns_verification:{...evidence.public_dns_verification,status:'mismatch'}}]});
 assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'warning');
 assert.equal(shared.querySelector('[data-field="txt"]').textContent,'bitcoin:?lno=lno1abc');
 assert.equal(draft.querySelector('[data-field="primary"]').hidden,true);
@@ -94,7 +95,7 @@ assert.deepEqual(copied,['alice@startos.example.com','alice@example.com','shared
 assert.deepEqual(qr,[['alice@startos.example.com','lnurl_address'],['alice@example.com','bip353_address'],
   ['bob@startos.example.com','lnurl_address'],['shared@example.com','lnurl_address'],['shared@example.com','bip353_address']]);
 
-// Both controls use one read-only, scoped request; result and status stay in sync.
+// Both controls use a scoped, CSRF-protected evidence request; no DNS write.
 (async () => {
   const state=renderAliasList.dnsNodes.get('shared');
   const top=state.primaryCheck, more=state.moreCheck, calls=[];
@@ -103,14 +104,14 @@ assert.deepEqual(qr,[['alice@startos.example.com','lnurl_address'],['alice@examp
   assert.equal(more.hidden,false);
   assert.equal(renderAliasList.dnsNodes.get('bob').primaryCheck,undefined);
   assert.equal(renderAliasList.dnsNodes.get('draft').primaryCheck,undefined);
-  assert.equal(shared.querySelector('[data-field="dnsResult"]').hidden,true);
+  assert.equal(shared.querySelector('[data-field="dnsResult"]').key,'bip353.public.mismatch');
   shared.querySelector('[data-field="dns"]').click();
   shared.querySelector('[data-field="txt"]').click();
   assert.deepEqual(copied.slice(-2),['shared.user._bitcoin-payment.example.com','bitcoin:?lno=lno1abc']);
   let pending;
   global.fetch=(url,options)=>{calls.push([url,options]);return new Promise(resolve=>{pending=resolve;});};
   global.readJsonOrThrow=async response=>response.data;
-  const reply=(status, detail='')=>({ok:true,data:{source:'public',items:[{...evidence,status,detail}]}});
+  const reply=(status, detail='')=>({ok:true,data:{source:'public',items:[{...evidence,status,detail,public_dns_verification:{...evidence.public_dns_verification,status,detail}}]}});
   const olderBatch=captureAliasDnsChecks();
   const first=top.click();
   assert.equal(top.disabled,true);
@@ -118,7 +119,8 @@ assert.deepEqual(qr,[['alice@startos.example.com','lnurl_address'],['alice@examp
   await more.click();
   assert.equal(calls.length,1);
   assert.equal(calls[0][0],'/api/bip353/verify-published?scope=aliases&source=public&alias=shared');
-  assert.equal(calls[0][1].method,undefined);
+  assert.equal(calls[0][1].method,'POST');
+  assert.equal(calls[0][1].headers['X-CSRF-Token'],'csrf-fixture');
   assert.equal(calls[0][1].cache,'no-store');
   assert.equal(state.outputs[0].key,'bip353.verify.checking');
   pending(reply('present'));
@@ -152,6 +154,24 @@ assert.deepEqual(qr,[['alice@startos.example.com','lnurl_address'],['alice@examp
   pending({ok:false,data:{detail:'unavailable'}}); await failed;
   assert.equal(replacement.outputs[0].key,'bip353.verify.failed');
   assert.equal(replacement.primaryCheck.disabled,false);
+  const loaded={name:'shared',bip353_address:'shared@example.com',publication_state:'published',
+    last_offer:evidence.expected_offer,expected_dns_name:evidence.dns_name,dns_txt_name:evidence.dns_name,
+    dns_txt_content:'bitcoin:?lno=lno1abc',public_dns_verification:evidence.public_dns_verification};
+  renderAliasList([loaded]);
+  const restored=renderAliasList.dnsNodes.get('shared');
+  assert.equal(restored.status.dataset.tone,'positive');
+  assert.equal(restored.primaryCheck.hidden,true);
+  assert.equal(restored.moreCheck.hidden,false);
+  assert.equal(restored.verifiedAt.hidden,false);
+  assert.equal(restored.verifiedAt.key,'bip353.public.last_verified');
+  assert.equal(restored.outputs[0].hidden,true);
+  renderAliasList([{...loaded,publication_state:'prepared',
+    public_dns_verification:{...evidence.public_dns_verification,status:'missing'}}]);
+  const missing=renderAliasList.dnsNodes.get('shared');
+  assert.equal(missing.status.dataset.tone,'warning');
+  assert.equal(missing.outputs[0].key,'bip353.public.missing');
+  applyAliasDnsEvidence({source:'provider',items:[evidence]});
+  assert.equal(missing.status.dataset.tone,'warning');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 '''
         result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True, timeout=10, cwd=Path(__file__).resolve().parents[1])
@@ -168,6 +188,7 @@ assert.deepEqual(qr,[['alice@startos.example.com','lnurl_address'],['alice@examp
         for lang in ('en', 'de', 'es', 'fr', 'pl'):
             catalog = json.loads((app / 'i18n/console' / f'{lang}.json').read_text())
             self.assertTrue(catalog['bip353.public.check_standard'])
+            self.assertIn('{date}', catalog['bip353.public.last_verified'])
             self.assertNotEqual(catalog['bip353.public.check_standard'], catalog['bip353.public.check'])
 
     def test_all_manager_writes_send_the_csrf_header(self):

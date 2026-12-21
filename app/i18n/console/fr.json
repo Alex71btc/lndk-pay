@@ -726,6 +726,7 @@
   "bip353.public.mismatch": "L’offre publiée diffère de l’offre enregistrée",
   "bip353.public.invalid": "TXT de paiement invalide ou ambigu",
   "bip353.public.error": "DNS public invérifiable ({detail})",
+  "bip353.public.last_verified": "Dernière vérification publique du DNS réussie : {date}. Elle ne garantit pas la disponibilité actuelle.",
   "bip353.public.unknown_owner": "TXT valide avec DNSSEC ; propriété locale de l’offre non confirmée.",
   "bip353.public.no_address": "Aucune adresse BIP353 standard à vérifier."
 }

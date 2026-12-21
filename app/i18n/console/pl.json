@@ -726,6 +726,7 @@
   "bip353.public.mismatch": "Opublikowana oferta różni się od zapisanej",
   "bip353.public.invalid": "Nieprawidłowy lub niejednoznaczny rekord płatności TXT",
   "bip353.public.error": "Nie można zweryfikować publicznego DNS ({detail})",
+  "bip353.public.last_verified": "Ostatnia udana weryfikacja publicznego DNS: {date}. Nie gwarantuje bieżącej dostępności.",
   "bip353.public.unknown_owner": "Rekord TXT poprawny według DNSSEC; lokalne powiązanie oferty niepotwierdzone.",
   "bip353.public.no_address": "Brak standardowego adresu BIP353 do sprawdzenia."
 }

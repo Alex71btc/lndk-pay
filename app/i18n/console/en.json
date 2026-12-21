@@ -726,6 +726,7 @@
   "bip353.public.mismatch": "Published offer differs from the saved offer",
   "bip353.public.invalid": "Invalid or ambiguous payment TXT record",
   "bip353.public.error": "Public DNS not verifiable ({detail})",
+  "bip353.public.last_verified": "Last successful public DNS check: {date}. This is not a live availability guarantee.",
   "bip353.public.unknown_owner": "DNSSEC-valid TXT record found; local offer ownership is not confirmed.",
   "bip353.public.no_address": "No standard BIP353 address to check."
 }

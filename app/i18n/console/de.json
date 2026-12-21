@@ -726,6 +726,7 @@
   "bip353.public.mismatch": "Veröffentlichtes Offer weicht vom gespeicherten Offer ab",
   "bip353.public.invalid": "Ungültiger oder mehrdeutiger Zahlungs-TXT-Eintrag",
   "bip353.public.error": "Öffentliches DNS nicht verifizierbar ({detail})",
+  "bip353.public.last_verified": "Letzte erfolgreiche öffentliche DNS-Prüfung: {date}. Dies ist keine Garantie für die aktuelle Erreichbarkeit.",
   "bip353.public.unknown_owner": "DNSSEC-gültiger TXT-Eintrag vorhanden; lokale Offer-Zuordnung nicht bestätigt.",
   "bip353.public.no_address": "Keine Standard-BIP353-Adresse zur Prüfung vorhanden."
 }

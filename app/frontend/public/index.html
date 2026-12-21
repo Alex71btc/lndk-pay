@@ -9,7 +9,7 @@
   <script src="/assets/qr-dialog.js?rev=2"></script>
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=43"></script>
+  <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=44"></script>
   <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=86"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
@@ -2437,6 +2437,7 @@ function renderAliasList(items) {
             <button type="button" class="mono aliasAddressValue" data-field="txt" data-i18n-title="manager.click_to_copy"></button>
             <button type="button" class="secondary" data-field="dnsCheckMore" data-i18n="bip353.public.check" hidden></button>
             <p class="hint" data-field="dnsResultMore" hidden></p>
+            <p class="hint" data-field="dnsVerifiedAt" hidden></p>
             <p class="hint" data-i18n="list.manual_dns_hint" data-field="manualHint"></p>
           </div>
           <div data-row="offer"><span data-i18n="list.offer"></span> <span class="mono offerPreview" data-field="offer"></span></div>
@@ -2538,6 +2539,11 @@ function renderAliasList(items) {
       dnsState.moreCheck.addEventListener('click', () => verifySingleAliasDns(item.name, dnsState));
       dnsState.outputs = [card.querySelector('[data-field="dnsResult"]'), card.querySelector('[data-field="dnsResultMore"]')];
       dnsState.primaryCheck.hidden = publication !== 'prepared';
+      dnsState.verifiedAt = card.querySelector('[data-field="dnsVerifiedAt"]');
+      if (item.public_dns_verification) {
+        dnsState.publicChecked = true;
+        renderSavedAliasDnsCheck(dnsState, item.public_dns_verification);
+      }
     }
     const manual = item.dns_mode !== 'cloudflare';
     if (item.published || item.last_offer) addAction(manual ? 'list.prepare_new_offer' : 'list.renew_offer',
@@ -2652,6 +2658,24 @@ function renderAliasList(items) {
       }
     }
 
+    function renderSavedAliasDnsCheck(state, proof, immediate = false) {
+      const status = ['present', 'missing', 'mismatch', 'invalid', 'error'].includes(proof.status) ? proof.status : 'error';
+      const params = {detail: proof.detail || '—'};
+      if (immediate || status !== 'present') {
+        showAliasDnsResult(state, 'bip353.public.' + status, params);
+      } else if (state.outputs?.[1]) {
+        state.outputs[1].hidden = false;
+        setLabel(state.outputs[1], 'bip353.public.' + status, params);
+      }
+      if (state.verifiedAt) {
+        state.verifiedAt.hidden = !proof.last_verified_at;
+        if (proof.last_verified_at) {
+          setLabel(state.verifiedAt, 'bip353.public.last_verified',
+            {date: new Date(proof.last_verified_at).toLocaleString()});
+        }
+      }
+    }
+
     function captureAliasDnsChecks() {
       return new Map(Array.from(renderAliasList.dnsNodes || [], ([name, state]) =>
         [name, {state, version: state.checkVersion, checking: state.checking}]));
@@ -2669,13 +2693,16 @@ function renderAliasList(items) {
             result.dns_name !== current.dns || result.address !== current.address) continue;
         // An explicit strict public check takes precedence over a later provider-only read.
         if (data.source !== 'public' && current.publicChecked) continue;
-        if (data.source === 'public') current.publicChecked = true;
+        if (data.source === 'public') {
+          // A busy or superseded check did not commit evidence. Keep the saved status.
+          if (!result.public_dns_verification) continue;
+          current.publicChecked = true;
+        }
         current.publication = result.status === 'present' ? 'published' : current.offer ? 'prepared' : 'none';
         setAliasPublicationStatus(current.status, current.publication);
         if (current.primaryCheck) current.primaryCheck.hidden = current.publication !== 'prepared';
-        if (data.source === 'public' && (target || current.outputs?.some(output => !output.hidden))) {
-          const status = ['present', 'missing', 'mismatch', 'invalid', 'error'].includes(result.status) ? result.status : 'error';
-          showAliasDnsResult(current, 'bip353.public.' + status, {detail: result.detail || '—'});
+        if (data.source === 'public') {
+          renderSavedAliasDnsCheck(current, result.public_dns_verification, !!target || current.outputs?.some(output => !output.hidden));
         }
         applied = true;
       }
@@ -2691,6 +2718,7 @@ function renderAliasList(items) {
       showAliasDnsResult(state, 'bip353.verify.checking');
       try {
         const response = await fetch('/api/bip353/verify-published?scope=aliases&source=public&alias=' + encodeURIComponent(name), {
+          method: 'POST', headers: {'X-CSRF-Token': getCookie('csrf_token') || ''},
           cache: 'no-store', credentials: 'same-origin'
         });
         const data = await readJsonOrThrow(response);
@@ -2799,6 +2827,7 @@ function renderAliasList(items) {
 
       try {
         const response = await fetch('/api/bip353/verify-published?scope=aliases&source=' + (provider === true ? 'provider' : 'public'), {
+          ...(provider === true ? {} : {method: 'POST', headers: {'X-CSRF-Token': getCookie('csrf_token') || ''}}),
           cache: 'no-store',
           credentials: 'same-origin'
         });

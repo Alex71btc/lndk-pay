@@ -2152,6 +2152,7 @@ class AliasResponse(BaseModel):
     dns_txt_name: Optional[str] = None
     dns_txt_content: Optional[str] = None
     publication_state: Literal["none", "prepared", "published"] = "none"
+    public_dns_verification: Optional[dict[str, Any]] = None
     dns_mode: str = "none"
     published: bool = False
     last_offer: Optional[str] = None
@@ -4166,27 +4167,8 @@ async def _resolve_lnurl_bech32_invoice(
 def get_bip353_base_domain(cfg=None):
     cfg = load_config() if cfg is None else cfg
 
-    # 1. explizit gesetzt
-    cfg_domain = str(cfg.get("bip353_base_domain", "")).strip().lower()
-    if cfg_domain:
-        return cfg_domain
+    return backend_config.bip353_base_domain(cfg)
 
-    # 2. aus public address ableiten (WICHTIG!)
-    public_addr = str(cfg.get("public_bolt12_address", "")).strip().lower()
-    if "@" in public_addr:
-        return public_addr.split("@", 1)[1]
-
-    # 3. ENV fallback
-    env_domain = os.environ.get("BIP353_BASE_DOMAIN", "").strip().lower()
-    if env_domain:
-        return env_domain
-
-    # 4. legacy fallback
-    env_addr = os.environ.get("PUBLIC_BIP353_ADDRESS", "").strip().lower()
-    if "@" in env_addr:
-        return env_addr.split("@", 1)[1]
-
-    return ""
 
 def _build_lnurl_info_for_address(address: str) -> dict[str, str]:
     normalized = (address or "").strip().lower()
@@ -4214,11 +4196,11 @@ def _alias_address(name: str) -> str:
     return f"{name}@{get_lnurl_base_domain()}"
 
 
-def _alias_dns_name(name: str) -> str:
-    cf = get_cloudflare_config()
+def _alias_dns_name(name: str, cfg=None) -> str:
+    cf = get_cloudflare_config() if cfg is None else (cfg.get("cloudflare") or {})
     # A receiving subdomain belongs in the TXT name even when Cloudflare
     # manages its parent zone (for example alice@phoenixd-test.example.com).
-    domain = get_bip353_base_domain() or get_lnurl_base_domain() or cf["zone_name"]
+    domain = get_bip353_base_domain(cfg) or get_lnurl_base_domain(cfg) or str(cf.get("zone_name", "")).strip()
     return f"{name}.user._bitcoin-payment.{domain}"
 
 
@@ -4319,10 +4301,10 @@ def _alias_is_combined(alias: dict[str, Any]) -> bool:
 
 def _build_alias_response(name: str, alias_data: dict[str, Any], cfg=None) -> dict[str, Any]:
     combined = _alias_is_combined(alias_data)
-    expected_dns_name = _alias_dns_name(name) if combined else None
-    bip353_domain = get_bip353_base_domain() or get_lnurl_base_domain()
-    backend_id = alias_data.get('backend_id', lightning_backends.LND_ID)
     cfg = load_config() if cfg is None else cfg
+    expected_dns_name = _alias_dns_name(name, cfg) if combined else None
+    bip353_domain = get_bip353_base_domain(cfg) or get_lnurl_base_domain(cfg)
+    backend_id = alias_data.get('backend_id', lightning_backends.LND_ID)
     offer = alias_data.get("last_offer")
     txt = build_bip353_txt_value(offer) if isinstance(offer, str) and offer.startswith("lno1") else None
     # published is a historical local preparation flag, not proof of DNS.
@@ -4333,6 +4315,15 @@ def _build_alias_response(name: str, alias_data: dict[str, Any], cfg=None) -> di
         and zone_id and alias_data.get("dns_zone_id") == zone_id
         and alias_data.get("dns_name") == expected_dns_name
         and _normalize_dns_txt_record(str(alias_data.get("dns_content") or "")) == _normalize_dns_txt_record(txt))
+    proof = backend_config.alias_dns_check(cfg, name)
+    if proof and (not txt or not expected_dns_name
+                  or proof["dns_name"] != expected_dns_name.lower().rstrip(".")
+                  or proof["offer_sha256"] != hashlib.sha256(offer.encode()).hexdigest()):
+        proof = None
+    # A later explicit public check can disprove earlier provider evidence.
+    # Preserve the provider metadata, but never call a failed public check green.
+    public_verification = _public_alias_dns_check_view(proof)
+    confirmed = (proof.get("status") == "present" and bool(proof.get("last_verified_at"))) if proof else provider_evidence
     lnurl_address = _alias_address(name) if get_lnurl_base_domain() and not privacy_mode_enabled() else None
     return {
         "backend_id": backend_id,
@@ -4355,7 +4346,8 @@ def _build_alias_response(name: str, alias_data: dict[str, Any], cfg=None) -> di
         "dns_content": alias_data.get("dns_content"),
         "dns_txt_name": expected_dns_name if txt and bip353_domain else None,
         "dns_txt_content": txt,
-        "publication_state": "published" if provider_evidence else "prepared" if txt else "none",
+        "publication_state": "published" if txt and confirmed else "prepared" if txt else "none",
+        "public_dns_verification": public_verification,
         "dns_mode": cfg.get("dns_mode", "none"),
         "published": bool(alias_data.get("published", False)),
         "last_offer": alias_data.get("last_offer"),
@@ -5232,10 +5224,10 @@ def _published_bip353_verification_entries(
                 {
                     "source": "alias",
                     "name": alias_name,
-                    "address": f"{alias_name}@{get_bip353_base_domain() or get_lnurl_base_domain()}",
+                    "address": f"{alias_name}@{get_bip353_base_domain(cfg) or get_lnurl_base_domain(cfg)}",
                     # Verify where wallets actually look, not a legacy saved
                     # name which may have omitted the receiving subdomain.
-                    "dns_name": _alias_dns_name(alias_name),
+                    "dns_name": _alias_dns_name(alias_name, cfg),
                     "expected_offer": str(alias_data.get("last_offer") or "").strip(),
                     "stored_dns_name": str(alias_data.get("dns_name") or ""),
                     "stored_zone_id": str(alias_data.get("dns_zone_id") or ""),
@@ -5385,8 +5377,63 @@ async def _verify_published_bip353_records(scope: str) -> dict[str, Any]:
     }
 
 
-async def _verify_public_bip353_records(scope: str, *, alias: Optional[str] = None) -> dict[str, Any]:
-    """Strict, provider-independent and read-only; never authorizes repair."""
+def _public_alias_dns_check_view(check):
+    if not check:
+        return None
+    return {key: check.get(key) for key in ("status", "detail", "checked_at", "last_verified_at")}
+
+
+def _persist_public_alias_dns_checks(snapshot, results, summary):
+    """Merge only evidence, under the existing atomic configuration lock."""
+    def commit(current):
+        changed = False
+        for item in results:
+            if item["source"] != "alias" or item["detail"] == "busy":
+                continue
+            name = item["name"]
+            binding = backend_config.alias_dns_binding(snapshot, name)
+            if not binding:
+                continue  # no prepared offer
+            expected_digest = hashlib.sha256(item["expected_offer"].encode()).hexdigest()
+            previous = backend_config.alias_dns_check(current, name)
+            checked_at = item.pop("_checked_at")
+            if (binding != backend_config.alias_dns_binding(current, name)
+                    or binding["dns_name"] != item["dns_name"].lower().rstrip(".")
+                    or binding["offer_sha256"] != expected_digest
+                    or previous != backend_config.alias_dns_check(snapshot, name)):
+                summary[item["status"]] -= 1
+                summary["error"] += 1
+                item.update(status="error", detail="configuration_changed")
+                continue
+            check = {
+                **binding, "status": item["status"], "detail": item["detail"],
+                "checked_at": checked_at,
+                "last_verified_at": checked_at if item["status"] == "present" else
+                    (previous or {}).get("last_verified_at"),
+            }
+            checks = current.get(backend_config.PUBLIC_ALIAS_DNS_CHECKS)
+            if not isinstance(checks, dict):
+                checks = {}
+                current[backend_config.PUBLIC_ALIAS_DNS_CHECKS] = checks
+            checks[name] = check
+            item["public_dns_verification"] = _public_alias_dns_check_view(check)
+            changed = True
+        return changed
+
+    try:
+        mutate_runtime_config(commit)
+    except OSError:
+        raise HTTPException(503, "Could not save public DNS verification") from None
+    finally:
+        for item in results:
+            item.pop("_checked_at", None)
+
+
+async def _verify_public_bip353_records(scope: str, *, alias: Optional[str] = None,
+                                        persist_aliases: bool = False) -> dict[str, Any]:
+    """Strict and provider-independent; optional local evidence, never DNS writes."""
+    if persist_aliases and scope != "aliases":
+        raise HTTPException(400, "Only alias verification can save publication evidence")
     if scope not in {"aliases", "history", "standard", "all"} or (alias is not None and scope != "aliases"):
         raise HTTPException(400, "Invalid BIP353 verification scope")
     if alias is not None:
@@ -5409,6 +5456,8 @@ async def _verify_public_bip353_records(scope: str, *, alias: Optional[str] = No
     # One diagnostic worker at a time leaves the other resolver slot for payments.
     # A bounded on-demand batch never queues a long backlog or retries.
     acquired = not PUBLIC_BIP353_VERIFY_LOCK.locked()
+    if not acquired and persist_aliases:
+        raise HTTPException(503, "Public DNS verification is busy. Try again.")
     if acquired:
         await PUBLIC_BIP353_VERIFY_LOCK.acquire()
     deadline = time.monotonic() + 30
@@ -5449,6 +5498,10 @@ async def _verify_public_bip353_records(scope: str, *, alias: Optional[str] = No
             results.append({**entry, "status": status, "detail": detail,
                             "expected_known": bool(expected), "needs_update": False,
                             "repairable": False, "replaceable": False})
+            if persist_aliases:
+                results[-1]["_checked_at"] = time.time_ns() // 1_000_000
+        if persist_aliases:
+            _persist_public_alias_dns_checks(cfg, results, summary)
     finally:
         if acquired:
             PUBLIC_BIP353_VERIFY_LOCK.release()
@@ -7377,6 +7430,19 @@ async def verify_published_bip353_records(
     if alias is not None:
         raise HTTPException(400, "Alias selection requires public DNS verification")
     return await _verify_published_bip353_records(scope)
+
+
+@app.post("/api/bip353/verify-published")
+async def verify_and_save_public_alias_dns(
+    request: StarletteRequest,
+    scope: Literal["aliases"] = "aliases",
+    source: Literal["public"] = "public",
+    alias: Optional[str] = None,
+):
+    require_pay_auth(request)
+    _require_csrf(request)
+    return JSONResponse(await _verify_public_bip353_records(scope, alias=alias, persist_aliases=True),
+                        headers=_no_store_headers())
 
 
 @app.post('/api/bip353/repair-aliases')

@@ -72,6 +72,65 @@ def load_config():
     return _deep_merge(DEFAULT_CONFIG, current)
 
 
+# Dedicated evidence, independent of the legacy local "published" flag and
+# Cloudflare publication metadata. Ordinary config writers do not own it.
+PUBLIC_ALIAS_DNS_CHECKS = "public_bip353_alias_checks"
+
+
+def bip353_base_domain(cfg):
+    """Existing explicit domain / address / environment precedence."""
+    domain = str(cfg.get("bip353_base_domain", "")).strip().lower()
+    if domain:
+        return domain
+    address = str(cfg.get("public_bolt12_address", "")).strip().lower()
+    if "@" in address:
+        return address.split("@", 1)[1]
+    domain = os.environ.get("BIP353_BASE_DOMAIN", "").strip().lower()
+    if domain:
+        return domain
+    address = os.environ.get("PUBLIC_BIP353_ADDRESS", "").strip().lower()
+    return address.split("@", 1)[1] if "@" in address else ""
+
+
+def alias_dns_binding(cfg, name):
+    """Bind evidence to the exact offer and canonical effective payment name."""
+    alias = (cfg.get("aliases") or {}).get(name)
+    if not isinstance(alias, dict):
+        return None
+    offer = alias.get("last_offer")
+    domain = bip353_base_domain({**DEFAULT_CONFIG, **cfg}) or str(cfg.get("lnurl_base_domain") or "").strip().lower() \
+        or os.environ.get("LNURL_BASE_DOMAIN", "").strip().lower()
+    if not isinstance(offer, str) or not offer.startswith("lno1") or not domain:
+        return None
+    return {
+        "dns_name": f"{name.lower()}.user._bitcoin-payment.{domain}".rstrip("."),
+        "offer_sha256": hashlib.sha256(offer.encode()).hexdigest(),
+    }
+
+
+def alias_dns_check(cfg, name):
+    binding = alias_dns_binding(cfg, name)
+    checks = cfg.get(PUBLIC_ALIAS_DNS_CHECKS)
+    check = checks.get(name) if isinstance(checks, dict) else None
+    if binding and isinstance(check, dict) and all(check.get(k) == v for k, v in binding.items()):
+        return check
+    return None
+
+
+def _prune_alias_dns_checks(cfg):
+    """Discard obsolete evidence on every atomic config update (including reverting later)."""
+    if PUBLIC_ALIAS_DNS_CHECKS not in cfg:
+        return
+    effective = _deep_merge(DEFAULT_CONFIG, cfg)
+    checks = cfg[PUBLIC_ALIAS_DNS_CHECKS]
+    valid = {name: check for name, check in checks.items() if alias_dns_check(effective, name)} \
+        if isinstance(checks, dict) else {}
+    if valid:
+        cfg[PUBLIC_ALIAS_DNS_CHECKS] = valid
+    else:
+        cfg.pop(PUBLIC_ALIAS_DNS_CHECKS, None)
+
+
 @contextmanager
 def config_write_transaction(path=None):
     """Cooperative cross-process lock; never hold across an await.
@@ -211,6 +270,13 @@ def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
                     cfg[key] = previous[key]
                 else:
                     cfg.pop(key, None)
+        # Rebase independently committed public DNS checks; a stale writer
+        # must neither drop new evidence nor restore old evidence.
+        if PUBLIC_ALIAS_DNS_CHECKS in previous:
+            cfg[PUBLIC_ALIAS_DNS_CHECKS] = previous[PUBLIC_ALIAS_DNS_CHECKS]
+        else:
+            cfg.pop(PUBLIC_ALIAS_DNS_CHECKS, None)
+        _prune_alias_dns_checks(cfg)
         cfg = _remember_initial_backend_setup(cfg)
         _write_config(cfg)
         # Return the committed snapshot for a multi-step lifecycle operation.
@@ -306,6 +372,7 @@ def update_raw_config(path, mutate):
             raise ValueError("Configuration must be a JSON object")
         if not mutate(current, existed):
             return False
+        _prune_alias_dns_checks(current)
         _atomic_write_config(path, current)
         return True
 
