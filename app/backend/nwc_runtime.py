@@ -22,13 +22,21 @@ from bolt11.exceptions import Bolt11Exception
 from coincurve import PublicKeyXOnly
 from fastapi import HTTPException
 
-from .nwc import _derive_nostr_pubkey_from_privkey_hex, load_connections, relay_access_token
+from .nwc import (
+    _derive_nostr_pubkey_from_privkey_hex, load_connections, relay_access_token,
+    relay_binding, relay_assignment, replace_relay_assignment, get_nwc_connection, confirm_relay_store,
+)
 from . import nwc_budget, nwc_history
 from .local_nwc_relay import LocalNwcRelay
 from .payment_outcomes import PaymentRejected
 
 _nwc_tasks: dict[str | None, asyncio.Task] = {}
 _nwc_task_bindings: dict[str | None, tuple] = {}
+_nwc_worker_queued: dict[asyncio.Task, dict[str, int]] = {}
+# A rename without a durable acknowledgement cannot authorize new payments.
+# On process restart the recovered store is authoritative; no worker from this
+# generation survives. In this process require a successful directory sync.
+_nwc_unconfirmed_reassignments: set[str] = set()
 _nwc_runtime_lock = asyncio.Lock()
 _nwc_dispatch_lock = asyncio.Lock()
 _nwc_pending_responses: dict[str, dict[str, Any]] = {}
@@ -158,7 +166,7 @@ def _find_matching_connection(event_pubkey: str, wallet_service_pubkey: str) -> 
     wallet_service_pubkey = (wallet_service_pubkey or "").strip().lower()
 
     for conn in load_connections():
-        if not bool(conn.get("enabled", True)):
+        if not bool(conn.get("enabled", True)) or conn.get("id") in _nwc_unconfirmed_reassignments:
             continue
         if str(conn.get("wallet_service_pubkey") or "").strip().lower() != wallet_service_pubkey:
             continue
@@ -477,7 +485,8 @@ async def _resend_pending_nwc_responses(
         _log(f"retrying pending responses: count={len(pending_for_relay)}")
     for pending in pending_for_relay:
         event_id = str(pending["signed_event"].get("id") or "")
-        if _nwc_pending_responses.get(event_id) is not pending:
+        if (_nwc_pending_responses.get(event_id) is not pending
+                or not _response_belongs_to_group(["OK", event_id], connections)):
             continue
         await _send_pending_nwc_response(ws, pending, retry=True)
         if paced:
@@ -776,6 +785,19 @@ async def _handle_request_event(
         return
 
     async with _nwc_dispatch_lock:
+        # Worker snapshots can outlive a policy change. Check the persisted
+        # assignment BEFORE claiming or retrying any request. This also fences
+        # queued events after a switch back to a previously used relay.
+        if conn:
+            if not conn.get("id") or conn["id"] in _nwc_unconfirmed_reassignments:
+                return
+            try:
+                current = _find_matching_connection(event.get("pubkey"), _extract_first_p_tag(event.get("tags") or []))
+            except (OSError, RuntimeError, ValueError, KeyError):
+                return
+            if (not current or relay_binding(current) != relay_binding(conn)
+                    or event.get("created_at", 0) <= current.get("relay_accept_after", 0)):
+                return
         await _claim_and_dispatch_request(ws, conn, event, event_id)
 
 
@@ -1527,6 +1549,24 @@ def _handle_notice_message(conn: dict[str, Any], data: list[Any]) -> None:
     _log(f"NOTICE on {conn.get('name')}: {_safe_log_text(notice)}")
 
 
+def _response_belongs_to_group(data, connections):
+    pending = _nwc_pending_responses.get(str(data[1])) if len(data) > 1 else None
+    if pending is None:
+        return True
+    for conn in connections:
+        if (pending["client_pubkey"] != conn.get("client_pubkey")
+                or pending["wallet_service_pubkey"] != conn.get("wallet_service_pubkey")):
+            continue
+        if not conn.get("id"):
+            return True
+        try:
+            current = _find_matching_connection(pending["client_pubkey"], pending["wallet_service_pubkey"])
+        except (OSError, RuntimeError, ValueError, KeyError):
+            return False
+        return bool(current and relay_binding(current) == relay_binding(conn))
+    return False
+
+
 def _handle_ok_message(conn: dict[str, Any], data: list[Any]) -> None:
     event_id = str(data[1] if len(data) > 1 else "").strip()
     accepted = data[2] if len(data) > 2 else None
@@ -1610,6 +1650,8 @@ async def handle_nwc_message(ws, conn: dict[str, Any], msg: str) -> None:
         return
 
     if msg_type == "OK":
+        if not _response_belongs_to_group(data, [conn]):
+            return
         _handle_ok_message(conn, data)
         return
 
@@ -1706,6 +1748,8 @@ async def handle_nwc_relay_message(
         _handle_notice_message(label, data)
         return None
     if msg_type == "OK":
+        if not _response_belongs_to_group(data, connections):
+            return None
         try:
             _handle_ok_message(label, data)
         except NwcRelayPublishRejected:
@@ -1717,7 +1761,8 @@ async def handle_nwc_relay_message(
                 nwc_history.trace_runtime("reply_throttled")
                 if pending["send_count"] == 1:
                     await asyncio.sleep(1)
-                    if _nwc_pending_responses.get(str(data[1])) is pending:
+                    if (_nwc_pending_responses.get(str(data[1])) is pending
+                            and _response_belongs_to_group(data, connections)):
                         await _send_pending_nwc_response(ws, pending, retry=True)
         return None
     if msg_type == "CLOSED":
@@ -1789,13 +1834,19 @@ async def nwc_relay_loop(
     connections: list[dict[str, Any]],
     *,
     local_relay: LocalNwcRelay | None = None,
+    initial_since: int | None = None,
 ) -> None:
     names = ", ".join(
         str(conn.get("name") or "NWC Connection").strip()
         for conn in connections
     )
     failure_count = 0
-    subscription_since = int(time.time()) - NWC_INITIAL_LOOKBACK_SECONDS
+    # One REQ covers all pairs. An individual event's timestamp is not a
+    # watermark for the others (even a verified or already claimed event can
+    # be ahead of their clocks). Retain the original group lookback across
+    # reconnects, bounded by the same freshness horizon as durable claims.
+    subscription_start = (initial_since if initial_since is not None
+                          else int(time.time()) - NWC_INITIAL_LOOKBACK_SECONDS)
     info_event_published_at: float | None = None
 
     while True:
@@ -1828,13 +1879,20 @@ async def nwc_relay_loop(
                     ws,
                     relay,
                     connections,
-                    since=subscription_since,
+                    since=max(subscription_start, int(time.time()) - NWC_REQUEST_DEDUP_TTL_SECONDS),
                 )
 
                 interval = LOCAL_NWC_INFO_REPUBLISH_SECONDS if local_relay is not None else NWC_INFO_REPUBLISH_SECONDS
                 transport = "integrated" if local_relay is not None else "external"
                 nwc_history.trace_runtime("worker_connected", transport=transport, pairs=len(connections))
                 inbox = asyncio.Queue(maxsize=NWC_RELAY_INBOX_LIMIT)
+                worker = asyncio.current_task()
+                queued = _nwc_worker_queued[worker] = {}
+
+                async def enqueue(message):
+                    _, event = message
+                    queued[event["id"]] = event["created_at"]
+                    await inbox.put(message)
 
                 async def receive():
                     nonlocal info_event_published_at
@@ -1848,7 +1906,7 @@ async def nwc_relay_loop(
                             await _publish_nwc_info_event(ws, connections[0])
                             info_event_published_at = time.monotonic()
                             continue
-                        await handle_nwc_relay_message(ws, relay, connections, msg, enqueue=inbox.put,
+                        await handle_nwc_relay_message(ws, relay, connections, msg, enqueue=enqueue,
                                                        retry_in_place=local_relay is not None)
 
                 # The reader continues to consume relay acknowledgements while
@@ -1868,11 +1926,16 @@ async def nwc_relay_loop(
                         finally:
                             await _cancel_nwc_task(next_request)
                         await _handle_request_event(ws, matched, event)
-                        subscription_since = max(subscription_since, event["created_at"] - 5)
+                        queued.pop(event["id"], None)
                 finally:
-                    await _cancel_nwc_task(reader)
-                    if retry_task is not None:
-                        await _cancel_nwc_task(retry_task)
+                    try:
+                        await _cancel_nwc_task(reader)
+                    finally:
+                        try:
+                            if retry_task is not None:
+                                await _cancel_nwc_task(retry_task)
+                        finally:
+                            _nwc_worker_queued.pop(worker, None)
 
         except Exception as exc:
             if (
@@ -1912,7 +1975,8 @@ def _get_enabled_connections() -> list[dict[str, Any]]:
 
     from .app import lightning_backends, load_config
     cfg = load_config()
-    enabled = [c for c in connections if bool(c.get("enabled", True)) and (
+    enabled = [c for c in connections if bool(c.get("enabled", True))
+        and c.get("id") not in _nwc_unconfirmed_reassignments and (
         c.get("backend_id", lightning_backends.LND_ID) != lightning_backends.LND_ID
         or lightning_backends.lnd_enabled(cfg)
     )]
@@ -1929,12 +1993,18 @@ def _log_scheduled_connection(conn: dict[str, Any]) -> None:
 
 
 async def _cancel_nwc_task(task: asyncio.Task) -> None:
+    caller = asyncio.current_task()
+    cancelling = caller.cancelling() if caller is not None else 0
     if not task.done():
         task.cancel()
     try:
         await task
     except asyncio.CancelledError:
-        pass
+        # Suppress the child's cancellation, not a NEW cancellation of this
+        # worker. Otherwise a worker can continue into the dispatch lock while
+        # reassignment owns it and is waiting for that very worker to terminate.
+        if caller is not None and caller.cancelling() > cancelling:
+            raise
     except Exception:
         pass
 
@@ -1949,15 +2019,17 @@ async def _stop_all_nwc_tasks() -> None:
     _nwc_task_bindings.clear()
 
 
-async def _start_nwc_tasks() -> None:
+async def _start_nwc_tasks(*, resume_cursors=None, exclude_connection_id=None) -> None:
     global _nwc_tasks
+    resume_cursors = resume_cursors or {}
 
     if not _get_server_privkey():
         _log("server key locked, relay connections waiting for unlock")
         await _stop_all_nwc_tasks()
         return
 
-    enabled = _get_enabled_connections()
+    enabled = [item for item in _get_enabled_connections()
+               if exclude_connection_id is None or item.get("id") != exclude_connection_id]
     if not enabled:
         _log("no enabled connections, runtime idle")
 
@@ -1983,15 +2055,14 @@ async def _start_nwc_tasks() -> None:
             f"scheduling shared relay connection: relay={relay} "
             f"logical_connections={len(relay_connections)}"
         )
-        await _reconcile_nwc_task(relay, relay, relay_connections)
+        await _reconcile_nwc_task(relay, relay, relay_connections, initial_since=resume_cursors.get(relay))
 
-    await _schedule_local_nwc(local_relay, enabled)
+    await _schedule_local_nwc(local_relay, enabled, initial_since=resume_cursors.get(None))
 
 
-async def _reconcile_nwc_task(key, url, connections, *, local_relay=None):
+async def _reconcile_nwc_task(key, url, connections, *, local_relay=None, initial_since=None):
     bindings = (id(local_relay), frozenset(
-        (conn.get("id"), conn.get("wallet_service_pubkey"), conn.get("client_pubkey"), conn.get("backend_id"))
-        for conn in connections
+        relay_binding(conn) for conn in connections
     ))
     current = _nwc_tasks.get(key)
     if connections and current and not current.done() and _nwc_task_bindings.get(key) == bindings:
@@ -2001,14 +2072,18 @@ async def _reconcile_nwc_task(key, url, connections, *, local_relay=None):
         _nwc_task_bindings.pop(key, None)
     if connections and url:
         options = {"local_relay": local_relay} if local_relay is not None else {}
+        if initial_since is not None:
+            options["initial_since"] = initial_since
         _nwc_tasks[key] = asyncio.create_task(nwc_relay_loop(url, connections, **options))
         _nwc_task_bindings[key] = bindings
 
 
-async def _schedule_local_nwc(relay: LocalNwcRelay | None, connections: list[dict[str, Any]]) -> None:
+async def _schedule_local_nwc(relay: LocalNwcRelay | None, connections: list[dict[str, Any]],
+                              *, initial_since=None) -> None:
     local = ([conn for conn in connections if relay.owns_connection(conn)]
              if relay and relay.enabled and relay.supervising else [])
-    await _reconcile_nwc_task(None, relay.url if local else None, local, local_relay=relay)
+    await _reconcile_nwc_task(None, relay.url if local else None, local, local_relay=relay,
+                              initial_since=initial_since)
 
 
 def relay_access_pairs(relay: LocalNwcRelay) -> list[dict[str, str]]:
@@ -2022,6 +2097,7 @@ def relay_access_pairs(relay: LocalNwcRelay) -> list[dict[str, str]]:
         pairs = []
         for item in load_connections():
             if (not relay.owns_connection(item) or not item.get("enabled", True)
+                    or item.get("id") in _nwc_unconfirmed_reassignments
                     or item.get("wallet_service_pubkey") != signer):
                 continue
             try:
@@ -2041,6 +2117,155 @@ def relay_access_pairs(relay: LocalNwcRelay) -> list[dict[str, str]]:
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         _log("Relay access metadata unavailable; revoking all client grants")
         return []
+
+
+def _worker_key(item):
+    return None if item.get("relay_source") == "integrated" else item.get("relay_url")
+
+
+def _discard_pair_responses(item):
+    for response_id, pending in list(_nwc_pending_responses.items()):
+        if (pending["client_pubkey"] == item["client_pubkey"]
+                and pending["wallet_service_pubkey"] == item["wallet_service_pubkey"]):
+            _remove_pending_nwc_response(response_id)
+
+
+async def _revoke_unconfirmed_relay(relay, integrated, current):
+    # A failed rename/read-back or policy exchange must not leave the old
+    # integrated grants installed while new workers are being scheduled.
+    if not integrated or not relay or not relay.enabled:
+        return True
+    if current is not None:
+        try:
+            if await relay.refresh_access():
+                return True
+        except Exception:
+            pass
+    # Last resort: stop this generation if its policy cannot be established.
+    # Other identities are not edited. The operator can restart the relay
+    # using the stored configuration (or the next app startup does so).
+    try:
+        await relay.close()
+        return True
+    except Exception as exc:
+        _log(f"relay reassignment revocation not confirmed: {type(exc).__name__}")
+        return False
+
+
+async def _resume_unaffected_workers(resume_cursors, exclude_connection_id=None):
+    try:
+        await _start_nwc_tasks(resume_cursors=resume_cursors, exclude_connection_id=exclude_connection_id)
+    except Exception as exc:
+        # Keep the actual storage outcome reportable even if reconciliation
+        # itself fails. Never retry a wallet dispatch from this path.
+        _log(f"relay reassignment runtime recovery pending: {type(exc).__name__}")
+
+
+async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activate=None):
+    """Caller owns relay_control_lock; serialize runtime then durable dispatch.
+
+    validate() re-reads the authorized current record and target after each wait.
+    The returned tuple describes the actual on-disk state, even on failure.
+    """
+    async with _nwc_runtime_lock, _nwc_dispatch_lock:
+        old, target = validate()
+        if connection_id in _nwc_unconfirmed_reassignments:
+            try:
+                confirm_relay_store()
+            except OSError:
+                return old, "store_unconfirmed"
+            # A previous failure may also have left local revocation
+            # unacknowledged. Re-establish the policy with this pair fenced.
+            if not await _revoke_unconfirmed_relay(relay, True, old):
+                return old, "runtime_pending"
+            _nwc_unconfirmed_reassignments.discard(connection_id)
+            old, target = validate()
+        changed = relay_assignment(old) != target
+        integrated = (old.get("relay_source") == "integrated"
+                      or target.get("relay_source") == "integrated")
+        resume_cursors = {}
+        if changed:
+            # Stop both affected transport groups, including readers and reply
+            # retry tasks, before changing the binding. No wallet dispatch can
+            # be cancelled here: the dispatch lock has already drained it.
+            for key in {_worker_key(old), _worker_key(target)}:
+                task = _nwc_tasks.get(key)
+                if task:
+                    queued = _nwc_worker_queued.get(task)
+                    await _cancel_nwc_task(task)
+                    if queued:
+                        # Give unrelated pairs sharing this worker a chance to
+                        # retrieve queued requests on its existing subscription.
+                        now = int(time.time())
+                        resume_cursors[key] = max(now - NWC_REQUEST_DEDUP_TTL_SECONDS,
+                            min(now - NWC_INITIAL_LOOKBACK_SECONDS, min(queued.values()) - 5))
+                _nwc_tasks.pop(key, None)
+                _nwc_task_bindings.pop(key, None)
+            try:
+                old, target = validate()
+            except Exception:
+                await _resume_unaffected_workers(resume_cursors)
+                raise
+            try:
+                replace_relay_assignment(connection_id, revision=revision, assignment=target,
+                    accept_after=int(time.time()) + NWC_REQUEST_CLOCK_SKEW_SECONDS)
+            except Exception:
+                # The atomic rename may have completed before directory fsync
+                # failed. Never blindly undo a committed assignment.
+                try:
+                    current = get_nwc_connection(connection_id)
+                except Exception:
+                    current = None
+                if current is None or relay_binding(current) != relay_binding(old):
+                    _nwc_unconfirmed_reassignments.add(connection_id)
+                    _discard_pair_responses(old)
+                    await _revoke_unconfirmed_relay(relay, integrated, current)
+                    if current:
+                        await _resume_unaffected_workers(resume_cursors, connection_id)
+                    return current, "store_unconfirmed" if current else "store_unknown"
+                await _resume_unaffected_workers(resume_cursors)
+                return current, "store_failed"
+            _discard_pair_responses(old)
+
+        try:
+            current = get_nwc_connection(connection_id)
+        except Exception:
+            current = None
+        if current is None:
+            _nwc_unconfirmed_reassignments.add(connection_id)
+            await _revoke_unconfirmed_relay(relay, integrated, None)
+            return None, "store_unknown"
+        if (relay_assignment(current) != target
+                or current.get("settings_revision", 0) != revision + int(changed)):
+            _nwc_unconfirmed_reassignments.add(connection_id)
+            _discard_pair_responses(old)
+            await _revoke_unconfirmed_relay(relay, integrated, current)
+            return current, "store_unconfirmed"
+        try:
+            # Revoke old integrated grants / install new ones before scheduling
+            # the new transport. A failed ACK is never reported as success.
+            if integrated and relay and relay.enabled:
+                required = None
+                if (current.get("enabled", True) and current.get("relay_source") == "integrated"
+                        and not relay.legacy_loopback):
+                    from .app import lightning_backends, load_config
+                    try:
+                        lightning_backends.bound(load_config(), current.get("backend_id", "lnd-default"))
+                    except HTTPException:
+                        pass  # Preserve intentionally inactive backend bindings.
+                    else:
+                        required = current["client_pubkey"]
+                if not await relay.refresh_access(required_client=required):
+                    raise RuntimeError("relay policy not acknowledged")
+            if activate:
+                activate()
+            await _start_nwc_tasks(resume_cursors=resume_cursors)
+        except Exception:
+            if not await _revoke_unconfirmed_relay(relay, integrated, current):
+                _nwc_unconfirmed_reassignments.add(connection_id)
+            await _resume_unaffected_workers(resume_cursors, connection_id)
+            return current, "runtime_pending"
+        return current, "changed" if changed else "unchanged"
 
 
 async def sync_local_nwc_runtime(relay: LocalNwcRelay) -> None:

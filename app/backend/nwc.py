@@ -217,10 +217,57 @@ def edit_nwc_connection(
     _write_store(items)
 
 
+# Only these fields describe a connection's relay assignment. The generation
+# fences stale workers and the per-generation capability revokes old local URIs.
+RELAY_ASSIGNMENT_FIELDS = ("relay_url", "relay_source", "relay_runtime_url",
+                           "relay_access", "shared_relay_ingress")
+
+
+def relay_assignment(item):
+    return {key: item[key] for key in RELAY_ASSIGNMENT_FIELDS if key in item}
+
+
+def relay_binding(item):
+    return (item.get("id"), item.get("client_pubkey"), item.get("wallet_service_pubkey"),
+            item.get("backend_id", "lnd-default"), item.get("relay_generation", 0),
+            item.get("relay_accept_after", 0), tuple(sorted(relay_assignment(item).items())))
+
+
+def confirm_relay_store():
+    """Re-establish directory durability after a lost rename acknowledgement."""
+    from backend.local_secret_key import _fsync_directory
+    _fsync_directory(NWC_CONNECTIONS_PATH.parent)
+
+
+def replace_relay_assignment(connection_id, *, revision, assignment, accept_after):
+    """CAS and atomic raw-store replacement; never decrypt or rewrap a secret."""
+    from backend.nwc_budget import BudgetEditConflict
+    items = _read_store()
+    index = _find_connection_index(items, connection_id)
+    if index < 0:
+        raise KeyError(connection_id)
+    item = items[index]
+    if item.get("settings_revision", 0) != revision:
+        raise BudgetEditConflict("NWC settings changed")
+    if relay_assignment(item) == assignment:
+        return
+    for field in RELAY_ASSIGNMENT_FIELDS:
+        item.pop(field, None)
+    item.update(assignment)
+    item["relay_generation"] = item.get("relay_generation", 0) + 1
+    # Never reduce an earlier fence (e.g. a second switch during the clock window).
+    item["relay_accept_after"] = max(item.get("relay_accept_after", 0), accept_after)
+    item["settings_revision"] = revision + 1
+    _write_store(items)
+
+
 def relay_access_token(item: dict[str, Any]) -> str:
+    message = b"bolt12-pay:relay-pair:v1:" + item["id"].encode("ascii")
+    if generation := item.get("relay_generation", 0):
+        message += b":generation:" + str(generation).encode("ascii")
     return hmac.new(
         bytes.fromhex(item["client_secret"]),
-        b"bolt12-pay:relay-pair:v1:" + item["id"].encode("ascii"),
+        message,
         hashlib.sha256,
     ).hexdigest()
 
@@ -245,17 +292,19 @@ def build_nwc_uri(item: dict[str, Any]) -> str:
 
 
 def toggle_nwc_connection(connection_id: str) -> dict[str, Any]:
-    items = list_nwc_connections()
+    # Authenticate/decrypt as before; do not mutate a locked store.
+    current = get_nwc_connection(connection_id)
+    if current is None:
+        raise KeyError("NWC connection not found")
+    items = _read_store()
     index = _find_connection_index(items, connection_id)
-
     if index < 0:
         raise KeyError("NWC connection not found")
-
     item = items[index]
     item["enabled"] = not bool(item.get("enabled", True))
-
-    _save_raw(items)
-    return item
+    item["settings_revision"] = item.get("settings_revision", 0) + 1
+    _write_store(items)
+    return {**current, "enabled": item["enabled"], "settings_revision": item["settings_revision"]}
 
 
 def delete_nwc_connection(connection_id: str) -> None:

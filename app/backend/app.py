@@ -72,6 +72,8 @@ from backend.nwc import (
     build_nwc_uri,
     toggle_nwc_connection,
     delete_nwc_connection,
+    relay_assignment,
+    PAIR_RELAY_ACCESS,
 )
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad, unpad
@@ -2241,6 +2243,16 @@ class NwcConnectionEditRequest(BaseModel):
     max_payment_sat: int = Field(strict=True, ge=0, le=100000000)
     budget_period: Literal["none", "day", "week", "month"]
     budget_amount_sat: int = Field(strict=True, ge=0, le=1000000000)
+
+
+class NwcRelayReassignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: int = Field(strict=True, ge=0)
+    relay_source: Literal["external", "integrated"]
+    # Also required for integrated: reject a stale advertised address instead
+    # of choosing a different public/private mode on the user's behalf.
+    relay_url: str = Field(min_length=1, max_length=2048)
 
 
 # --- App -------------------------------------------------------------------
@@ -16321,6 +16333,21 @@ async def _ensure_nostr_server_key_for_nwc(*, for_zaps=False) -> str:
         return _nostr_server_pubkey_hex()
 
 
+# All NWC store mutations serialize with relay configuration/lifecycle changes.
+# Also available for direct route calls without running the application lifespan.
+app.state.relay_control_lock = asyncio.Lock()
+
+
+async def _create_external_nwc_pair(relay, payload, request, wallet_service_pubkey):
+    async with app.state.relay_control_lock:
+        require_nwc_auth(request)
+        if relay and relay.enabled and relay.uses_endpoint(payload.relay_url.strip()):
+            raise HTTPException(409, "Select the integrated relay explicitly to use this endpoint.")
+        item = _store_nwc_pair(payload, wallet_service_pubkey, payload.relay_url)
+        await reload_nwc_runtime()
+        return item
+
+
 @app.post("/api/admin/nwc/connections")
 async def api_admin_nwc_connections_create(
     payload: NwcConnectionCreateRequest,
@@ -16353,10 +16380,7 @@ async def api_admin_nwc_connections_create(
         # Keep the transaction and its lifecycle lock together if the request disconnects.
         item = await asyncio.shield(_create_integrated_nwc_pair(relay, payload, request, wallet_service_pubkey))
     else:
-        if relay and relay.enabled and relay.uses_endpoint(payload.relay_url.strip()):
-            raise HTTPException(409, "Select the integrated relay explicitly to use this endpoint.")
-        item = _store_nwc_pair(payload, wallet_service_pubkey, payload.relay_url)
-        await asyncio.shield(reload_nwc_runtime())
+        item = await asyncio.shield(_create_external_nwc_pair(relay, payload, request, wallet_service_pubkey))
     return {"ok": True, "connection": {**item, "uri": build_nwc_uri(item)}}
 
 
@@ -16446,31 +16470,33 @@ async def api_admin_nwc_connections_edit(
     require_pay_auth(request)
     require_nwc_auth(request)
 
-    try:
-        nwc_budget.BudgetStore(_db_conn).edit_connection(
-            connection_id,
-            name=payload.name,
-            revision=payload.revision,
-            permissions={
-                "get_info": payload.allow_get_info,
-                "get_balance": payload.allow_get_balance,
-                "pay_invoice": payload.allow_pay_invoice,
-            },
-            limits={
-                "max_payment_sat": payload.max_payment_sat,
-                "budget_period": payload.budget_period,
-                "budget_amount_sat": payload.budget_amount_sat,
-            },
-        )
-    except KeyError:
-        raise HTTPException(404, "NWC connection not found") from None
-    except nwc_budget.BudgetEditConflict:
-        raise HTTPException(409, "NWC settings changed. Reload the connection before editing.") from None
-    except nwc_budget.BudgetEditInvalid as exc:
-        raise HTTPException(422, str(exc)) from None
-    except (OSError, sqlite3.Error, ValueError):
-        raise HTTPException(503, "NWC connection settings could not be updated safely.") from None
-    return JSONResponse({"ok": True}, headers=_no_store_headers())
+    async with app.state.relay_control_lock:
+        require_nwc_auth(request)
+        try:
+            nwc_budget.BudgetStore(_db_conn).edit_connection(
+                connection_id,
+                name=payload.name,
+                revision=payload.revision,
+                permissions={
+                    "get_info": payload.allow_get_info,
+                    "get_balance": payload.allow_get_balance,
+                    "pay_invoice": payload.allow_pay_invoice,
+                },
+                limits={
+                    "max_payment_sat": payload.max_payment_sat,
+                    "budget_period": payload.budget_period,
+                    "budget_amount_sat": payload.budget_amount_sat,
+                },
+            )
+        except KeyError:
+            raise HTTPException(404, "NWC connection not found") from None
+        except nwc_budget.BudgetEditConflict:
+            raise HTTPException(409, "NWC settings changed. Reload the connection before editing.") from None
+        except nwc_budget.BudgetEditInvalid as exc:
+            raise HTTPException(422, str(exc)) from None
+        except (OSError, sqlite3.Error, ValueError):
+            raise HTTPException(503, "NWC connection settings could not be updated safely.") from None
+        return JSONResponse({"ok": True}, headers=_no_store_headers())
 
 
 @app.post("/api/admin/nwc/connections/{connection_id}/toggle")
@@ -16478,12 +16504,7 @@ async def api_admin_nwc_connections_toggle(connection_id: str, request: Starlett
     require_pay_auth(request)
     require_nwc_auth(request)
 
-    try:
-        item = toggle_nwc_connection(connection_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="NWC connection not found")
-
-    await asyncio.shield(reload_nwc_runtime())
+    item = await asyncio.shield(_mutate_nwc_connection(connection_id, request, toggle=True))
     return {"ok": True, "connection": {
         **item,
         "uri": build_nwc_uri(item),
@@ -16499,20 +16520,201 @@ async def api_admin_nwc_connections_delete(connection_id: str, request: Starlett
     require_pay_auth(request)
     require_nwc_auth(request)
 
-    try:
-        delete_nwc_connection(connection_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="NWC connection not found")
-
-    await asyncio.shield(reload_nwc_runtime())
+    await asyncio.shield(_mutate_nwc_connection(connection_id, request, toggle=False))
     return {"ok": True}
+
+
+async def _mutate_nwc_connection(connection_id, request, *, toggle):
+    async with app.state.relay_control_lock:
+        require_nwc_auth(request)
+        try:
+            item = (toggle_nwc_connection(connection_id) if toggle
+                    else delete_nwc_connection(connection_id))
+        except KeyError:
+            raise HTTPException(404, "NWC connection not found") from None
+        await reload_nwc_runtime()
+        return item
+
+
+def _nwc_relay_target(payload, item, relay, request, *, require_shared_ready=True):
+    url = payload.relay_url
+    try:
+        _validate_nostr_relay_url(url, 2048)
+        if "\\" in url:
+            raise ValueError("invalid relay URL")
+        # Use the same WebSocket URI parser the NWC runtime uses.
+        from websockets.uri import parse_uri
+        parse_uri(url)
+    except (ValueError, UnicodeError, websockets.exceptions.InvalidURI):
+        raise HTTPException(422, "Invalid NWC relay address.") from None
+
+    if payload.relay_source == "external":
+        # A private external relay is an authorized configuration, not a
+        # public diagnostic target. Never probe arbitrary addresses here.
+        def authority(value):
+            # Compare equivalent IP literals without a DNS query (including
+            # Docker's mapped IPv6 and legacy numeric loopback spellings).
+            import ipaddress
+            import socket
+            parts = urlsplit(value)
+            host = (parts.hostname or "").rstrip(".")
+            try:
+                address = ipaddress.ip_address(host)
+            except ValueError:
+                try:
+                    address = ipaddress.IPv4Address(socket.inet_aton(host))
+                except OSError:
+                    address = None
+            if address is not None:
+                address = getattr(address, "ipv4_mapped", None) or address
+                host = "localhost" if address.is_loopback or address.is_unspecified else str(address)
+            return host, parts.port or (443 if parts.scheme == "wss" else 80)
+
+        reserved = []
+        if relay:
+            reserved.extend((relay.url, relay.local_client_address, relay.public_wss_url,
+                             relay.shared_bridge.origin))
+        if item.get("relay_source") == "integrated":
+            reserved.extend((item.get("relay_url"), item.get("relay_runtime_url")))
+        if ((relay and relay.uses_endpoint(url))
+                or any(authority(endpoint) == authority(url) for endpoint in reserved if endpoint)):
+            raise HTTPException(409, "Select the integrated relay explicitly to use this endpoint.")
+        if item.get("relay_source") != "integrated" and item.get("relay_url") == url:
+            return relay_assignment(item)
+        return {"relay_url": url}
+
+    if relay is None or url != _relay_address_for_request(relay, request):
+        raise HTTPException(409, "relay.nwc_address_unavailable")
+    target = {"relay_url": url, "relay_source": "integrated"}
+    if relay.url != url:
+        target["relay_runtime_url"] = relay.url
+    if not relay.legacy_loopback:
+        target["relay_access"] = PAIR_RELAY_ACCESS
+        if relay.shared_bridge.origin == url:
+            if require_shared_ready and not relay.shared_bridge.issue_for(url):
+                raise HTTPException(409, "relay.nwc_address_unavailable")
+            target["shared_relay_ingress"] = "shared-domain-v1"
+    if (item.get("relay_source") == "integrated" and relay.owns_connection(item)
+            and item.get("relay_url") == url
+            and item.get("relay_access") == target.get("relay_access")
+            and item.get("shared_relay_ingress") == target.get("shared_relay_ingress")):
+        # A secured pair belongs to the instance, not its historical runtime port.
+        return relay_assignment(item)
+    if relay.legacy_loopback and item.get("relay_source") == "integrated":
+        raise HTTPException(409, "The legacy loopback relay cannot revoke a previous client address.")
+    if not relay.owns_connection(item) and sum(
+        relay.owns_connection(other) for other in load_connection_metadata()
+    ) >= MAX_CONNECTIONS_PER_SUBSCRIPTION:
+        raise HTTPException(409, "The integrated relay has reached its NWC connection limit.")
+    return target
+
+
+@app.post("/api/admin/nwc/connections/{connection_id}/relay")
+async def api_admin_nwc_connections_reassign(
+    connection_id: str, payload: NwcRelayReassignmentRequest, request: StarletteRequest,
+):
+    require_pay_auth(request)
+    require_nwc_auth(request)
+    _require_csrf(request)
+    return await asyncio.shield(_reassign_nwc_connection(connection_id, payload, request))
+
+
+async def _reassign_nwc_connection(connection_id, payload, request):
+    async with app.state.relay_control_lock:
+        # LND deactivation can rewrap the global Nostr/NWC store. Its existing
+        # maintenance gate also applies to a Phoenix-bound pair's metadata.
+        with lightning_backends.lnd_operation():
+            return await _reassign_nwc_connection_locked(connection_id, payload, request)
+
+
+async def _reassign_nwc_connection_locked(connection_id, payload, request):
+    relay = getattr(app.state, "local_nwc_relay", None)
+
+    def validate(*, require_shared_ready=True):
+        require_nwc_auth(request)
+        try:
+            item = get_nwc_connection(connection_id)
+        except (OSError, ValueError, RuntimeError, KeyError):
+            raise HTTPException(503, "NWC connection could not be read safely.") from None
+        if item is None:
+            raise HTTPException(404, "NWC connection not found")
+        if item.get("settings_revision", 0) != payload.revision:
+            raise HTTPException(409, "NWC settings changed. Reload the connection before editing.")
+        signer = _nostr_server_pubkey_hex()
+        if not signer or item.get("wallet_service_pubkey") != signer:
+            raise HTTPException(409, "Restore the original NWC signer before changing the relay.")
+        client = _derive_pubkey_from_privkey_hex(item.get("client_secret") or "")
+        if not client or client != item.get("client_pubkey"):
+            raise HTTPException(409, "Restore the original NWC client key before changing the relay.")
+        target = _nwc_relay_target(payload, item, relay, request,
+                                   require_shared_ready=require_shared_ready)
+        if (require_shared_ready and payload.relay_source == "integrated"
+                and item.get("enabled", True) and relay_assignment(item) != target
+                and relay.status()["state"] != "ready"):
+            raise HTTPException(503, "relay.nwc_start_failed")
+        return item, target
+
+    old, target = validate(require_shared_ready=False)
+    activating = bool(payload.relay_source == "integrated" and old.get("enabled", True)
+                      and relay and not relay.enabled and relay_assignment(old) != target)
+    activation_saved = False
+
+    def persist_activation():
+        nonlocal activation_saved
+        _save_local_relay_fields({RELAY_ENABLED_KEY: True})
+        activation_saved = True
+
+    try:
+        if activating:
+            if relay.legacy_loopback:
+                raise HTTPException(503, "relay.nwc_start_failed")
+            relay.enabled = True
+        if (payload.relay_source == "integrated" and old.get("enabled", True)
+                and relay.enabled and relay.status()["state"] != "ready"):
+            if not relay.supervising:
+                _start_local_nwc_relay(relay)
+            try:
+                ready = relay.supervising and await asyncio.wait_for(relay.wait_ready(), timeout=16)
+            except TimeoutError:
+                ready = False
+            if not ready:
+                raise HTTPException(503, "relay.nwc_start_failed")
+        current, status = await reassign_nwc_relay(
+            connection_id, payload.revision, validate, relay,
+            activate=persist_activation if activating else None,
+        )
+    finally:
+        if activating and not activation_saved:
+            # The config write may have renamed before reporting a failure.
+            relay.enabled = load_config().get(RELAY_ENABLED_KEY) is True
+            if not relay.enabled:
+                await relay.close()
+                await sync_local_nwc_runtime(relay)
+
+    # A session may expire while draining an in-flight wallet operation.
+    # Only an authenticated caller receives the updated pairing URI.
+    require_nwc_auth(request)
+    ok = status in ("changed", "unchanged")
+    result = {"ok": ok, "status": status,
+              "stored_state": ("unknown" if current is None else
+                               "target" if relay_assignment(current) == target else "previous")}
+    if current is not None:
+        result["connection"] = {
+            "id": current["id"], "enabled": current.get("enabled", True),
+            "revision": current.get("settings_revision", 0),
+            "relay_generation": current.get("relay_generation", 0),
+            "relay_accept_after": current.get("relay_accept_after", 0),
+            **relay_assignment(current), "uri": build_nwc_uri(current),
+        }
+    return JSONResponse(result, status_code=200 if ok else 503, headers=_no_store_headers())
+
 
 # ===== END ZAP EVENTS =====
 
 
 from .nwc_runtime import (
     start_nwc_runtime, reload_nwc_runtime, reconcile_nwc_budgets,
-    sync_local_nwc_runtime, relay_access_pairs,
+    sync_local_nwc_runtime, relay_access_pairs, reassign_nwc_relay,
 )
 
 # Shared by Docker, Umbrel and StartOS; wallet details require the Pay session.

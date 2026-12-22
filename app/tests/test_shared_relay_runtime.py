@@ -122,6 +122,31 @@ class SharedRelayRuntime(unittest.IsolatedAsyncioTestCase):
             async with self.connect(self.web + path):
                 self.fail("unexpected upgrade")
 
+    async def test_reassignment_revokes_old_capability_on_both_ingresses(self):
+        # Same pair public keys, only its capability digest changes as in WP1f.1.
+        # No payment or event publication; the unchanged private pair must live.
+        new_token = "d" * 64
+        original_views = self.relay.shared_bridge.views
+        async with AsyncExitStack() as stack:
+            shared = await stack.enter_async_context(self.connect(self.web + bridge.BASE + "/nwc/" + TOKEN))
+            direct = await stack.enter_async_context(self.connect(self.direct + "/nwc/" + TOKEN))
+            other = await stack.enter_async_context(self.connect(self.direct + "/nwc/" + OLD))
+            self.pairs[0]["digest"] = hashlib.sha256(new_token.encode()).hexdigest()
+            self.assertTrue(await self.relay.refresh_access(required_client=pub(self.client)))
+            await asyncio.wait_for(shared.wait_closed(), 4)
+            await asyncio.wait_for(direct.wait_closed(), 4)
+            self.assertFalse(other.closed)
+            await asyncio.wait_for(await other.ping(), 3)
+            await self.denied(bridge.BASE + "/nwc/" + TOKEN)
+            with self.assertRaises(websockets.exceptions.InvalidStatusCode):
+                async with self.connect(self.direct + "/nwc/" + TOKEN):
+                    self.fail("revoked direct capability still admitted")
+            async with self.connect(self.web + bridge.BASE + "/nwc/" + new_token):
+                pass
+            async with self.connect(self.direct + "/nwc/" + new_token):
+                pass
+            self.assertEqual(self.relay.shared_bridge.views, original_views)
+
     async def test_real_protocol_isolation_and_resources(self):
         shared = self.web + bridge.BASE + "/nwc/" + TOKEN
         direct = self.direct + "/nwc/" + TOKEN

@@ -181,6 +181,30 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         connect.assert_called_once()
         self.assertEqual(publish_info.await_count, 2)
 
+    async def test_long_lived_group_reconnect_bounds_original_cursor_by_freshness(self):
+        now = int(time.time())
+        later = now + nwc_runtime.NWC_REQUEST_DEDUP_TTL_SECONDS + 100
+        clock = now
+        first = FakeReceiveWebSocket([ConnectionError("synthetic reconnect")])
+        second = FakeReceiveWebSocket([asyncio.CancelledError()])
+
+        def reconnect_delay(*args):
+            nonlocal clock
+            clock = later
+            return 0
+
+        pair = {"client_pubkey": "11" * 32, "wallet_service_pubkey": "22" * 32}
+        with (patch.object(nwc_runtime.time, "time", side_effect=lambda: clock),
+              patch.object(nwc_runtime.websockets, "connect", side_effect=[
+                  FakeConnectionContext(first), FakeConnectionContext(second)]),
+              patch.object(nwc_runtime, "_publish_nwc_info_event", AsyncMock()),
+              patch.object(nwc_runtime, "_nwc_reconnect_delay", side_effect=reconnect_delay)):
+            with self.assertRaises(asyncio.CancelledError):
+                await nwc_runtime.nwc_relay_loop("wss://relay.example", [pair])
+
+        self.assertEqual(first.sent[0][2]["since"], now - nwc_runtime.NWC_INITIAL_LOOKBACK_SECONDS)
+        self.assertEqual(second.sent[0][2]["since"], later - nwc_runtime.NWC_REQUEST_DEDUP_TTL_SECONDS)
+
     async def test_relay_ack_is_read_while_wallet_dispatch_is_waiting(self):
         wallet = self.authorize_retry("11" * 32)
         event = {"id": "request", "created_at": int(time.time()), "pubkey": "11" * 32, "tags": [["p", wallet]]}
@@ -228,7 +252,7 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await nwc_runtime.handle_nwc_relay_message(
                 FakeWebSocket(),
                 "wss://relay.example",
-                [],
+                [{"client_pubkey": request["pubkey"], "wallet_service_pubkey": request["tags"][0][1]}],
                 json.dumps(["OK", "response-id", False, "rate-limited: slow down"]),
             )
 
@@ -246,7 +270,7 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await nwc_runtime.handle_nwc_relay_message(
             FakeWebSocket(),
             "wss://relay.example",
-            [],
+            [{"client_pubkey": request["pubkey"], "wallet_service_pubkey": request["tags"][0][1]}],
             json.dumps(["OK", "response-id", True, ""]),
         )
 
@@ -264,7 +288,7 @@ class NwcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await nwc_runtime.handle_nwc_relay_message(
             FakeWebSocket(),
             "wss://relay.example",
-            [],
+            [{"client_pubkey": request["pubkey"], "wallet_service_pubkey": request["tags"][0][1]}],
             json.dumps(["OK", "response-id", False, "invalid: bad event"]),
         )
 

@@ -346,7 +346,8 @@ class NwcKeyBootstrapTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(nwc_runtime, '_claim_nwc_request', return_value=True),
               patch.object(nwc_runtime, '_send_nwc_error', AsyncMock()) as reject,
               patch.object(nwc_runtime, '_handle_request_event_once', AsyncMock()) as dispatch):
-            event = {'id': 'cd' * 32, 'created_at': resumed['lnd']['resumed_at'] - 1}
+            event = {'id': 'cd' * 32, 'created_at': resumed['lnd']['resumed_at'] - 1,
+                     'pubkey': legacy['client_pubkey'], 'tags': [['p', legacy['wallet_service_pubkey']]]}
             await nwc_runtime._handle_request_event(None, legacy, event)
             reject.assert_awaited_once()
             dispatch.assert_not_awaited()
