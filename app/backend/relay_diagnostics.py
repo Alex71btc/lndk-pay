@@ -168,8 +168,12 @@ class RelayDiagnostics:
     async def _protocol(self, ws):
         subscription = secrets.token_hex(8)
         event_id = secrets.token_hex(32)
-        # Exact random ID (not a real payment, pubkey or subscription).
-        await ws.send(json.dumps(["REQ", subscription, {"ids": [event_id], "limit": 1}]))
+        # Independent random event and tag IDs; no real identity or payment.
+        await ws.send(json.dumps(["REQ", subscription, {
+            "ids": [event_id],
+            "#e": [secrets.token_hex(32)],
+            "limit": 1,
+        }]))
         auth = False
         try:
             async with asyncio.timeout(1.5):

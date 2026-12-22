@@ -125,8 +125,10 @@ class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(options["max_size"], diag.MAX_BYTES)
             request = json.loads(ws.send.await_args.args[0])
             self.assertEqual(request[0], "REQ")
-            self.assertEqual(set(request[2]), {"ids", "limit"})
-            self.assertEqual(len(request[2]["ids"][0]), 64)
+            self.assertEqual(set(request[2]), {"ids", "#e", "limit"})
+            for key in ("ids", "#e"):
+                self.assertEqual(len(request[2][key]), 1)
+                self.assertRegex(request[2][key][0], r"^[0-9a-f]{64}$")
             self.assertEqual(request[2]["limit"], 1)
             ws.send.assert_awaited_once()
             connection.__aexit__.assert_awaited_once()
@@ -154,6 +156,7 @@ class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
     async def test_bounded_nostr_protocol_and_auth_never_signed(self):
         for responses, expected in (
             ([["CLOSED", "$sub", "restricted"]], "relay_restricted"),
+            ([["AUTH", "challenge"], ["EOSE", "$sub"]], "relay_reachable"),
             ([["AUTH", "challenge"], ["NOTICE", "no"], ["AUTH", "challenge"], ["NOTICE", "no"]], "relay_restricted"),
             ([["EOSE", "wrong"]] * 4, "relay_unknown"),
             (["{"], "relay_unknown"),
@@ -170,6 +173,35 @@ class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
             ws.recv.side_effect = recv
             self.assertEqual(await diag.RelayDiagnostics()._protocol(ws), expected)
             self.assertLessEqual(ws.recv.await_count, diag.MAX_MESSAGES)
+            ws.send.assert_awaited_once()
+
+    async def test_independent_random_diagnostic_filter(self):
+        ws = SimpleNamespace(send=AsyncMock(), recv=AsyncMock())
+        ws.recv.return_value = json.dumps(["EOSE", "a" * 16])
+        with patch.object(diag.secrets, "token_hex",
+                          side_effect=["a" * 16, "b" * 64, "c" * 64]) as rng:
+            result = await diag.RelayDiagnostics()._protocol(ws)
+        self.assertEqual(result, "relay_reachable")
+        self.assertEqual([c.args for c in rng.call_args_list],
+                         [(8,), (32,), (32,)])
+        self.assertEqual(json.loads(ws.send.await_args.args[0]), [
+            "REQ", "a" * 16,
+            {"ids": ["b" * 64], "#e": ["c" * 64], "limit": 1},
+        ])
+        ws.send.assert_awaited_once()
+
+    async def test_protocol_timeout_preserves_classification(self):
+        for auth, expected in (
+            (False, "relay_unknown"),
+            (True, "relay_restricted"),
+        ):
+            ws = SimpleNamespace(send=AsyncMock(), recv=AsyncMock())
+            ws.recv.side_effect = (
+                [json.dumps(["AUTH", "challenge"]), TimeoutError()]
+                if auth else [TimeoutError()]
+            )
+            self.assertEqual(
+                await diag.RelayDiagnostics()._protocol(ws), expected)
             ws.send.assert_awaited_once()
 
     async def test_timeout_and_cancellation_keep_resolver_admission(self):
