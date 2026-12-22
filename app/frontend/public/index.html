@@ -10,17 +10,18 @@
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
   <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=44"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=86"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=87"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
-  <script src="/assets/shared-tools.js?rev=11"></script>
+  <script src="/assets/shared-tools.js?rev=12"></script>
   <script src="/assets/shared-offer-tools.js?rev=5"></script>
   <script defer src="/assets/dnssec-notice.js?rev=1"></script>
   <script src="/assets/cloudflare-zone-rules.js?rev=1"></script>
   <script src="/assets/setup-draft.js?rev=10"></script>
-  <script src="/assets/relay-access.js?rev=2"></script>
-  <script src="/assets/setup-ui.js?rev=16"></script>
-  <script src="/assets/zap-activation.js?rev=13"></script>
+  <script src="/assets/relay-access.js?rev=3"></script>
+  <script src="/assets/relay-diagnostics.js?rev=1"></script>
+  <script src="/assets/setup-ui.js?rev=17"></script>
+  <script src="/assets/zap-activation.js?rev=14"></script>
   <script
     src="/pwa-install.js?v=0.4.5"
     data-manifest="/pay.webmanifest"
@@ -809,6 +810,7 @@
 <script defer src="/assets/header-nav.js?v=1"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
   <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
+  <link rel="stylesheet" href="/assets/relay-diagnostics.css?rev=1">
 </head>
 <body>
 <main class="card" id="setupCard" hidden style="position:relative;">
@@ -998,6 +1000,7 @@ protocol.custom-init=39</pre>
         <p id="setupSharedHint" class="hint" data-i18n="relay.shared_hint" hidden></p>
         <div class="managerStatusList"><span id="setupSharedStatus" class="managerStatus" role="status" aria-live="polite"></span></div>
         <button id="setupVerifyRelay" type="button" class="secondary" data-i18n-scope="pay" data-i18n="relay.public_check" hidden></button>
+        <div id="setupPrivateDiagnostic" hidden></div>
         <div id="setupRelayReceipts" hidden>
           <label class="setupRelayReceiptChoice"><input type="checkbox" data-field="relay_own_receipts"> <span data-i18n-scope="pay" data-i18n="relay.own_receipts"></span></label>
           <p class="hint" data-i18n-scope="pay" data-i18n="relay.own_receipts_hint"></p>
@@ -1406,6 +1409,7 @@ protocol.custom-init=39</pre>
           <label class="label" for="zapActivationRelayInput" data-i18n="zap.activation.external_relays"></label>
           <textarea id="zapActivationRelayInput" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false"
                     aria-describedby="zapActivationRelayEditHint zapActivationRelayScope" maxlength="5140"></textarea>
+          <div id="zapActivationRelayDiagnostic" hidden></div>
           <p id="zapActivationRelayInherited" class="hint" data-i18n="zap.activation.relays_inherited" hidden></p>
           <p id="zapActivationRelayEditHint" class="hint" data-i18n="zap.activation.relays_edit_hint"></p>
           <p id="zapActivationRelayReadonly" class="hint" hidden></p>

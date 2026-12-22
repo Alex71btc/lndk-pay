@@ -154,6 +154,7 @@ class LocalNwcRelay:
         self._runtime_token = secrets.token_hex(32)
         self._probe_key = secrets.token_bytes(32)
         self._pending_probe = None
+        self._pending_private_probe = None
         self._verified_public_url = None
         self._access_pairs = access_pairs or (lambda relay: [])
         self._receipt_view = receipt_view
@@ -244,6 +245,7 @@ class LocalNwcRelay:
         if url != self.public_wss_url:
             self.shared_bridge.invalidate()
             self._pending_probe = self._verified_public_url = None
+            self._pending_private_probe = None
             self.public_wss_url = url
             self.shared_bridge.update_origin()
 
@@ -251,6 +253,7 @@ class LocalNwcRelay:
         if value is not self.shared_domain_selection:
             self.shared_bridge.invalidate()
             self._pending_probe = self._verified_public_url = None
+            self._pending_private_probe = None
             self.shared_domain_selection = value
             self.shared_bridge.update_origin()
 
@@ -285,6 +288,45 @@ class LocalNwcRelay:
             return False
         self._verified_public_url = url
         return True
+
+    def invalidate_private_probe(self):
+        self._pending_private_probe = None
+
+    def private_probe_target(self) -> str | None:
+        # Never probe the privileged runtime/legacy listener or the shared
+        # public route. The existing private client configuration owns this.
+        if self.legacy_loopback or self.use_public_address or not self.client_port:
+            return None
+        url = self.local_client_address
+        if not url or (self.public_wss_url and url.rstrip("/") == self.public_wss_url.rstrip("/")):
+            return None
+        endpoint = urlsplit(url)
+        if _is_loopback(endpoint.hostname) and endpoint.port == self.port:
+            return None
+        return url
+
+    def begin_private_probe(self, session: str, target: str) -> dict:
+        if not session or not target or target != self.private_probe_target() or self.status()["state"] != "ready":
+            raise ValueError("Private relay proof unavailable")
+        now = time.monotonic()
+        pending = self._pending_private_probe
+        if pending and pending[3] > now and pending[4] is self._process:
+            raise ValueError("Private relay proof busy")
+        challenge = secrets.token_hex(32)
+        self._pending_private_probe = (session, target, challenge, now + PROBE_LIFETIME, self._process)
+        return {"url": target.rstrip("/") + PROBE_PATH, "challenge": challenge}
+
+    def confirm_private_probe(self, session: str, target: str, proof: str) -> bool:
+        pending = self._pending_private_probe
+        if not session or pending is None or session != pending[0]:
+            return False
+        self._pending_private_probe = None
+        _, url, challenge, expires, process = pending
+        expected = hmac.new(self._probe_key, challenge.encode("ascii"), hashlib.sha256).hexdigest()
+        return bool(target and target == url == self.private_probe_target()
+                    and process is self._process and self.status()["state"] == "ready"
+                    and time.monotonic() < expires and re.fullmatch(r"[0-9a-f]{64}", proof)
+                    and hmac.compare_digest(expected, proof))
 
     def receipt_url(self) -> str | None:
         try:

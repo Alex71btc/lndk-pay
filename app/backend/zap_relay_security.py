@@ -32,7 +32,8 @@ async def _resolve_relay_addresses(host, port):
             ipv6 = IPv6Address(address)
             if ipv6.scope_id is not None or sockaddr[3]:
                 raise SecurityError("Zap relay must resolve to public addresses")
-            # Some resolvers supply the same IPv4 endpoint in both families.
+            # Docker and other resolvers can supply the same IPv4 endpoint
+            # in both families. Normalize before callers validate every IP.
             address = str(ipv6.ipv4_mapped or ipv6)
         addresses.append(address)
     return list(dict.fromkeys(addresses))

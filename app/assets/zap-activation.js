@@ -39,6 +39,10 @@
     let busy = false;
     let confirming = false;
     let settingsScroll = 0;
+    const diagnostics = globalThis.Bolt12RelayDiagnostics;
+    const relayDiagnostic = diagnostics?.mount(byId("RelayDiagnostic"), () =>
+      data && !confirming ? diagnostics.externalTargets(relays.value) : []);
+
     const relayValues = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     const relayText = profile => (profile?.relays || []).join("\n");
     const canEditRelays = () => Boolean(data?.identity?.relays_editable && !data.identity_blocked);
@@ -60,6 +64,7 @@
     }
 
     function render() {
+      relayDiagnostic?.refresh();
       const profile = data?.identity || data?.choices?.[choose.value];
       byId("Details").hidden = !data;
       const removal = data?.removal;

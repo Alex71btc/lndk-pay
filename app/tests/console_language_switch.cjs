@@ -16,7 +16,7 @@ function element(attrs = {}) {
     attrs, dataset, type: attrs.type || "", checked: false, value: attrs.value || "", textContent: "", handlers: {}, children: [],
     showModal() { this.open = true; },
     close() { this.open = false; },
-    classList: { toggle() {}, remove() {} }, style: {},
+    classList: { toggle() {}, remove() {}, add() {} }, style: {},
     getAttribute(name) {
       return name.startsWith("data-") ? dataset[dataKey(name)] : attrs[name];
     },
@@ -36,7 +36,7 @@ function element(attrs = {}) {
 const elements = tags.map(element);
 const byId = id => elements.find(el => el.attrs.id === id);
 const doc = {
-  readyState: "loading", documentElement: {}, createElement: () => element(),
+  readyState: "loading", cookie: "csrf_token=fixture", documentElement: {}, createElement: () => element(),
   execCommand() { return false; },
   getElementById: byId,
   querySelector() { return null; },

@@ -191,6 +191,21 @@
     let nwcSessionCheck;
     let nwcLocking = false;
     let nwcQrDialog;
+    const diagnostics = globalThis.Bolt12RelayDiagnostics;
+    const identityDiagnostic = diagnostics?.mount(document.getElementById("identityRelayDiagnostic"),
+      () => diagnostics.externalTargets(identityRelaysInput?.value));
+    const nwcDiagnostic = diagnostics?.mount(document.getElementById("nwcRelayDiagnostic"), () => {
+      if (!nwcUnlocked) return [];
+      if (nwcRelaySource?.value === "external") return [{mode:"external",
+        url:(nwcRelayInput?.value || "").trim() || "wss://relay.getalby.com/v1"}];
+      if (nwcRelaySource?.value !== "integrated" || !nwcRelayStatus) return [];
+      return nwcRelayStatus.use_public_address
+        ? [{mode:"public", verified:nwcRelayStatus.public_verified === true}]
+        : [{mode:"private", url:nwcRelayStatus.nwc_client_url || "", state:nwcRelayStatus.state}];
+    });
+    nwcRelayInput?.addEventListener("input", () => nwcDiagnostic?.refresh());
+    identityRelaysInput?.addEventListener("input", () => identityDiagnostic?.refresh());
+
 
     function escapeContactHtml(value) {
       return String(value ?? "")
@@ -544,6 +559,7 @@
 
     function setNwcUnlockedState(unlocked) {
       nwcUnlocked = !!unlocked;
+      nwcDiagnostic?.refresh();
 
       if (nwcLockedBox) nwcLockedBox.hidden = unlocked;
       if (nwcUnlockedArea) nwcUnlockedArea.hidden = !unlocked;
@@ -937,6 +953,7 @@
       const integrated = nwcRelaySource.value === "integrated";
       const address = nwcRelayStatus?.nwc_client_url;
       nwcExternalRelayFields.hidden = nwcRelaySource.value !== "external";
+      nwcDiagnostic?.refresh();
       nwcRelayAddress.hidden = !integrated || !address;
       nwcRelayAddress.querySelector("code").textContent = integrated ? (address || "") : "";
       nwcRelayLoopback.hidden = !integrated || !nwcRelayStatus?.nwc_loopback_only;
@@ -1518,6 +1535,7 @@
         identityRelaysInput.value = Array.isArray(data.relays)
           ? data.relays.join(",")
           : "";
+        identityDiagnostic?.refresh();
         identityNip05EnabledInput.checked = data.nip05_enabled !== false;
         identityZapEnabledInput.checked = data.zap_enabled !== false;
         identityResultOutput.value = JSON.stringify(data, null, 2);

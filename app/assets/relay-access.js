@@ -7,7 +7,13 @@
   async function verify(request, Socket = WebSocket, timeout = 6000, expectedUrl = null) {
     const check = await request("/api/admin/relay/probe", {method:"POST"});
     if (expectedUrl && check.url !== expectedUrl.replace(/\/+$/, "") + "/.well-known/bolt12-pay-relay-check") throw Error("Relay configuration changed");
-    const proof = await new Promise((resolve, reject) => {
+    const proof = await challengeProof(check, Socket, timeout);
+    return request("/api/admin/relay/probe/confirm", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({proof}),
+    });
+  }
+  function challengeProof(check, Socket, timeout) {
+    return new Promise((resolve, reject) => {
       const ws = new Socket(check.url);
       let complete = false;
       const finish = value => {
@@ -22,9 +28,6 @@
       ws.onopen = () => { try { ws.send(check.challenge); } catch { finish(); } };
       ws.onclose = ws.onerror = () => finish();
       ws.onmessage = event => finish(event.data);
-    });
-    return request("/api/admin/relay/probe/confirm", {
-      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({proof}),
     });
   }
   async function verifySaved(request, pending, Socket = WebSocket,
@@ -42,5 +45,5 @@
     }
     throw Error("Relay not ready");
   }
-  globalThis.Bolt12RelayAccess = {matchesPending, verify, verifySaved};
+  globalThis.Bolt12RelayAccess = {matchesPending, verify, verifySaved, challengeProof};
 })();

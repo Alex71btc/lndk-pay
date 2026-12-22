@@ -10,6 +10,7 @@
   --accent: #63cee4;
   --danger: #ff9a94;
   --ok: #8fe388;
+  --warn: #ffd166;
   --surface-accent: #182f3f;
   --button-text: #091120;
 }
@@ -26,6 +27,7 @@
     --accent: #087e9b;
     --danger: #9c2821;
     --ok: #28692c;
+    --warn: #966900;
     --surface-accent: #e6f4f8;
     --button-text: #fff;
   }
@@ -78,10 +80,11 @@ body {
 .relayCard h2 { margin: 0; font-size: 1.15rem; }
 .relayCardHeader { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
 .relayCardHeader a { font-size: .88rem; }
-.relayStatus { padding: .18rem .6rem; border: 1px solid var(--border); border-radius: 999px; font-size: .86rem; font-weight: 650; color: var(--muted); }
-.relayStatus[data-state="ready"] { color: var(--ok); }
-.relayStatus[data-state="starting"], .relayStatus[data-state="restarting"] { color: var(--accent); }
-.relayStatus[data-state="unavailable"] { color: var(--danger); }
+.relayStatus { display:inline-flex; align-items:center; gap:5px; padding:0; border:0; background:none; color:var(--text); font-size:.8rem; }
+.relayStatus::before { content:""; width:7px; height:7px; flex:none; border-radius:50%; background:#8090a6; }
+.relayStatus[data-state="ready"]::before { background:var(--ok); }
+.relayStatus[data-state="starting"]::before, .relayStatus[data-state="restarting"]::before { background:var(--accent); }
+.relayStatus[data-state="unavailable"]::before { background:var(--danger); }
 .relayActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .relayActions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .relayActions button:not(.secondary) { color: var(--button-text); }
@@ -160,3 +163,9 @@ body {
   .relayAddresses dd + dt { margin-top: 4px; }
   .relayCard th, .relayCard td { padding-inline: 3px; }
 }
+
+/* Same compact, borderless public-proof indicator as Setup. */
+.relayPublicStatus { display:inline-flex; align-items:center; gap:5px; padding:0; border:0; background:none; color:var(--text); font-size:.8rem; overflow-wrap:anywhere; }
+.relayPublicStatus::before { content:""; width:7px; height:7px; flex:none; border-radius:50%; background:#8090a6; }
+.relayPublicStatus[data-tone="positive"]::before { background:var(--ok); }
+.relayPublicStatus[data-tone="warning"]::before { background:var(--warn); }

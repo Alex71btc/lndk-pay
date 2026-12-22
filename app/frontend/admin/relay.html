@@ -7,15 +7,17 @@
   <link rel="icon" href="/assets/icon.png">
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=85"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=87"></script>
   <script>window.Bolt12I18n.use("pay");</script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
   <link rel="stylesheet" href="/assets/header-nav.css?v=1">
   <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
-  <link rel="stylesheet" href="/assets/relay-manager.css?v=5">
+  <link rel="stylesheet" href="/assets/relay-manager.css?v=6">
   <script defer src="/assets/header-nav.js?v=1"></script>
-  <script defer src="/assets/relay-access.js?rev=2"></script>
-  <script defer src="/assets/relay-manager.js?v=14"></script>
+  <script defer src="/assets/relay-access.js?rev=3"></script>
+  <script defer src="/assets/relay-diagnostics.js?rev=1"></script>
+  <script defer src="/assets/relay-manager.js?v=16"></script>
+  <link rel="stylesheet" href="/assets/relay-diagnostics.css?rev=1">
 </head>
 <body>
   <main class="relayManager">
@@ -141,7 +143,8 @@
           <button type="submit" class="secondary" id="relaySaveAddress" data-i18n="relay.save_address" disabled>Save</button>
           <button type="button" class="secondary" id="relayCheckPublic" data-i18n="relay.public_check" disabled>Check public connection</button>
         </div>
-        <span id="relayPublicStatus" role="status" hidden></span>
+        <span id="relayPublicStatus" role="status" hidden class="relayPublicStatus"></span>
+        <div id="relayPrivateDiagnostic" hidden></div>
         <span id="relayAddressMessage" role="status" hidden></span>
       </form>
       <p class="relayBuild" id="relayBuild" hidden><span data-i18n="relay.revision">Khatru revision</span> <code id="relayRevision"></code></p>

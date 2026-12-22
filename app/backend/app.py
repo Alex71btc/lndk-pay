@@ -53,7 +53,7 @@ from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, nwc_history, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
-from backend import shared_relay
+from backend import shared_relay, relay_diagnostics
 from backend.config import RELAY_OWN_RECEIPTS_KEY
 from backend import zap_notifications
 from backend import ui_password, lnurl_egress, setup_config, cloudflare_zone
@@ -7797,6 +7797,8 @@ async def _commit_setup(previous, cfg, *, authenticated=True, activate_relay=Fal
                 relay.set_public_wss_url(saved[RELAY_PUBLIC_URL_KEY])
             if selection_changed:
                 relay.set_shared_domain_selection(saved.get(RELAY_SHARED_DOMAIN_KEY))
+                if relay.public_address_selection is not saved.get(RELAY_USE_PUBLIC_ADDRESS_KEY):
+                    relay.invalidate_private_probe()
                 relay.public_address_selection = saved.get(RELAY_USE_PUBLIC_ADDRESS_KEY)
             if activate_relay and (not relay.enabled or not relay.supervising):
                 try:
@@ -10372,7 +10374,7 @@ _SCRIPT_OPEN_TAG = re.compile(r"<script(?=[\s>])", re.IGNORECASE)
 _WALLET_TOOL_SECTION = re.compile(r"<!-- wallet-tool:(\w+) -->\s*(.*?)\s*<!-- /wallet-tool:\1 -->", re.DOTALL)
 
 
-def _admin_csp(nonce: str, relay_origin: str | None = None) -> str:
+def _admin_csp(nonce: str, relay_origin: str | None = None, private_origin: str | None = None) -> str:
     return "; ".join((
         "default-src 'self'",
         # Every <script> the server ships carries the per-response nonce, so
@@ -10382,7 +10384,7 @@ def _admin_csp(nonce: str, relay_origin: str | None = None) -> str:
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self'",
-        "connect-src 'self'" + (f" {relay_origin}" if relay_origin else ""),
+        "connect-src 'self'" + (f" {relay_origin}" if relay_origin else "") + (f" {private_origin}" if private_origin else ""),
         "media-src 'self' blob: mediastream:",
         "worker-src 'self'",
         "manifest-src 'self'",
@@ -10405,7 +10407,7 @@ def _insert_manager_tools(html: str, *, authenticated: bool) -> str:
 
 
 def _admin_page_response(file: Path, request: StarletteRequest, *, manager: bool = False,
-                         relay_origin: str | None = None) -> HTMLResponse:
+                         relay_origin: str | None = None, private_origin: str | None = None) -> HTMLResponse:
     nonce = secrets.token_urlsafe(18)
     authenticated = _is_pay_session_valid(request)
     html = file.read_text(encoding="utf-8")
@@ -10416,7 +10418,7 @@ def _admin_page_response(file: Path, request: StarletteRequest, *, manager: bool
         html,
         headers=_no_store_headers(
             {
-                "Content-Security-Policy": _admin_csp(nonce, relay_origin if authenticated else None),
+                "Content-Security-Policy": _admin_csp(nonce, relay_origin if authenticated else None, private_origin if authenticated else None),
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
@@ -10642,7 +10644,8 @@ async def app_shell(request: StarletteRequest):
 
     relay = getattr(app.state, "local_nwc_relay", None)
     return _admin_page_response(index_file, request, manager=True,
-                                relay_origin=relay.public_probe_origin() if relay else None)
+                                relay_origin=relay.public_probe_origin() if relay else None,
+                                private_origin=_private_relay_probe_origin(relay, request))
 
 
 @app.get("/pay")
@@ -10670,7 +10673,8 @@ def pay_page(request: StarletteRequest):
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="frontend/admin/index.html not found")
 
-    return _admin_page_response(index_file, request)
+    return _admin_page_response(index_file, request,
+                                private_origin=_private_relay_probe_origin(getattr(app.state, "local_nwc_relay", None), request))
 
 
 @app.get("/relay")
@@ -10681,7 +10685,8 @@ def relay_manager_page(request: StarletteRequest):
         return RedirectResponse("/pay-login?next=/relay", status_code=307)
     relay = getattr(app.state, "local_nwc_relay", None)
     return _admin_page_response(ADMIN_DIR / "relay.html", request,
-                                relay_origin=relay.public_probe_origin() if relay else None)
+                                relay_origin=relay.public_probe_origin() if relay else None,
+                                private_origin=_private_relay_probe_origin(relay, request))
 
 
 @app.get("/admin")
@@ -14013,6 +14018,9 @@ async def api_admin_relay_status(request: StarletteRequest):
     address = _relay_address_for_request(relay, request)
     status["nwc_available"] = status["state"] == "ready" and bool(address)
     status["nwc_client_url"] = address
+    status["public_verified"] = relay.public_verified
+    status["use_public_address"] = relay.use_public_address
+    status["private_probe_url"] = _private_relay_probe_target(relay, request)
     status["nwc_loopback_only"] = bool(address and not relay.advertised_client_url(local_request=False))
     try:
         has_external = any(item.get("relay_source") != "integrated" for item in load_connection_metadata())
@@ -14029,6 +14037,30 @@ def _relay_address_for_request(relay: LocalNwcRelay, request: StarletteRequest) 
         and not any(h.startswith("x-forwarded-") or h in ("forwarded", "x-real-ip") for h in request.headers)
     )
     return relay.advertised_client_url(local_request=local)
+
+
+def _private_relay_probe_target(relay, request):
+    if relay is None:
+        return None
+    target = relay.private_probe_target()
+    if not target or target != _relay_address_for_request(relay, request):
+        return None
+    # Cookies are scoped to hosts, not ports. Never send a diagnostic
+    # WebSocket to the admin cookie's host. Browser checks actual location too.
+    hosts = request.headers.getlist("host")
+    admin_host = cookie_policy._authority_host(hosts[0]) if len(hosts) == 1 else None
+    endpoint_host = cookie_policy._authority_host(urlsplit(target).netloc)
+    if not admin_host or not endpoint_host or admin_host == endpoint_host:
+        return None
+    return target
+
+
+def _private_relay_probe_origin(relay, request):
+    target = _private_relay_probe_target(relay, request)
+    if target:
+        endpoint = urlsplit(target)
+        return f"{endpoint.scheme}://{endpoint.netloc}"
+    return None
 
 
 @app.get("/api/admin/relay")
@@ -14076,6 +14108,45 @@ async def api_admin_relay_probe_confirm(payload: RelayProbeResult, request: Star
     relay = app.state.local_nwc_relay
     verified = relay.confirm_public_probe(_get_pay_session_token(request) or "", payload.proof)
     return JSONResponse({"verified": verified}, headers=_no_store_headers())
+
+
+class ExternalRelayDiagnosticRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: StrictStr = Field(min_length=1, max_length=300)
+
+
+@app.post("/api/admin/relay/diagnose")
+async def api_admin_relay_diagnose(payload: ExternalRelayDiagnosticRequest, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    result = await relay_diagnostics.diagnostics.check(_get_pay_session_token(request) or "", payload.url)
+    return JSONResponse(result, headers=_no_store_headers())
+
+
+@app.post("/api/admin/relay/private-probe")
+async def api_admin_relay_private_probe(request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    relay = getattr(app.state, "local_nwc_relay", None)
+    target = _private_relay_probe_target(relay, request)
+    if not target:
+        return JSONResponse({"status": "not_checkable"}, headers=_no_store_headers())
+    try:
+        result = relay.begin_private_probe(_get_pay_session_token(request) or "", target)
+    except ValueError:
+        result = {"status": "not_checkable"}
+    return JSONResponse(result, headers=_no_store_headers())
+
+
+@app.post("/api/admin/relay/private-probe/confirm")
+async def api_admin_relay_private_probe_confirm(payload: RelayProbeResult, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    relay = getattr(app.state, "local_nwc_relay", None)
+    target = _private_relay_probe_target(relay, request)
+    verified = bool(relay and relay.confirm_private_probe(_get_pay_session_token(request) or "", target, payload.proof))
+    return JSONResponse({"status": "private_reachable" if verified else "not_checkable",
+                         "scope": "browser", "checked_at": int(time.time())}, headers=_no_store_headers())
 
 
 class RelayClientAddressRequest(BaseModel):
@@ -14154,6 +14225,7 @@ def _shared_relay_fields(cfg, relay):
         "relay_public_verified": bool(relay and relay.public_verified),
         "relay_enabled": bool(relay and relay.enabled),
         "relay_state": relay.status()["state"] if relay else "unavailable",
+        "relay_private_address": relay.private_probe_target() if relay else None,
         "relay_own_receipts": cfg.get(RELAY_OWN_RECEIPTS_KEY) is True,
         "relay_first_setup": bool(first_domain and relay and not relay.enabled),
     }
@@ -14181,7 +14253,8 @@ def _validate_shared_relay_change(cfg, previous, relay, *, explicit, confirmed):
 
 
 def _relay_manager_addresses(relay, request):
-    addresses = {**relay.addresses(), "effective_client_url": _relay_address_for_request(relay, request)}
+    addresses = {**relay.addresses(), "effective_client_url": _relay_address_for_request(relay, request),
+                 "private_probe_url": _private_relay_probe_target(relay, request)}
     cfg = load_config()
     addresses["revision"] = _setup_revision(cfg)
     addresses.update(_shared_relay_fields(cfg, relay))
@@ -14261,6 +14334,7 @@ async def _control_local_nwc_relay(enabled: bool | None):
             _save_local_relay_fields({RELAY_ENABLED_KEY: enabled})
             relay.enabled = enabled
             if not enabled:
+                relay.invalidate_private_probe()
                 relay.shared_bridge.invalidate()
             if enabled and not relay.supervising:
                 _start_local_nwc_relay(relay)
@@ -14335,10 +14409,14 @@ async def api_admin_relay_address(payload: RelayClientAddressRequest, request: S
         except (OSError, ValueError):
             raise HTTPException(503, "The relay setting could not be saved.") from None
         if use_public is None:
+            if relay.client_url_override != override:
+                relay.invalidate_private_probe()
             relay.client_url_override = override
         relay.set_public_wss_url(public)
         if payload.shared_domain_enabled is not None:
             relay.set_shared_domain_selection(payload.shared_domain_enabled)
+        if relay.public_address_selection is not use_public:
+            relay.invalidate_private_probe()
         relay.public_address_selection = use_public
         if relay.shared_bridge.origin and not relay.shared_bridge.configured():
             relay.shared_bridge.invalidate()

@@ -104,6 +104,10 @@
     const privacy = Object.fromEntries(model.privacy.map(key => [key, editor.querySelector('[name="' + key + '"]')]));
     const modes = select('[name="paymentMode"]');
     let data, initial, draft, latest, publication;
+    const privateDiagnostic = globalThis.Bolt12RelayDiagnostics?.mount(byId("setupPrivateDiagnostic"), () =>
+      data && draft && draft.relay_use_public_address !== true && !dirty() && data.relay_enabled
+        ? [{mode: "private", url: data.relay_private_address || "", state:data.relay_state, revision:data.revision}] : []);
+
     let busy = false;
     let checkingPublic = false, publicCheckFailed = false;
     const autoRelayAttempts = new Set();
@@ -280,6 +284,7 @@
       byId("setupRelayReceipts").hidden = mode === "private" || draft.payment_mode === "privacy";
       byId("setupVerifyRelay").hidden = !presentation.retry;
       byId("setupVerifyRelay").disabled = checkingPublic || busy || !data.relay_enabled;
+      privateDiagnostic?.refresh();
       renderDomainImpact(values);
       byId("manualDnsHint").hidden = draft.dns_mode !== "manual";
       byId("cloudflareFields").hidden = draft.dns_mode !== "cloudflare";

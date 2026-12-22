@@ -158,9 +158,11 @@
     accessMode.disabled = saveAddress.disabled;
     const changed = publicAddress.value.trim() !== (savedPublic || "") || sharedEnabled.checked !== savedShared;
     checkPublic.disabled = checkingPublic || saveAddress.disabled || snapshot?.state !== "ready" || !savedPublic || changed;
-    label(byId("relayPublicStatus"), checkingPublic ? "relay.public_checking" : changed ? (sharedEnabled.checked ? "relay.shared_unconfirmed" : "relay.public_unconfirmed") :
-      savedVerified ? "relay.public_verified" : checkFailed ? "relay.public_check_failed" : "relay.public_unconfirmed");
-    byId("relayPublicStatus").hidden = !publicAddress.value.trim();
+    const publicStatus = byId("relayPublicStatus");
+    const verified = !checkingPublic && !changed && savedVerified && status === "ready";
+    label(publicStatus, checkingPublic ? "relay.public_checking" : changed ? (sharedEnabled.checked ? "relay.shared_unconfirmed" : "relay.public_unconfirmed") :
+      verified ? "relay.public_verified" : checkFailed ? "relay.public_check_failed" : "relay.public_unconfirmed");
+    publicStatus.dataset.tone = verified ? "positive" : !checkingPublic && !changed && checkFailed ? "warning" : "neutral";
     const mode = sharedEnabled.checked ? "shared" : usePublicAddress.checked ? "custom" : "private";
     accessMode.value = mode;
     accessMode.querySelector('[value="shared"]').disabled = !sharedSupported || !sharedCandidate;
@@ -178,7 +180,8 @@
       byId(prefix+"Label").hidden = byId(prefix+"Value").hidden = mode !== "custom" || !available;
     }
     byId("relayPublicStatus").hidden = mode === "private" || !publicAddress.value.trim();
-    checkPublic.hidden = mode === "private" || (savedVerified && !changed);
+    checkPublic.hidden = mode === "private" || verified;
+    privateDiagnostic?.refresh();
 
   }
 
@@ -186,6 +189,10 @@
   let savedPublic, savedVerified = false, checkFailed = false;
   let modeIntent = false, savedPreference = false, offeredInitialMode = false;
   let savedShared = false, sharedCandidate = "", sharedSupported = false;
+  const privateDiagnostic = globalThis.Bolt12RelayDiagnostics?.mount(byId("relayPrivateDiagnostic"), () =>
+    snapshot && !usePublicAddress.checked && !modeIntent && snapshot.enabled
+      ? [{mode:"private", url:snapshot.addresses?.local_client_url || "", state:snapshot.state, revision:addressRevision}] : []);
+
 
   function renderAddresses(addresses) {
     if (snapshot) snapshot.addresses = addresses;
@@ -199,8 +206,6 @@
     sharedCandidate = addresses.shared_domain_candidate || "";
     sharedSupported = addresses.shared_domain_supported === true;
     sharedEnabled.checked = savedShared;
-    label(byId("relayPublicStatus"), addresses.public_verified ? "relay.public_verified" : "relay.public_unconfirmed");
-    byId("relayPublicStatus").hidden = !savedPublic;
     byId("relayProxyLabel").hidden = byId("relayProxyValue").hidden = !addresses.proxy_target;
     byId("relayProxyTarget").textContent = addresses.proxy_target ? `http://${addresses.proxy_target}` : "";
     byId("relayLanLabel").hidden = byId("relayLanValue").hidden = !addresses.proxy_lan_target;
@@ -393,14 +398,26 @@
       updateButtons();
     }
   });
-  async function verifyPublic() {
-    if (checkPublic.disabled) return;
+  async function verifyPublic(automatic = false) {
+    if (checkingPublic || busy || savingAddress) return;
+    if (automatic) {
+      // Only a saved, explicitly selected public configuration, never a draft.
+      if (!snapshot?.enabled || savedVerified || modeIntent || !savedPreference ||
+          !savedPublic || !addressRevision ||
+          !["ready", "starting", "restarting"].includes(snapshot.state) ||
+          publicAddress.value.trim() !== savedPublic || sharedEnabled.checked !== savedShared) return;
+    } else if (checkPublic.disabled || checkPublic.hidden) return;
+    const pending = {url: savedPublic, revision: addressRevision};
     checkingPublic = true;
     checkFailed = false;
     savedVerified = false;
     updateButtons();
     try {
-      const result = await window.Bolt12RelayAccess.verify(request);
+      // Re-read the saved configuration and proof immediately before an
+      // automatic probe. A proof obtained elsewhere needs no new challenge.
+      const result = automatic
+        ? await window.Bolt12RelayAccess.verifySaved(request, pending)
+        : await window.Bolt12RelayAccess.verify(request, WebSocket, 6000, pending.url);
       await update();
       if (!result.verified) throw new Error();
     } catch {
@@ -411,7 +428,7 @@
       updateButtons();
     }
   }
-  checkPublic.addEventListener("click", verifyPublic);
+  checkPublic.addEventListener("click", () => verifyPublic());
   byId("relayLogout").addEventListener("click", async () => {
     try {
       const result = await fetch("/api/auth/logout", { method: "POST" });
@@ -427,14 +444,9 @@
 
   (async () => {
     await update();
-    let pending;
-    try {
-      pending = JSON.parse(sessionStorage.getItem("bolt12-relay-verify") || "null");
-      sessionStorage.removeItem("bolt12-relay-verify");
-    } catch { return; }
-    if (window.Bolt12RelayAccess.matchesPending(pending, savedPublic, addressRevision, snapshot?.addresses?.use_public_address)) {
-      if (snapshot.state === "ready") await verifyPublic();
-      else { checkFailed = true; updateButtons(); }
-    }
+    // A redirect after saving and a direct visit use the same one-shot
+    // path. Storage is only a navigation hint, not proof or consent.
+    try { sessionStorage.removeItem("bolt12-relay-verify"); } catch {}
+    await verifyPublic(true);
   })();
 })();

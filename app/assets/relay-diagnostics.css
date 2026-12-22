@@ -1,0 +1,8 @@
+.relayDiagnostic { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-block:8px; min-width:0; }
+.relayDiagnostic[hidden], .relayDiagnostic [hidden] { display:none !important; }
+.relayDiagnostic select { max-width:100%; min-width:0; }
+.relayDiagnosticStatus { display:inline-flex; align-items:baseline; gap:6px; font-size:.85rem; overflow-wrap:anywhere; }
+.relayDiagnosticStatus::before { content:""; width:7px; height:7px; flex:none; border-radius:50%; background:#64748b; }
+.relayDiagnosticStatus[data-tone="positive"]::before { background:#22c55e; }
+.relayDiagnosticStatus[data-tone="warning"]::before { background:#fbbf24; }
+.relayDiagnostic a { color:#67e8f9; }

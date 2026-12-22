@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, patch
 from websockets.exceptions import RedirectHandshake, SecurityError
 
 from backend import zap_relay_security as security
-from backend import app as backend
 
 
 def dns_records(*addresses):
@@ -196,6 +195,7 @@ class ZapRelaySecurityTests(unittest.IsolatedAsyncioTestCase):
             connection.handle_redirect("wss://other.example")
 
     async def test_rejected_receipt_has_no_unguarded_fallback(self):
+        from backend import app as backend
         with (
             patch.object(
                 backend,
