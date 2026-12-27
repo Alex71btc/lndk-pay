@@ -53,7 +53,7 @@ from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, nwc_history, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
-from backend import shared_relay, relay_diagnostics
+from backend import shared_relay, relay_diagnostics, amp_payments
 from backend.config import RELAY_OWN_RECEIPTS_KEY
 from backend import zap_notifications
 from backend import ui_password, lnurl_egress, setup_config, cloudflare_zone
@@ -804,6 +804,7 @@ def init_db():
         pass
     lightning_backends.migrate_history(conn)
     nwc_history.init_history(conn)
+    amp_payments.init_db(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_created ON tx_history(created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_backend_created ON tx_history(backend_id, created_at DESC)")
     conn.execute("""
@@ -824,8 +825,15 @@ def _db_conn():
     conn.row_factory = sqlite3.Row
     return conn
 
-def save_tx_history_item(item: dict):
+def save_tx_history_item(item: dict, *, lnd_sync=False):
     with _db_conn() as conn:
+        if lnd_sync:
+            # Fence a stale async history snapshot against the AMP journal's
+            # atomic Set-ID binding and terminal projection.
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM amp_payment_attempts WHERE set_id=?",
+                            (item["payment_hash"],)).fetchone():
+                return
         conn.execute(
             """
             INSERT OR REPLACE INTO tx_history (
@@ -903,6 +911,7 @@ def _log_tx(
     created_at: str | None = None,
     settled_at: str | None = None,
     raw_json: dict | None = None,
+    lnd_sync: bool = False,
 ):
 
     payment_hash = _normalize_payment_hash(payment_hash)
@@ -923,7 +932,7 @@ def _log_tx(
         "created_at": created_at or str(int(time.time())),
         "settled_at": settled_at,
         "raw_json": raw_json or {},
-    })
+    }, lnd_sync=lnd_sync)
 
 HistoryWallet = Literal["lnd", "phoenixd"]
 
@@ -2024,7 +2033,9 @@ class DecodeResponse(BaseModel):
 
 class PayBolt11Request(BaseModel):
     backend_id: Optional[str] = None
-    amount_sat: Optional[int] = Field(default=None, ge=1)
+    amp_confirmation: Optional[str] = Field(default=None, max_length=43)
+    amp_previous_attempt: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    amount_sat: Optional[int] = Field(default=None, strict=True, ge=1, le=MAX_MONEY)
     invoice: str = Field(
         min_length=10,
         description="BOLT11 invoice like lnbc...",
@@ -3733,6 +3744,22 @@ async def _pay_bolt11_invoice(
         payment_hash = invoice.payment_hash
     except Exception:
         raise PaymentRejected(400, "Invalid BOLT11 invoice") from None
+    if amp_payments.is_amp(invoice):
+        raise PaymentRejected(400, "AMP is supported only in the direct Wallet Manager payment flow.")
+    # Only direct ordinary Wallet Manager invoices may take a user-entered
+    # amount. LNURL and NWC retain their own existing integrity/amount paths.
+    direct_amountless = False
+    if origin == "web" and method == "bolt11":
+        fixed_msat = invoice.amount_msat
+        if fixed_msat is None:
+            if type(amount_sat_override) is not int or not 0 < amount_sat_override <= MAX_MONEY:
+                raise PaymentRejected(400, "A positive whole-sat amount is required for an amountless invoice.")
+            # Both LND SendRequest and RouterRPC SendPaymentRequest use amt.
+            payload["amt"] = str(amount_sat_override)
+            direct_amountless = True
+        elif (not 0 < int(fixed_msat) <= MAX_MONEY * 1000 or
+              (amount_sat_override is not None and amount_sat_override * 1000 != int(fixed_msat))):
+            raise PaymentRejected(400, "Invoice amount is invalid or does not match the fixed invoice amount.")
     attempt = {
         "payment_hash": payment_hash, "direction": "outgoing", "tx_type": "invoice",
         "method": method, "counterparty": counterparty, "origin": origin,
@@ -3746,6 +3773,7 @@ async def _pay_bolt11_invoice(
     return await _send_lnd_payment(
         attempt, invoice.payee, headers, payload, legacy=True,
         router_fee_limit=fee_limit_sat or 5000,
+        router_timeout_seconds=max(1, min(60, int(LND_REST_TIMEOUT))) if direct_amountless else None,
     )
 
 
@@ -3850,7 +3878,8 @@ def _lnd_amount_field(data, name):
         return None
 
 
-async def _send_lnd_payment(attempt, destination, headers, payload, *, legacy=False, router_fee_limit=5000):
+async def _send_lnd_payment(attempt, destination, headers, payload, *, legacy=False, router_fee_limit=5000,
+                            router_timeout_seconds=None):
     try:
         info = await _lnd_getinfo()
         node_id = _lnd_node_id(info)
@@ -3877,9 +3906,11 @@ async def _send_lnd_payment(attempt, destination, headers, payload, *, legacy=Fa
                     and not any(data.get(field) for field in ("payment_hash", "status", "payment_error"))
                 )
             if not legacy:
+                router_payload = {**payload, "fee_limit_sat": str(router_fee_limit)}
+                if router_timeout_seconds is not None:
+                    router_payload["timeout_seconds"] = router_timeout_seconds
                 response = await client.post(
-                    f"{LND_REST_URL}/v2/router/send", headers=headers,
-                    json={**payload, "fee_limit_sat": str(router_fee_limit)},
+                    f"{LND_REST_URL}/v2/router/send", headers=headers, json=router_payload,
                 )
                 data = _lnd_payment_response(response.text)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
@@ -6168,6 +6199,12 @@ def _assert_lnd_idle():
         raise _lnd_setup_error("payments", "Resolve reserved NWC payments on the original LND node before deactivation.")
     now = int(time.time())
     with _db_conn() as conn:
+        if conn.execute("""SELECT 1 FROM amp_payment_attempts a
+            WHERE a.state IN ('prepared','submitted','in_flight') AND NOT EXISTS (
+                SELECT 1 FROM tx_history h WHERE h.backend_id=a.backend_id
+                AND h.direction='outgoing' AND h.status='pending'
+                AND h.payment_hash=COALESCE(a.set_id,'amp-outgoing-'||a.attempt_id))""").fetchone():
+            raise _lnd_setup_error("payments", "Unresolved AMP payment journal requires investigation.")
         for table in ("wallet_intents", "wallet_accelerations"):
             if conn.execute(f"""SELECT 1 FROM {table} WHERE backend_id=? AND
                 (status IN ('sending','unknown') OR (status='prepared' AND expires_at>?)) LIMIT 1""",
@@ -6184,7 +6221,7 @@ def _has_lnd_history():
     with _db_conn() as conn:
         return any(conn.execute(f"SELECT 1 FROM {table} WHERE backend_id=? LIMIT 1",
                                 (lightning_backends.LND_ID,)).fetchone()
-                   for table in ("tx_history", "wallet_intents", "wallet_accelerations"))
+                   for table in ("tx_history", "wallet_intents", "wallet_accelerations", "amp_payment_attempts"))
 
 
 def _pending_lnd_payments(payment_hash=None):
@@ -6232,6 +6269,8 @@ def _verified_local_bolt11(row, node_id):
 
 async def _check_pending_lnd_payment(row, info, lnd, listed=None):
     payment_hash = row["payment_hash"]
+    if row.get("method") == "amp":
+        return await _check_pending_amp_payment(payment_hash, info, listed)
     if not re.fullmatch(r"[0-9a-f]{64}", payment_hash):
         return "lnd_reconcile_no_hash"
     node_id = _lnd_node_id(info)
@@ -6292,7 +6331,7 @@ async def _verify_lnd_connection(lnd, *, require_binding=False):
 
 
 class LndPaymentCheck(BaseModel):
-    payment_hash: str = Field(pattern=r"^(?:[0-9a-f]{64}|(?:bip353|bolt12)-outgoing-(?:[0-9]{1,12}|[0-9a-f]{32}))$")
+    payment_hash: str = Field(pattern=r"^(?:[0-9a-f]{64}|amp-outgoing-[0-9a-f]{64}|(?:bip353|bolt12)-outgoing-(?:[0-9]{1,12}|[0-9a-f]{32}))$")
 
 
 @app.post("/api/lightning/lnd/reconcile")
@@ -8557,6 +8596,211 @@ async def pay_address(payload: PayAddressRequest, request: StarletteRequest) -> 
     }, indent=2, ensure_ascii=False))
 
 
+# Separate one-use, expiring capabilities for AMP. The bearer itself is not
+# persisted; its SHA256 is the durable attempt ID. Losing an unconsumed grant
+# (e.g. on restart) cannot permit a send. A consumed grant is never renewed.
+_amp_confirmations = bip353_dnssec.UnsignedConfirmations()
+
+
+def _decode_amp_candidate(value):
+    from bolt11 import decode
+    try:
+        decoded = decode(value)
+    except Exception:
+        return None  # The existing BOLT11 decoder still rejects malformed invoices.
+    return decoded if amp_payments.is_amp(decoded) else None
+
+
+def _amp_payment_spec(payload, decoded, info):
+    from backend.bolt11_signatures import verify_invoice_signature
+    node_id, network = _lnd_node_id(info), _lnd_network(info)
+    version = re.match(r"^(\d+)\.(\d+)\.", str(info.get("version") or ""))
+    # Reusable native invoices require 0.14+, not the older address-override
+    # pseudo-reuse path. Unknown backend capability is not positive evidence.
+    if not version or tuple(map(int, version.groups())) < (0, 14):
+        raise amp_payments.error("amp_incompatible", 400)
+    try:
+        verify_invoice_signature(decoded)
+        if not decoded.payee or decoded.payee.lower() == node_id or not decoded.payment_secret:
+            raise ValueError("Invalid AMP destination")
+        expiry = decoded.expiry if decoded.expiry is not None else 3600
+        if time.time() >= decoded.date + expiry:
+            raise ValueError("Expired AMP invoice")
+        currency = {"bitcoin": "bc", "mainnet": "bc", "testnet": "tb", "testnet3": "tb",
+                    "testnet4": "tb", "regtest": "bcrt", "signet": "tbs"}.get(network)
+        if currency is None or currency != decoded.currency:
+            raise ValueError("Invalid AMP network")
+        if not amp_payments.ID.fullmatch(decoded.payment_hash):
+            raise ValueError("Invalid invoice hash")
+        fixed = int(decoded.amount_msat or 0)
+        if fixed and payload.amount_sat is not None and payload.amount_sat * 1000 != fixed:
+            raise ValueError("Invoice amount mismatch")
+        if not fixed and payload.amount_sat is None:
+            raise ValueError("Amount required")
+        amount = fixed or payload.amount_sat * 1000
+        if not 0 < amount <= MAX_MONEY * 1000:
+            raise ValueError("Invalid amount")
+        # A feature pair must not advertise both mandatory and optional.
+        bits = decoded.features.data.uint
+        if bits & (1 << 30) and bits & (1 << 31):
+            raise ValueError("Conflicting AMP features")
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        raise amp_payments.error("amp_invalid", 400) from None
+    return {"backend_id": lightning_backends.LND_ID, "node_id": node_id, "network": network,
+            "invoice_hash": decoded.payment_hash, "invoice_fingerprint": amp_payments.fingerprint(payload.invoice),
+            "amount_msat": amount, "fee_limit_msat": amp_payments.FEE_LIMIT_SAT * 1000}
+
+
+def _amp_confirmation_binding(request, spec, previous):
+    session = _get_pay_session_token(request)
+    if not session:
+        raise amp_payments.error("amp_confirmation_required")
+    lnd = lightning_backends.lnd_state(load_config())
+    return (session, spec, previous, lnd.get("revision"))
+
+
+@app.post("/api/pay-amp/prepare")
+@_serialize_offer_publication
+async def prepare_amp_payment(payload: PayBolt11Request, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    if (lightning_backends.selected(load_config(), payload.backend_id)
+            or payload.backend_id != lightning_backends.LND_ID):
+        raise amp_payments.error("amp_incompatible", 400)
+    decoded = _decode_amp_candidate(payload.invoice.strip())
+    if decoded is None:
+        raise amp_payments.error("amp_invalid", 400)
+    async with _lnd_access():
+        info = await _lnd_getinfo()
+        spec = _amp_payment_spec(payload, decoded, info)
+        head = amp_payments.Journal(_db_conn).head(spec["invoice_hash"])
+        if head and head["state"] in amp_payments.PENDING:
+            raise amp_payments.error("amp_unresolved")
+        previous = head["attempt_id"] if head else None
+        try:
+            token = _amp_confirmations.issue(_amp_confirmation_binding(request, spec, previous), spec)
+        except bip353_dnssec.ProbeError:
+            raise amp_payments.error("amp_confirmation_required") from None
+        # Warn even if the latest completed attempt failed after an earlier
+        # successful payment of this reusable invoice.
+        with _db_conn() as conn:
+            paid = bool(conn.execute("""SELECT 1 FROM amp_payment_attempts
+                WHERE backend_id=? AND invoice_hash=? AND state='settled' LIMIT 1""",
+                (spec["backend_id"], spec["invoice_hash"])).fetchone())
+        return JSONResponse({"amp_confirmation": token, "amp_previous_attempt": previous,
+                             "amount_msat": str(spec["amount_msat"]),
+                             "fee_limit_sat": amp_payments.FEE_LIMIT_SAT,
+                             "previously_paid": paid}, headers=_no_store_headers())
+
+
+def _amp_result(row):
+    if row["state"] == "settled":
+        result = json.loads(row["evidence_json"])
+        return {**result, "amp": True, "value_sat": row["amount_msat"] // 1000,
+                "fee_sat": int(result["fee_msat"]) // 1000}
+    if row["state"] == "failed":
+        raise amp_payments.error("amp_failed", 400)
+    raise amp_payments.error("amp_unresolved")
+
+
+def _amp_capture_fiat(row):
+    if row["state"] == "settled":
+        try:
+            with _db_conn() as conn:
+                history = conn.execute("""SELECT * FROM tx_history WHERE backend_id=?
+                    AND direction='outgoing' AND payment_hash=?""",
+                    (row["backend_id"], row["set_id"])).fetchone()
+            if history:
+                _retain_history_fiat(_decode_history_row(history))
+        except sqlite3.Error:
+            # The terminal journal/history transaction is already committed.
+            pass
+
+
+@_guard_lnd
+async def _pay_amp_invoice(payload, request, decoded):
+    aid = amp_payments.attempt_id(payload.amp_confirmation)
+    journal = amp_payments.Journal(_db_conn)
+    info = await _lnd_getinfo()
+    spec = _amp_payment_spec(payload, decoded, info)
+    existing = journal.get(aid)
+    if existing:
+        if not journal.matches(existing, spec):
+            raise amp_payments.error("amp_confirmation_required")
+        return _amp_result(existing)
+    binding = _amp_confirmation_binding(request, spec, payload.amp_previous_attempt)
+    if _amp_confirmations.consume(payload.amp_confirmation, binding) is None:
+        raise amp_payments.error("amp_confirmation_required")
+    # Read credentials and establish all local parameters BEFORE the fence.
+    headers = {"Grpc-Metadata-macaroon": _read_macaroon_hex(LND_MACAROON_PATH),
+               "Content-Type": "application/json"}
+    native = {"payment_request": payload.invoice.strip(), "amp": True,
+              "fee_limit_sat": str(amp_payments.FEE_LIMIT_SAT),
+              "timeout_seconds": max(1, min(60, int(LND_REST_TIMEOUT))),
+              "no_inflight_updates": False}
+    if not decoded.amount_msat:
+        native["amt_msat"] = str(spec["amount_msat"])
+    row, created = journal.begin(aid, spec, payload.amp_previous_attempt,
+                                 payload.invoice.strip(), decoded.description)
+    if not created:
+        return _amp_result(row)
+
+    # No await between the durable send fence and entering the one native
+    # RPC. If the process dies after the fence but before actual handoff,
+    # non-handoff cannot be proven after restart, so remain fail-closed.
+    if not journal.mark_submitted(aid):
+        raise amp_payments.error("amp_unresolved")
+    try:
+        async with asyncio.timeout(max(1, LND_REST_TIMEOUT)):
+            async with httpx.AsyncClient(timeout=LND_REST_TIMEOUT, verify=_lnd_rest_verify_setting()) as client:
+                async with client.stream("POST", f"{LND_REST_URL}/v2/router/send",
+                                         headers=headers, json=native) as response:
+                    if not response.is_success:
+                        raise amp_payments.error("amp_unresolved")
+                    async for line in response.aiter_lines():
+                        if not line.strip():
+                            continue
+                        frame = json.loads(line)
+                        data = frame.get("result", frame)
+                        if not isinstance(data, dict) or not data.get("status"):
+                            raise amp_payments.error("amp_unresolved")
+                        row = journal.observe(aid, data)
+                        if row["state"] in ("settled", "failed"):
+                            _amp_capture_fiat(row)
+                            return _amp_result(row)
+    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, AttributeError, sqlite3.Error):
+        # Even absence of a first frame is no evidence of non-submission.
+        raise amp_payments.error("amp_unresolved") from None
+    raise amp_payments.error("amp_unresolved")
+
+
+async def _check_pending_amp_payment(key, info, listed=None):
+    journal = amp_payments.Journal(_db_conn)
+    row = journal.by_history(key)
+    if not row:
+        return "lnd_reconcile_unknown"
+    if (row["node_id"] != _lnd_node_id(info) or row["network"] != _lnd_network(info)):
+        return "lnd_reconcile_identity"
+    if row["state"] in ("settled", "failed"):
+        return "lnd_reconcile_changed"
+    if row["state"] == "prepared":
+        # A compare-and-swap prevents a concurrent dispatch from later
+        # claiming the prepared attempt. No remote request was permitted.
+        return "lnd_reconcile_failed" if journal.abandon_prepared(row["attempt_id"]) else "lnd_reconcile_unknown"
+    if not row["set_id"]:
+        return "amp_reconcile_unknown"
+    try:
+        _, payment = (False, listed) if listed else await _track_lnd_payment(row["set_id"])
+        if not payment:
+            return "amp_reconcile_unknown"
+        observed = journal.observe(row["attempt_id"], payment)
+        _amp_capture_fiat(observed)
+        return {"settled": "lnd_reconcile_settled", "failed": "lnd_reconcile_failed"}.get(
+            observed["state"], "lnd_reconcile_inflight")
+    except (HTTPException, httpx.HTTPError, OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
+        return "amp_reconcile_unknown"
+
+
 @app.post("/api/pay-bolt11", response_model=PayOfferResponse)
 @_serialize_offer_publication
 async def pay_bolt11(payload: PayBolt11Request, request: StarletteRequest) -> PayOfferResponse:
@@ -8568,14 +8812,21 @@ async def pay_bolt11(payload: PayBolt11Request, request: StarletteRequest) -> Pa
         raise HTTPException(status_code=400, detail="invoice required")
 
     instance = lightning_backends.selected(load_config(), payload.backend_id)
-    if instance:
+    decoded = _decode_amp_candidate(invoice)
+    if decoded is not None:
+        if instance or payload.backend_id != lightning_backends.LND_ID:
+            raise amp_payments.error("amp_incompatible", 400)
+        result = await _pay_amp_invoice(payload, request, decoded)
+    elif payload.amp_confirmation is not None or payload.amp_previous_attempt is not None:
+        raise amp_payments.error("amp_confirmation_required")
+    elif instance:
         result = await _phoenix_backend(instance).pay(invoice, payload.amount_sat)
     else:
         result = await _pay_bolt11_invoice(payment_request=invoice, amount_sat_override=payload.amount_sat)
 
     raw_output = json.dumps(
         {
-            "mode": "bolt11",
+            "mode": "amp" if decoded is not None else "bolt11",
             "invoice": invoice,
             "payment_result": result,
         },
@@ -8656,29 +8907,25 @@ async def preview_pay_target(
                 **offer_amount_hint(target)}
 
     if lowered.startswith("lnbc") or lowered.startswith("lntb") or lowered.startswith("lnbcrt"):
-        if lightning_backends.state(load_config()).get("active", "lnd-default") != "lnd-default":
-            from bolt11 import decode
-            try:
-                decoded = decode(target)
-            except Exception:
-                raise HTTPException(400, "Invalid BOLT11 invoice") from None
-            return {"kind": "bolt11", "title": "BOLT11 Invoice",
-                    "amount_sat": int(decoded.amount_msat or 0) // 1000,
-                    "description": decoded.description or "", "destination": decoded.payee or "",
-                    "image_data_url": "", "comment_allowed": 0, "min_sat": "", "max_sat": ""}
-        data = await _decode_bolt11_invoice(target)
-
-        return {
-            "kind": "bolt11",
-            "title": "BOLT11 Invoice",
-            "amount_sat": data.get("num_satoshis") or data.get("numSatoshis") or "",
-            "description": data.get("description") or "",
-            "destination": data.get("destination") or "",
-            "image_data_url": "",
-            "comment_allowed": 0,
-            "min_sat": "",
-            "max_sat": "",
-        }
+        # The signed BOLT11 amount is exact in msat. A rounded zero from
+        # LND's num_satoshis must never turn a fixed sub-sat invoice into
+        # a variable-amount invoice. Use the same local decoder for both
+        # kinds of BOLT11 and both wallet backends.
+        from bolt11 import decode
+        try:
+            decoded = decode(target)
+            amount_msat = decoded.amount_msat
+            if amount_msat is not None and not 0 < int(amount_msat) <= MAX_MONEY * 1000:
+                raise ValueError("Invalid invoice amount")
+            is_amp = amp_payments.is_amp(decoded)
+        except Exception:
+            raise HTTPException(400, "Invalid BOLT11 invoice") from None
+        return {"kind": "bolt11", "amp": is_amp,
+                "titleKey": "history.amp_invoice" if is_amp else "history.bolt11_invoice",
+                "amount_sat": int(amount_msat or 0) / 1000,
+                "amountless": amount_msat is None,
+                "description": decoded.description or "", "destination": decoded.payee or "",
+                "image_data_url": "", "comment_allowed": 0, "min_sat": "", "max_sat": ""}
 
     if "@" in target and " " not in target:
         lnurlp_url = _lightning_address_to_lnurlp_url(target)
@@ -13177,11 +13424,25 @@ async def _sync_lnd_invoice_history(items, *, notify):
 
 async def _sync_lnd_payment_history(items):
     count = 0
+    journal = amp_payments.Journal(_db_conn)
+    amp_info = None
     for payment in items:
         payment_hash = _normalize_payment_hash(
             payment.get("payment_hash") or payment.get("payment_hash_hex") or ""
         )
 
+        owned_amp = journal.by_history(payment_hash) if re.fullmatch(r"[0-9a-f]{64}", payment_hash) else None
+        if owned_amp:
+            if owned_amp["state"] in amp_payments.PENDING:
+                try:
+                    if amp_info is None:
+                        amp_info = await _lnd_getinfo()
+                    code = await _check_pending_amp_payment(payment_hash, amp_info, payment)
+                    count += code in ("lnd_reconcile_settled", "lnd_reconcile_failed")
+                except (HTTPException, httpx.HTTPError, ValueError, OSError):
+                    pass
+            # Never replace the journal's canonical projection via generic import.
+            continue
         existing = None
 
         with _db_conn() as conn:
@@ -13291,6 +13552,7 @@ async def _sync_lnd_payment_history(items):
             method=item.get("method", "unknown"),
             counterparty=item.get("counterparty", ""),
             origin=item.get("origin", "web"),
+            lnd_sync=True,
         )
 
         count += 1

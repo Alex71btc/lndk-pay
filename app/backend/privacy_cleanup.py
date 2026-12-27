@@ -14,7 +14,7 @@ LND_ID = 'lnd-default'
 
 # Direct ownership and derived wallet-id ownership in the current schema.
 DIRECT_TABLES = (
-    'tx_history', 'wallet_intents', 'wallet_accelerations', 'wallet_activity_times',
+    'tx_history', 'amp_payment_attempts', 'wallet_intents', 'wallet_accelerations', 'wallet_activity_times',
     'wallet_receive_addresses', 'wallet_explorer_settings',
     'wallet_notification_events', 'wallet_notification_wallets',
     'companion_phoenixd_push_start', 'backend_objects',
@@ -88,6 +88,9 @@ def _assert_idle(conn, backend_id, now):
     if conn.execute("""SELECT 1 FROM tx_history WHERE backend_id=? AND direction='outgoing'
                       AND status IN ('pending','unknown') LIMIT 1""", (backend_id,)).fetchone():
         raise CleanupBlocked('Unresolved outgoing Lightning payment')
+    if conn.execute("""SELECT 1 FROM amp_payment_attempts WHERE backend_id=?
+        AND state IN ('prepared','submitted','in_flight') LIMIT 1""", (backend_id,)).fetchone():
+        raise CleanupBlocked('Unresolved outgoing AMP payment')
     for table in ('wallet_intents', 'wallet_accelerations'):
         if conn.execute(f"""SELECT 1 FROM {table} WHERE backend_id=? AND
             (status IN ('sending','unknown') OR (status='prepared' AND expires_at>?)) LIMIT 1""",

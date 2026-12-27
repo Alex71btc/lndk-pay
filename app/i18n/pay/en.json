@@ -1,4 +1,13 @@
 {
+  "history.amp_invoice": "AMP invoice",
+  "history.amp_uncertain": "AMP outcome unknown",
+  "payment_error.amp_confirmation_required": "Review and confirm this AMP payment again.",
+  "payment_error.amp_incompatible": "AMP invoices require a supported LND wallet (0.14 or newer).",
+  "payment_error.amp_invalid": "Invalid AMP invoice, amount, network or destination.",
+  "payment_error.amp_unresolved": "This AMP payment is unresolved. Check Lightning History on the original node; do not resend.",
+  "payment_error.amp_failed": "LND confirmed that the AMP payment failed.",
+  "pay.amp.confirm": "Pay this AMP invoice using LND?\nAmount: {amount} sats ({msat} msat)\nMaximum routing fee: {fee} sats.",
+  "pay.amp.confirm_again": "This reusable AMP invoice has already been paid. Confirm a deliberately new payment via LND?\nAmount: {amount} sats ({msat} msat)\nMaximum routing fee: {fee} sats.",
   "dnssec.notice.title": "DNSSEC for BIP353 addresses",
   "dnssec.notice.body": "DNSSEC must be enabled at your DNS provider for secure BIP353 payments. Direct BOLT12 offers work without DNSSEC.",
   "dnssec.notice.guide": "DNSSEC setup guide",
@@ -1307,5 +1316,11 @@
   "nwc.settings_read_previous": "The previous settings are still stored. You can save again after reviewing your draft.",
   "nwc.relay_confirm_combined": "The relay and edited settings are saved together. Keys, backend, existing budget usage and payment history are preserved. After a change, import the updated NWC URI into your client. The connection may temporarily be unavailable. Never retry an uncertain payment blindly.",
   "nwc.settings_saved_relay_pending": "Relay assignment and other settings saved. Runtime activation is still pending. Confirm the stored relay to recover.",
-  "nwc.relay_verify_select_integrated": "The stored relay differs from the configured public relay. Select Integrated relay to verify the configured target."
+  "nwc.relay_verify_select_integrated": "The stored relay differs from the configured public relay. Select Integrated relay to verify the configured target.",
+  "toast.paying_amp_invoice": "Paying AMP invoice:",
+  "toast.amp_invoice_paid": "AMP invoice paid successfully.",
+  "pay.summary.amp_invoice_paid": "✅ AMP invoice paid successfully",
+  "pay.summary.amp_invoice_processed": "🧾 AMP invoice processed",
+  "pay.summary.invoice_amount_entered": "⚡ Entered amount used",
+  "pay.invoice.preview_required": "Invoice preview required. Check the invoice and try again."
 }

@@ -32,7 +32,7 @@
     </script>
     <meta name="theme-color" content="#0f172a" />
     <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=93"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=95"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -5844,29 +5844,51 @@
         if (field === payAmountInput) window.Bolt12Wallet?.renderPayFiatPreview?.();
       }
 
+      function currentBolt11Preview() {
+        return payPreviewData?.kind === "bolt11"
+          && payPreviewData.bolt11_target === normalizePaymentInput(payOfferInput.value)
+          && typeof payPreviewData.amountless === "boolean" ? payPreviewData : null;
+      }
+
+      function applyBolt11PayFields(preview, preserveAmount = false) {
+        const variable = preview?.amountless === true;
+        if (!variable) payAmountInput.value = preview ? String(preview.amount_sat) : "";
+        else if (!preserveAmount) payAmountInput.value = "";
+        payAmountInput.disabled = !variable;
+        setPlaceholder(payAmountInput, variable ? "ph.amount" :
+          preview ? "ph.amount_from_invoice" : "pay.invoice.preview_required");
+        payerNoteInput.value = "";
+        payerNoteInput.disabled = true;
+        setPlaceholder(payerNoteInput, "ph.comment_not_for_bolt11");
+      }
+
       function updatePayUiForInput() {
         const rawInput = payOfferInput.value.trim();
         const kind = detectPaymentType(rawInput);
+        const target = normalizePaymentInput(rawInput);
 
-        if (payOfferInput.dataset.bip353Target !== normalizePaymentInput(rawInput)) {
+        if (payOfferInput.dataset.bip353Target !== target) {
           delete payOfferInput.dataset.bip353Target;
         }
 
-        // Default-Zustand
+        if (kind === "bolt11") {
+          const preview = currentBolt11Preview();
+          const same = bolt11FieldTarget === target;
+          if (!same && !preview) resetPayUiState();
+          bolt11FieldTarget = target;
+          applyBolt11PayFields(preview, same);
+          return;
+        }
+
+        if (bolt11FieldTarget !== null) {
+          bolt11FieldTarget = null;
+          payAmountInput.value = "";
+          if (payPreviewData?.kind === "bolt11") resetPayUiState();
+        }
         payAmountInput.disabled = false;
         setPlaceholder(payAmountInput, "ph.amount");
         payerNoteInput.disabled = false;
         setPlaceholder(payerNoteInput, "ph.payer_note");
-
-        if (kind === "bolt11") {
-          payAmountInput.value = "";
-          payAmountInput.disabled = true;
-          setPlaceholder(payAmountInput, "ph.amount_from_invoice");
-
-          payerNoteInput.value = "";
-          payerNoteInput.disabled = true;
-          setPlaceholder(payerNoteInput, "ph.comment_not_for_bolt11");
-        }
       }
 
       function normalizePaymentInput(raw) {
@@ -6604,13 +6626,14 @@
           ].join("|");
           const txKeyAttr = esc(txKey);
           const txDetailsOpenAttr = openTxDetails.has(txKey) ? " open" : "";
-          const preimage = raw.payment_preimage || raw.r_preimage || "";
-          const paymentRequest = raw.payment_request || raw.paymentRequest || "";
+          const preimage = item.method === "amp" ? "" : (raw.payment_preimage || raw.r_preimage || "");
+          const paymentRequest = raw.payment_request || raw.paymentRequest || (item.method === "amp" ? item.identifier : "") || "";
           const method = item.method;
           let methodLabel = {
             lightning_address: `⚡ ${window.__t("history.lightning_address")}`,
             lnurl: `⚡ ${window.__t("history.lnurl")}`,
             bolt11: `🧾 ${window.__t("history.bolt11_invoice")}`,
+            amp: `🧾 ${window.__t("history.amp_invoice")}`,
             bolt12: `<img src="/assets/icon.png" class="txMethodIcon"> ${window.__t("history.bolt12_offer")}`,
             offer: `<img src="/assets/icon.png" class="txMethodIcon"> ${window.__t("history.bolt12_offer")}`,
             keysend: `🔑 ${window.__t("history.keysend")}`,
@@ -6621,7 +6644,8 @@
 
           const statusLabel = {
             settled: `✅ ${window.__t("history.settled")}`,
-            pending: `🟡 ${window.__t("history.pending")}`,
+            pending: `🟡 ${window.__t(item.method === "amp" && raw.amp_state === "submitted"
+              ? "history.amp_uncertain" : "history.pending")}`,
             expired: `⌛ ${window.__t("history.expired")}`,
             failed: `❌ ${window.__t("history.failed")}`,
           }[item.status] || esc(item.status);
@@ -6801,7 +6825,7 @@
 
               ${item.status === 'pending' && item.direction === 'outgoing'
                 && item.backend_id === 'lnd-default'
-                && /^(?:[0-9a-f]{64}|(?:bip353|bolt12)-outgoing-(?:[0-9]{1,12}|[0-9a-f]{32}))$/.test(paymentHash)
+                && /^(?:[0-9a-f]{64}|amp-outgoing-[0-9a-f]{64}|(?:bip353|bolt12)-outgoing-(?:[0-9]{1,12}|[0-9a-f]{32}))$/.test(paymentHash)
                 ? '<button type="button" class="secondary" data-lnd-payment-check data-i18n="backend.check_payment">'
                     + window.__t('backend.check_payment') + '</button>' : ''}
 
@@ -6865,6 +6889,7 @@
                 lnd_reconcile_absent: 'backend.lnd_reconcile_absent',
                 lnd_reconcile_identity: 'backend.lnd_reconcile_identity',
                 lnd_reconcile_no_hash: 'backend.lnd_reconcile_no_hash',
+                amp_reconcile_unknown: 'payment_error.amp_unresolved',
               }[result.code] || 'backend.lnd_reconcile_unknown';
               status.textContent = window.__t(key);
               if (['lnd_reconcile_settled', 'lnd_reconcile_failed', 'lnd_reconcile_changed'].includes(result.code)) {
@@ -7247,6 +7272,11 @@
               lnurl_invoice_expired: window.__t('payment_error.lnurl_invoice_expired'),
               lnurl_invoice_network: window.__t('payment_error.lnurl_invoice_network'),
               lnurl_invoice_network_unknown: window.__t('payment_error.lnurl_invoice_network_unknown'),
+              amp_confirmation_required: window.__t('payment_error.amp_confirmation_required'),
+              amp_incompatible: window.__t('payment_error.amp_incompatible'),
+              amp_invalid: window.__t('payment_error.amp_invalid'),
+              amp_unresolved: window.__t('payment_error.amp_unresolved'),
+              amp_failed: window.__t('payment_error.amp_failed'),
               bip353_confirmation_required: window.__t('payment_error.bip353_confirmation_required'),
               bip353_bogus: window.__t('payment_error.bip353_bogus'),
               bip353_insecure_unclassified: window.__t('payment_error.bip353_insecure_unclassified'),
@@ -7256,6 +7286,7 @@
               bip353_ambiguous: window.__t('payment_error.bip353_ambiguous'),
               bip353_invalid_record: window.__t('payment_error.bip353_invalid_record'),
             })[data.detail.code] || message;
+            error.code = data.detail.code;
             error.liquidity = Boolean(data.detail.liquidity);
           }
           throw error;
@@ -7375,6 +7406,7 @@
       }
 
       let payPreviewData = null;
+      let bolt11FieldTarget = null;
 
       function resetPayUiState() {
         payPreviewData = null;
@@ -7447,8 +7479,11 @@
           if (data.kind === "lightning_address")
             metaParts.push(window.__t("history.lightning_address"));
           if (data.kind === "lnurl") metaParts.push(window.__t("preview.lnurl"));
-          if (data.kind === "bolt11") metaParts.push(window.__t("history.bolt11_invoice"));
+          if (data.kind === "bolt11" && !data.amp) metaParts.push(window.__t("history.bolt11_invoice"));
           if (data.kind === "bolt12") metaParts.push(window.__t("history.bolt12_offer"));
+        }
+        if (data?.amp && window.LightningBackend?.id !== "lnd-default") {
+          metaParts.push(window.__t("payment_error.amp_incompatible"));
         }
         if (data?.amount_sat) metaParts.push(`${formatSats(data.amount_sat)}`);
         if (data?.min_sat || data?.max_sat) {
@@ -7496,7 +7531,13 @@
           payOfferInput.value.trim() === rawInput &&
           (kind !== "ambiguous_address" || selectedAddressPaymentMethod() === addressMethod);
 
+        const previousPreview = kind === "bolt11" ? currentBolt11Preview() : null;
+        const previousAmount = payAmountInput.value;
         resetPayUiState();
+        if (kind === "bolt11") {
+          bolt11FieldTarget = normalizePaymentInput(rawInput);
+          applyBolt11PayFields(null);
+        }
 
         if (!rawInput) return;
 
@@ -7511,23 +7552,19 @@
         if (!["bolt11", "bolt12", "ambiguous_address", "lnurl"].includes(kind)) return;
 
         if (kind === "bolt11") {
-          payAmountInput.value = "";
-          payAmountInput.disabled = true;
-          setPlaceholder(payAmountInput, "ph.amount_from_invoice");
-
-          payerNoteInput.value = "";
-          payerNoteInput.disabled = true;
-          setPlaceholder(payerNoteInput, "ph.comment_from_invoice");
-
           try {
             const response = await fetch("/api/preview-pay-target", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ target: rawInput }),
+              body: JSON.stringify({ target: normalizePaymentInput(rawInput) }),
             });
 
             const data = await readJsonOrThrow(response);
-            if (inputIsCurrent()) renderLoadedPayPreview(data);
+            if (inputIsCurrent() && data.kind === "bolt11" && typeof data.amountless === "boolean") {
+              if (previousPreview?.amountless && data.amountless) payAmountInput.value = previousAmount;
+              applyBolt11PayFields(data, previousPreview?.amountless === true);
+              renderLoadedPayPreview({...data, bolt11_target: normalizePaymentInput(rawInput)});
+            }
           } catch {}
           return;
         }
@@ -8337,35 +8374,81 @@
           return;
         }
 
+        const preview = currentBolt11Preview();
         btn.disabled = true;
         setUiText(btn, "pay.method.paying");
         setStatus(
-          `${window.__t("toast.paying_invoice")} ${invoice.slice(0, 64)}${invoice.length > 64 ? "…" : ""}`,
+          `${window.__t(preview?.amp ? "toast.paying_amp_invoice" : "toast.paying_invoice")} ${invoice.slice(0, 64)}${invoice.length > 64 ? "…" : ""}`,
           "warn",
         );
 
+        const amount = preview?.amountless ? Number(payAmountInput.value) : null;
+        const body = { invoice, backend_id: backendId, amount_sat: amount };
+        const post = async (path, data) => readJsonOrThrow(await fetch(path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getCookie("csrf_token"),
+          },
+          body: JSON.stringify(data),
+        }));
+        const current = () => normalizePaymentInput(payOfferInput.value) === invoice
+          && window.LightningBackend?.id === backendId
+          && (!preview?.amountless || Number(payAmountInput.value) === amount);
+        const confirmAmp = async () => {
+          if (backendId !== "lnd-default") throw new Error(window.__t("payment_error.amp_incompatible"));
+          const prepared = await post("/api/pay-amp/prepare", body);
+          if (!current()) throw new Error(window.__t("payment_error.amp_confirmation_required"));
+          const key = prepared.previously_paid ? "pay.amp.confirm_again" : "pay.amp.confirm";
+          const msat = BigInt(prepared.amount_msat);
+          const fraction = String(msat % 1000n).padStart(3, "0").replace(/0+$/, "");
+          const sats = String(msat / 1000n) + (fraction ? "." + fraction : "");
+          const message = window.__t(key, {amount: sats, msat: prepared.amount_msat, fee: prepared.fee_limit_sat});
+          if (!window.confirm(message)) return null;
+          if (!current()) throw new Error(window.__t("payment_error.amp_confirmation_required"));
+          try {
+            return await post("/api/pay-bolt11", {
+              ...body, amp_confirmation: prepared.amp_confirmation,
+              amp_previous_attempt: prepared.amp_previous_attempt,
+            });
+          } catch (error) {
+            // A lost response after confirmation is not permission to resend.
+            if (["amp_failed", "amp_unresolved", "amp_confirmation_required",
+                 "amp_invalid", "amp_incompatible"].includes(error.code)) throw error;
+            throw new Error(window.__t("payment_error.amp_unresolved"));
+          }
+        };
         try {
-          const response = await fetch("/api/pay-bolt11", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-CSRF-Token": getCookie("csrf_token"),
-            },
-            body: JSON.stringify({ invoice, backend_id: backendId, amount_sat: Number(payAmountInput.value) || null }),
-          });
-          const data = await readJsonOrThrow(response);
+          let data;
+          if (preview?.amp) {
+            data = await confirmAmp();
+          } else {
+            // A fresh input can race its preview. Only this typed, explicit
+            // pre-handoff rejection permits requesting a new confirmation.
+            try {
+              data = await post("/api/pay-bolt11", body);
+            } catch (error) {
+              if (error.code !== "amp_confirmation_required") throw error;
+              data = await confirmAmp();
+            }
+          }
+          if (!data) {
+            setStatus("");
+            return;
+          }
           const parsed = safeJsonParse(data?.raw_output);
 
+          const isAmp = parsed?.mode === "amp";
           renderSuccessOutput(
-            window.__t("pay.summary.invoice_paid"),
+            window.__t(isAmp ? "pay.summary.amp_invoice_paid" : "pay.summary.invoice_paid"),
             [
-              window.__t("pay.summary.invoice_processed"),
-              window.__t("pay.summary.invoice_amount_from_invoice"),
+              window.__t(isAmp ? "pay.summary.amp_invoice_processed" : "pay.summary.invoice_processed"),
+              window.__t(preview?.amountless ? "pay.summary.invoice_amount_entered" : "pay.summary.invoice_amount_from_invoice"),
             ],
             parsed || { raw_output: data?.raw_output || "" },
           );
 
-          setStatus(window.__t("toast.invoice_paid"));
+          setStatus(window.__t(isAmp ? "toast.amp_invoice_paid" : "toast.invoice_paid"));
         } catch (error) {
           const message = errorToMessage(error);
           showErrorDetail(message, error.liquidity);
@@ -8377,7 +8460,7 @@
 
       let paymentInProgress = false;
 
-      function validatePaymentInputs(kind) {
+      function validatePaymentInputs(kind, amountless = false) {
         if (kind === "empty") {
           setStatus(window.__t("toast.enter_target"), "error");
           payOfferInput.focus();
@@ -8391,7 +8474,8 @@
         }
 
         if (
-          ["bolt12", "lnurl", "keysend", "ambiguous_address"].includes(kind)
+          ["bolt12", "lnurl", "keysend", "ambiguous_address"].includes(kind) ||
+          (kind === "bolt11" && amountless)
         ) {
           const amountText = payAmountInput.value.trim();
           const amountSat = Number(amountText);
@@ -8404,7 +8488,8 @@
 
           if (
             !/^[1-9]\d*$/.test(amountText) ||
-            !Number.isSafeInteger(amountSat)
+            !Number.isSafeInteger(amountSat) ||
+            (kind === "bolt11" && amountSat > 2100000000000000)
           ) {
             setStatus(window.__t("toast.invalid_amount"), "error");
             payAmountInput.focus();
@@ -8428,7 +8513,6 @@
         }
 
         updatePayUiForInput();
-
         const rawInput = payOfferInput.value.trim();
         const kind = detectPaymentType(rawInput);
 
@@ -8437,31 +8521,23 @@
           return;
         }
 
-        // BOLT11 → Betrag kommt aus Invoice
-        // Default (immer zuerst!)
-        payAmountInput.disabled = false;
-        setPlaceholder(payAmountInput, "ph.amount");
-
-        // BOLT11 Sonderfall
-        if (kind === "bolt11") {
-          payAmountInput.disabled = true;
-          setPlaceholder(payAmountInput, "ph.amount_from_invoice");
-
-          setStatus(window.__t("toast.invoice_amount_info"));
-        }
-        payerNoteInput.disabled = false;
-
-        if (kind === "bolt11") {
-          payAmountInput.disabled = true;
-          payerNoteInput.disabled = true;
-        }
-
-        if (!validatePaymentInputs(kind)) return;
-
         paymentInProgress = true;
         try {
+          if (kind === "bolt11") {
+            clearTimeout(payPreviewTimer);
+            if (!currentBolt11Preview()) {
+              await loadPayPreview();
+            }
+            const preview = currentBolt11Preview();
+            if (payOfferInput.value.trim() !== rawInput || !preview) {
+              setStatus(window.__t("pay.invoice.preview_required"), "error");
+              return;
+            }
+            if (!validatePaymentInputs(kind, preview.amountless)) return;
+            return await payBolt11Flow();
+          }
+          if (!validatePaymentInputs(kind)) return;
           if (kind === "bolt12") return await payBolt12Flow();
-          if (kind === "bolt11") return await payBolt11Flow();
           if (kind === "lnurl") return await payLnurlFlow();
           if (kind === "keysend") return await payKeysendFlow();
           if (kind === "ambiguous_address") return await payAddressFlow();
@@ -8671,6 +8747,10 @@
       }
 
       payOfferInput.addEventListener("input", () => {
+        ++payPreviewRequestId;
+        if (detectPaymentType(payOfferInput.value.trim()) === "bolt11" || bolt11FieldTarget !== null) {
+          updatePayUiForInput();
+        }
         updatePayInputCopyState();
         refreshPayContactStatus();
         if (payPreviewTimer) clearTimeout(payPreviewTimer);

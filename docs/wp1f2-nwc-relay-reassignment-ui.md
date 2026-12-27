@@ -474,3 +474,19 @@ Outstanding release notes and limitations remain explicitly open:
 No further feature implementation or test rerun is required for this
 development checkpoint. No build, commit, push, tag or release was performed
 as part of this final checkpoint review.
+
+## Final WP1f.3 real-payment acceptance – 2026-12-27
+
+Status: ACCEPTED (6/6), as reported by the maintainer.
+
+- Integrated relay with LND.
+- Relay reassignment from integrated to external.
+- Relay reassignment from external to integrated.
+- Phoenixd with the correct backend binding.
+- Revocation of payment permission.
+- Enforcement of the NWC budget.
+
+WP1, including WP1f.3, is complete. These actual payments were performed
+by the maintainer during acceptance, not rerun by this review. The
+previously documented independent release tasks and limitations remain
+open as recorded; no further NWC optimizations are planned in WP2a.

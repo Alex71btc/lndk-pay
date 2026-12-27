@@ -64,7 +64,7 @@ class PayFormInteractionTests(unittest.TestCase):
         self.assertIn("void startSmartPayment();", self.html)
 
     def test_payment_submission_is_validated_and_single_flight(self):
-        self.assertIn("function validatePaymentInputs(kind)", self.html)
+        self.assertIn("function validatePaymentInputs(kind, amountless = false)", self.html)
         self.assertIn("!/^[1-9]\\d*$/.test(amountText)", self.html)
         self.assertIn("!Number.isSafeInteger(amountSat)", self.html)
         self.assertIn("payerNoteInput.value.length > 300", self.html)

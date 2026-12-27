@@ -1,4 +1,13 @@
 {
+  "history.amp_invoice": "Faktura AMP",
+  "history.amp_uncertain": "Nieznany wynik AMP",
+  "payment_error.amp_confirmation_required": "Sprawdź i ponownie potwierdź płatność AMP.",
+  "payment_error.amp_incompatible": "Faktury AMP wymagają obsługiwanego portfela LND (0.14 lub nowszego).",
+  "payment_error.amp_invalid": "Nieprawidłowa faktura AMP, kwota, sieć lub odbiorca.",
+  "payment_error.amp_unresolved": "Wynik płatności AMP jest nieustalony. Sprawdź historię na pierwotnym węźle LND; nie ponawiaj płatności.",
+  "payment_error.amp_failed": "LND potwierdził niepowodzenie płatności AMP.",
+  "pay.amp.confirm": "Zapłacić tę fakturę AMP przez LND?\nKwota: {amount} sat ({msat} msat)\nMaksymalna opłata za trasę: {fee} sat.",
+  "pay.amp.confirm_again": "Ta wielokrotnego użytku faktura AMP została już opłacona. Potwierdzić świadomie nową płatność przez LND?\nKwota: {amount} sat ({msat} msat)\nMaksymalna opłata za trasę: {fee} sat.",
   "dnssec.notice.title": "DNSSEC dla adresów BIP353",
   "dnssec.notice.body": "Aby zapewnić bezpieczeństwo płatności BIP353, należy włączyć DNSSEC u dostawcy DNS. Bezpośrednie oferty BOLT12 działają bez DNSSEC.",
   "dnssec.notice.guide": "Instrukcja konfiguracji DNSSEC",
@@ -1307,5 +1316,11 @@
   "nwc.settings_read_previous": "Poprzednie ustawienia nadal są zapisane. Sprawdź bieżące zmiany przed ponownym zapisem.",
   "nwc.relay_confirm_combined": "Przekaźnik i zmienione ustawienia są zapisywane razem. Klucze, backend, dotychczasowe wykorzystanie budżetu i historia płatności pozostają bez zmian. Zaimportuj zaktualizowany URI NWC do klienta. Połączenie może być tymczasowo niedostępne. Nigdy nie ponawiaj w ciemno płatności o niepewnym statusie.",
   "nwc.settings_saved_relay_pending": "Przypisanie przekaźnika i pozostałe ustawienia zapisane. Aktywacja w środowisku wykonawczym nadal oczekuje. Potwierdź zapisany przekaźnik, aby przywrócić połączenie.",
-  "nwc.relay_verify_select_integrated": "Zapisany przekaźnik różni się od skonfigurowanego publicznego przekaźnika. Wybierz zintegrowany przekaźnik, aby sprawdzić skonfigurowany adres."
+  "nwc.relay_verify_select_integrated": "Zapisany przekaźnik różni się od skonfigurowanego publicznego przekaźnika. Wybierz zintegrowany przekaźnik, aby sprawdzić skonfigurowany adres.",
+  "toast.paying_amp_invoice": "Opłacanie faktury AMP:",
+  "toast.amp_invoice_paid": "Faktura AMP została pomyślnie opłacona.",
+  "pay.summary.amp_invoice_paid": "✅ Faktura AMP została pomyślnie opłacona",
+  "pay.summary.amp_invoice_processed": "🧾 Faktura AMP przetworzona",
+  "pay.summary.invoice_amount_entered": "⚡ Użyto wprowadzonej kwoty",
+  "pay.invoice.preview_required": "Wymagany podgląd faktury. Sprawdź fakturę i spróbuj ponownie."
 }

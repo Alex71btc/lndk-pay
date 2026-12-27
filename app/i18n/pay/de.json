@@ -1,4 +1,13 @@
 {
+  "history.amp_invoice": "AMP-Rechnung",
+  "history.amp_uncertain": "AMP-Zahlung ungeklärt",
+  "payment_error.amp_confirmation_required": "Prüfe und bestätige diese AMP-Zahlung erneut.",
+  "payment_error.amp_incompatible": "AMP-Rechnungen benötigen eine unterstützte LND-Wallet (ab 0.14).",
+  "payment_error.amp_invalid": "Ungültige AMP-Rechnung, Betrag, Netzwerk oder Empfänger.",
+  "payment_error.amp_unresolved": "Diese AMP-Zahlung ist ungeklärt. Prüfe den Zahlungsverlauf auf dem ursprünglichen LND-Node; nicht erneut bezahlen.",
+  "payment_error.amp_failed": "LND hat bestätigt, dass die AMP-Zahlung fehlgeschlagen ist.",
+  "pay.amp.confirm": "Diese AMP-Rechnung über LND bezahlen?\nBetrag: {amount} Sats ({msat} msat)\nMaximale Routinggebühr: {fee} Sats.",
+  "pay.amp.confirm_again": "Diese wiederverwendbare AMP-Rechnung wurde bereits bezahlt. Bewusst eine neue Zahlung über LND bestätigen?\nBetrag: {amount} Sats ({msat} msat)\nMaximale Routinggebühr: {fee} Sats.",
   "dnssec.notice.title": "DNSSEC für BIP353-Adressen",
   "dnssec.notice.body": "Für sichere BIP353-Zahlungen muss DNSSEC bei deinem DNS-Anbieter aktiviert sein. Direkte BOLT12-Offers funktionieren auch ohne DNSSEC.",
   "dnssec.notice.guide": "Anleitung zur DNSSEC-Einrichtung",
@@ -1307,5 +1316,11 @@
   "nwc.settings_read_previous": "Die bisherigen Einstellungen sind weiterhin gespeichert. Prüfe deinen Entwurf und speichere bei Bedarf erneut.",
   "nwc.relay_confirm_combined": "Das Relay und die bearbeiteten Einstellungen werden gemeinsam gespeichert. Schlüssel, Backend, bisheriger Budgetverbrauch und Zahlungshistorie bleiben erhalten. Übernimm nach einem Wechsel die aktualisierte NWC-URI in deinem Client. Die Verbindung kann vorübergehend nicht verfügbar sein. Ungewisse Zahlungen niemals einfach erneut auslösen.",
   "nwc.settings_saved_relay_pending": "Relay-Zuordnung und übrige Einstellungen gespeichert. Die Runtime-Aktivierung steht noch aus. Bestätige das gespeicherte Relay zur Wiederherstellung.",
-  "nwc.relay_verify_select_integrated": "Das gespeicherte Relay unterscheidet sich vom konfigurierten öffentlichen Relay. Wähle Integriertes Relay, um das konfigurierte Ziel zu prüfen."
+  "nwc.relay_verify_select_integrated": "Das gespeicherte Relay unterscheidet sich vom konfigurierten öffentlichen Relay. Wähle Integriertes Relay, um das konfigurierte Ziel zu prüfen.",
+  "toast.paying_amp_invoice": "AMP-Rechnung wird bezahlt:",
+  "toast.amp_invoice_paid": "AMP-Rechnung erfolgreich bezahlt.",
+  "pay.summary.amp_invoice_paid": "✅ AMP-Rechnung erfolgreich bezahlt",
+  "pay.summary.amp_invoice_processed": "🧾 AMP-Rechnung verarbeitet",
+  "pay.summary.invoice_amount_entered": "⚡ Eingegebener Betrag übernommen",
+  "pay.invoice.preview_required": "Rechnungsvorschau erforderlich. Prüfe die Rechnung und versuche es erneut."
 }

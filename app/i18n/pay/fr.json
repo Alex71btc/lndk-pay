@@ -1,4 +1,13 @@
 {
+  "history.amp_invoice": "Facture AMP",
+  "history.amp_uncertain": "Résultat AMP inconnu",
+  "payment_error.amp_confirmation_required": "Vérifiez et confirmez de nouveau ce paiement AMP.",
+  "payment_error.amp_incompatible": "Les factures AMP nécessitent un portefeuille LND compatible (0.14 ou ultérieur).",
+  "payment_error.amp_invalid": "Facture AMP, montant, réseau ou destinataire invalide.",
+  "payment_error.amp_unresolved": "Ce paiement AMP reste indéterminé. Consultez l’historique sur le nœud LND d’origine ; ne renvoyez pas le paiement.",
+  "payment_error.amp_failed": "LND a confirmé l’échec du paiement AMP.",
+  "pay.amp.confirm": "Payer cette facture AMP via LND ?\nMontant : {amount} sats ({msat} msat)\nFrais de routage maximaux : {fee} sats.",
+  "pay.amp.confirm_again": "Cette facture AMP réutilisable a déjà été payée. Confirmer volontairement un nouveau paiement via LND ?\nMontant : {amount} sats ({msat} msat)\nFrais de routage maximaux : {fee} sats.",
   "dnssec.notice.title": "DNSSEC pour les adresses BIP353",
   "dnssec.notice.body": "DNSSEC doit être activé chez votre fournisseur DNS pour sécuriser les paiements BIP353. Les offres BOLT12 directes fonctionnent sans DNSSEC.",
   "dnssec.notice.guide": "Guide de configuration de DNSSEC",
@@ -1307,5 +1316,11 @@
   "nwc.settings_read_previous": "Les paramètres précédents sont conservés. Vérifiez le brouillon avant de réenregistrer.",
   "nwc.relay_confirm_combined": "Le relais et les paramètres modifiés sont enregistrés ensemble. Les clés, le backend, la consommation du budget et l’historique des paiements sont conservés. Importez l’URI NWC actualisée dans votre client. La connexion peut être temporairement indisponible. Ne relancez jamais un paiement incertain sans vérification.",
   "nwc.settings_saved_relay_pending": "Affectation du relais et autres paramètres enregistrés. L’activation à l’exécution reste en attente. Confirmez le relais enregistré pour rétablir la connexion.",
-  "nwc.relay_verify_select_integrated": "Le relais enregistré diffère du relais public configuré. Sélectionnez Relais intégré pour vérifier la cible configurée."
+  "nwc.relay_verify_select_integrated": "Le relais enregistré diffère du relais public configuré. Sélectionnez Relais intégré pour vérifier la cible configurée.",
+  "toast.paying_amp_invoice": "Paiement de la facture AMP :",
+  "toast.amp_invoice_paid": "Facture AMP payée avec succès.",
+  "pay.summary.amp_invoice_paid": "✅ Facture AMP payée avec succès",
+  "pay.summary.amp_invoice_processed": "🧾 Facture AMP traitée",
+  "pay.summary.invoice_amount_entered": "⚡ Montant saisi utilisé",
+  "pay.invoice.preview_required": "Aperçu de la facture requis. Vérifiez la facture et réessayez."
 }

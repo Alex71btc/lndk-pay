@@ -1,4 +1,13 @@
 {
+  "history.amp_invoice": "Factura AMP",
+  "history.amp_uncertain": "Resultado AMP desconocido",
+  "payment_error.amp_confirmation_required": "Revisa y confirma de nuevo este pago AMP.",
+  "payment_error.amp_incompatible": "Las facturas AMP requieren una cartera LND compatible (0.14 o posterior).",
+  "payment_error.amp_invalid": "Factura AMP, importe, red o destinatario no válidos.",
+  "payment_error.amp_unresolved": "Este pago AMP no se ha resuelto. Consulta el historial en el nodo LND original; no vuelvas a pagar.",
+  "payment_error.amp_failed": "LND ha confirmado que el pago AMP ha fallado.",
+  "pay.amp.confirm": "¿Pagar esta factura AMP con LND?\nImporte: {amount} sats ({msat} msat)\nComisión máxima de enrutamiento: {fee} sats.",
+  "pay.amp.confirm_again": "Esta factura AMP reutilizable ya se ha pagado. ¿Confirmar un nuevo pago intencionado con LND?\nImporte: {amount} sats ({msat} msat)\nComisión máxima de enrutamiento: {fee} sats.",
   "dnssec.notice.title": "DNSSEC para direcciones BIP353",
   "dnssec.notice.body": "Para realizar pagos BIP353 seguros, DNSSEC debe estar habilitado en tu proveedor de DNS. Las ofertas BOLT12 directas funcionan sin DNSSEC.",
   "dnssec.notice.guide": "Guía de configuración de DNSSEC",
@@ -1307,5 +1316,11 @@
   "nwc.settings_read_previous": "Se conservan los ajustes anteriores. Revisa el borrador y vuelve a guardar si es necesario.",
   "nwc.relay_confirm_combined": "El relé y los ajustes editados se guardan juntos. Se conservan las claves, el backend, el consumo del presupuesto y el historial de pagos. Importa la URI NWC actualizada en tu cliente. La conexión puede no estar disponible temporalmente. No reintentes a ciegas un pago incierto.",
   "nwc.settings_saved_relay_pending": "Asignación del relé y demás ajustes guardados. La activación en ejecución sigue pendiente. Confirma el relé guardado para recuperar la conexión.",
-  "nwc.relay_verify_select_integrated": "El relé guardado es distinto del relé público configurado. Selecciona Relé integrado para verificar el destino configurado."
+  "nwc.relay_verify_select_integrated": "El relé guardado es distinto del relé público configurado. Selecciona Relé integrado para verificar el destino configurado.",
+  "toast.paying_amp_invoice": "Pagando factura AMP:",
+  "toast.amp_invoice_paid": "Factura AMP pagada correctamente.",
+  "pay.summary.amp_invoice_paid": "✅ Factura AMP pagada correctamente",
+  "pay.summary.amp_invoice_processed": "🧾 Factura AMP procesada",
+  "pay.summary.invoice_amount_entered": "⚡ Importe introducido utilizado",
+  "pay.invoice.preview_required": "Se requiere la vista previa de la factura. Comprueba la factura e inténtalo de nuevo."
 }
