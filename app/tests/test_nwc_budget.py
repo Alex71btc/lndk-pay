@@ -78,6 +78,40 @@ class BudgetStoreTests(BudgetFixture, unittest.TestCase):
                 raise sqlite3.OperationalError('simulated lost commit acknowledgement')
         return Connection
 
+    def test_readonly_management_summary_matches_ledger_without_writes(self):
+        settled = self.reserve(amount=2000)
+        self.store.resolve(settled, 'settled', now=NOW)
+        uncertain = self.reserve(event='c' * 64, payment='33' * 32, amount=3000)
+        self.store.uncertain(uncertain)
+        self.edit(period='week')
+        current = nwc.load_connection_metadata()[0]
+        expected = self.store.summary(current, now=NOW)
+        before = self.rows()
+        file_before = nwc.NWC_CONNECTIONS_PATH.read_bytes()
+        with patch.object(self.store, '_ensure', side_effect=AssertionError('read must not write')):
+            self.assertEqual(self.store.read_summary(current, now=NOW), expected)
+        self.assertEqual(expected, {'period_key': budget.period_key('week', NOW),
+                                    'spent_sat': 6000, 'reserved_sat': 3000})
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(nwc.NWC_CONNECTIONS_PATH.read_bytes(), file_before)
+
+    def test_readonly_management_summary_does_not_import_or_initialize(self):
+        with self.assertRaises(budget.BudgetError):
+            self.store.read_summary(self.item, now=NOW)
+        self.store.ensure()
+        new = {**self.item, 'id': 'new-fixture'}
+        self.items.append(new)
+        self.save_connections()
+        result = self.store.read_summary(new, now=NOW)
+        with owner._db_conn() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM nwc_budget_accounts WHERE connection_id=?',
+                                         (new['id'],)).fetchone())
+            self.assertIsNone(db.execute('SELECT 1 FROM nwc_budget_usage WHERE connection_id=?',
+                                         (new['id'],)).fetchone())
+        self.assertEqual(result, {'period_key': budget.period_key('day', NOW),
+                                  'spent_sat': 1000, 'reserved_sat': 0})
+        self.assertEqual(result, self.store.summary(new, now=NOW))
+
     def test_reservation_commit_failure_before_and_after_durable_commit(self):
         self.store.ensure()
         for index, when in enumerate(('before', 'after')):

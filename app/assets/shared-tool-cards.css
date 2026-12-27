@@ -125,3 +125,43 @@ details.section.sharedTool[open] > summary { margin-bottom: 12px; }
   width: 24px;
   height: 24px;
 }
+
+/* NWC only: the opaque raster includes its own four-module quiet zone.
+   Do not rely on card padding, theme colors or the generic QR image radius. */
+.sharedTool .qrBox.nwcQrReady {
+  box-sizing: border-box;
+  width: min(100%, 400px);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  background: #fff;
+  border-radius: 0;
+  overflow: visible;
+}
+.paymentQrDialog.nwcQrDialog {
+  box-sizing: border-box;
+  width: min(660px, calc(100vw - 20px));
+  overflow: auto;
+}
+.paymentQrDialog.nwcQrDialog .paymentQrPicture {
+  width: min(100%, 620px);
+  background: #fff;
+  padding: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+.sharedTool .qrBox.nwcQrReady canvas,
+.paymentQrDialog.nwcQrDialog .paymentQrPicture img {
+  display: block;
+  width: 100%;
+  /* Prefer whole CSS pixels per module where supported. On very narrow
+     screens keep the available width instead of shrinking to one pixel. */
+  width: min(100%, max(calc(var(--nwc-qr-modules) * 2px),
+    round(down, 100%, calc(var(--nwc-qr-modules) * 1px))));
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+  border-radius: 0;
+  image-rendering: pixelated;
+}

@@ -185,7 +185,7 @@ class UiPasswordSessionTests(unittest.TestCase):
     def test_legacy_login_migrates_once_and_preserves_other_config(self):
         old = self.seed_legacy()
         stale_pay = backend._create_pay_session(old)
-        stale_nwc, _ = backend._issue_nwc_session(old)
+        stale_nwc, _ = backend._issue_nwc_session(old, stale_pay)
         client = self.new_client()
         self.assertEqual(self.login(client, "wrong").status_code, 401)
         self.assertEqual(config.load_config()["ui_password_hash"], old)

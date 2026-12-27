@@ -53,4 +53,12 @@ class Socket {
   pending();await task;
   assert.equal(result.hidden,true,"stale diagnosis must not paint another address");
   assert.equal(button.disabled,false);
+  // The editor provides its own inline public proof button; other screens
+  // retain their existing Relay Manager link and proof status.
+  const editContainer=node(), otherContainer=node();
+  d.mount(editContainer,()=>[{mode:"public",verified:false}],{inlinePublic:true});
+  d.mount(otherContainer,()=>[{mode:"public",verified:false}]);
+  assert.equal(editContainer.children[2].hidden,true);
+  assert.equal(otherContainer.children[2].hidden,false);
+  assert.equal(editContainer.children[3].dataset.i18n,"relay.diag.public_unconfirmed");
 })().catch(err=>{console.error(err);process.exitCode=1;});

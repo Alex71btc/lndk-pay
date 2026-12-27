@@ -78,7 +78,7 @@ class UiCookieSecurityTests(unittest.TestCase):
         refreshed = self.cookies(response)
         self.assertEqual(set(refreshed), set(NAMES))
         self.assertEqual(refreshed['pay_session']['max-age'], '90')
-        self.assertEqual(refreshed['nwc_session']['max-age'], '30')
+        self.assertEqual(refreshed['nwc_session']['max-age'], '90')
         for name, cookie in refreshed.items():
             self.assertEqual(cookie.value, values[name])
             self.assertTrue(cookie['secure'])

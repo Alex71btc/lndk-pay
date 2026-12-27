@@ -32,7 +32,7 @@
     </script>
     <meta name="theme-color" content="#0f172a" />
     <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=87"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=93"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -63,8 +63,8 @@
     <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
     <script src="/assets/qr-dialog.js?rev=2"></script>
     <script src="/assets/relay-access.js?rev=3"></script>
-    <script src="/assets/relay-diagnostics.js?rev=1"></script>
-    <script src="/assets/shared-tools.js?rev=12"></script>
+    <script src="/assets/relay-diagnostics.js?rev=2"></script>
+    <script src="/assets/shared-tools.js?rev=19"></script>
     <script src="/assets/shared-offer-tools.js?rev=5"></script>
     <script defer src="/assets/dnssec-notice.js?rev=1"></script>
     <title data-i18n="title.app_wallet">Wallet Manager</title>
@@ -1366,7 +1366,7 @@
     <script src="/assets/wallet.js?v=61" defer></script>
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
-<link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons">
+<link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons&amp;rev=1">
 <script defer src="/assets/header-nav.js?v=1"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
   <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
@@ -2641,6 +2641,19 @@
             </button>
           </div>
 
+          <div class="row" style="align-items: center; flex-wrap: wrap; margin-top: 10px">
+            <label for="nwcAutoLockMinutes" data-i18n-title="nwc.auto_lock_pay_limit" title="The Pay session can end sooner than the selected inactivity timeout." data-i18n="nwc.auto_lock">Auto-lock after inactivity</label>
+            <select id="nwcAutoLockMinutes" style="width: auto">
+              <option value="1" data-i18n="nwc.auto_lock_1">1 minute</option>
+              <option value="5" data-i18n="nwc.auto_lock_5">5 minutes</option>
+              <option value="15" data-i18n="nwc.auto_lock_15" selected>15 minutes (default)</option>
+              <option value="30" data-i18n="nwc.auto_lock_30">30 minutes</option>
+              <option value="60" data-i18n="nwc.auto_lock_60">60 minutes</option>
+              <option value="0" data-i18n="nwc.auto_lock_never">Never – manual lock only</option>
+            </select>
+          </div>
+          <div id="nwcAutoLockWarning" class="hint" hidden data-i18n="nwc.auto_lock_warning">NWC stays unlocked until manually locked or the Pay session ends. Lock it before leaving your device unattended.</div>
+
           <label class="label" for="nwcUriOutput" style="margin-top: 14px"
             ><span data-i18n="label.nwc_uri">Latest NWC URI</span></label
           >
@@ -2653,6 +2666,7 @@
             data-i18n-title="hint.tap_copy" title="Zum Kopieren antippen"
           ></textarea>
 
+          <div id="nwcUriState" class="hint" role="status" hidden></div>
           <div class="qrPanel" style="margin-top: 14px">
             <div class="modeBadge" data-i18n="badge.nwc_qr">
               QR: NWC Connection
@@ -2698,9 +2712,37 @@
                 <label style="display:flex;align-items:center;gap:8px;"><input name="allow_pay_invoice" type="checkbox" /> <span data-i18n="label.nwc_allow_pay_invoice">Allow pay_invoice</span></label>
               </div>
 
+            <section id="nwcEditRelayPanel" class="historyItem" aria-labelledby="nwcEditRelayTitle">
+              <h3 id="nwcEditRelayTitle" data-i18n="nwc.relay_edit_title">Change relay</h3>
+              <div class="hint"><span data-i18n="nwc.relay_current">Stored relay</span>: <span id="nwcEditRelayCurrent" class="mono" style="overflow-wrap:anywhere"></span></div>
+              <label class="label" for="nwcEditRelaySource" data-i18n="nwc.relay_target">Target relay</label>
+              <select id="nwcEditRelaySource">
+                <option value="keep" data-i18n="nwc.relay_keep">Keep current relay</option>
+                <option value="external" data-i18n="relay.external">Custom external relay</option>
+                <option value="integrated" data-i18n="relay.integrated">Integrated relay</option>
+              </select>
+              <div id="nwcEditRelayExternal">
+                <label class="label" for="nwcEditRelayUrl" data-i18n="label.nwc_relay">Custom relay URL</label>
+                <input id="nwcEditRelayUrl" type="text" autocomplete="off" spellcheck="false" />
+              </div>
+              <div id="nwcEditRelayAddress" class="hint mono" style="overflow-wrap:anywhere" hidden></div>
+              <div id="nwcEditRelayHint" class="hint" hidden></div>
+              <div id="nwcEditRelayDiagnostic" hidden></div>
+              <button id="nwcEditRelayVerify" type="button" class="secondary" data-i18n="relay.public_check" hidden>Check public connection</button>
+              <div id="nwcEditRelayVerifyStatus" class="hint" role="status" hidden></div>
+              <div id="nwcEditRelayActivation" class="hint" role="status"></div>
+              <div id="nwcEditRelayNotice" class="hint" role="status" hidden></div>
+              <div id="nwcEditRelayCountdown" class="hint" role="status" hidden></div>
+              <div class="row">
+                <button id="nwcEditRelayRefresh" class="secondary" type="button" data-i18n="nwc.relay_reload" hidden>Reload stored relay</button>
+                <button id="nwcEditRelayRecover" class="secondary" type="button" data-i18n="nwc.relay_recover" hidden>Confirm stored relay</button>
+                <button id="nwcEditRelayCopy" class="secondary" type="button" data-i18n="btn.nwc_copy_uri" hidden>Copy NWC URI</button>
+                <button id="nwcEditRelayQr" class="secondary" type="button" data-i18n="btn.nwc_show_qr" hidden>Show QR</button>
+              </div>
+            </section>
               <div class="hint" id="nwcEditError" role="alert" hidden></div>
               <div class="row">
-                <button id="nwcEditSave" type="submit" data-i18n="nwc.edit_save">Save changes</button>
+                <button id="nwcEditSave" type="submit" data-i18n="nwc.edit_save">Save</button>
                 <button id="nwcEditCancel" class="secondary" type="button" data-i18n="contacts.cancel">Cancel</button>
               </div>
             </form>

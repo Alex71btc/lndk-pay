@@ -12,7 +12,7 @@ class UiSessionBudgetTests(unittest.TestCase):
         self.enterContext(patch.multiple(
             backend, PAY_SESSIONS={}, NWC_SESSIONS={},
             _PAY_SESSION_MAX_ENTRIES=3, _NWC_SESSION_MAX_ENTRIES=2,
-            PAY_UI_SESSION_TTL=30, NWC_SESSION_TTL=10,
+            PAY_UI_SESSION_TTL=30,
             _CLOUDFLARE_RATE_LIMITS={}, _CLOUDFLARE_MAX_KEYS=2,
             CLOUDFLARE_RATE_LIMIT_WINDOW_SECONDS=10,
             CLOUDFLARE_RATE_LIMIT_MAX_REQUESTS=2,
@@ -24,8 +24,8 @@ class UiSessionBudgetTests(unittest.TestCase):
     def pay(self):
         return backend._create_pay_session('current')
 
-    def nwc(self):
-        return backend._issue_nwc_session('current')[0]
+    def nwc(self, pay):
+        return backend._issue_nwc_session('current', pay)[0]
 
     def test_pay_capacity_retires_oldest_without_extending_other_sessions(self):
         a, b, c = self.pay(), self.pay(), self.pay()
@@ -39,14 +39,15 @@ class UiSessionBudgetTests(unittest.TestCase):
 
     def test_nwc_capacity_is_independent_of_pay_capacity(self):
         pay = self.pay()
-        a, b, c = self.nwc(), self.nwc(), self.nwc()
+        a, b, c = self.nwc(pay), self.nwc(pay), self.nwc(pay)
         self.assertEqual(list(backend.NWC_SESSIONS), [b, c])
         self.assertFalse(backend._is_ui_session_valid(backend.NWC_SESSIONS, a))
         self.assertTrue(backend._is_ui_session_valid(backend.PAY_SESSIONS, pay))
-        self.assertEqual(backend.NWC_SESSIONS[c]['expires_at'], 110)
+        self.assertEqual(backend.NWC_SESSIONS[c]['expires_at'], 130)
 
     def test_issuance_prunes_expired_tokens_in_both_stores(self):
-        old_pay, old_nwc = self.pay(), self.nwc()
+        old_pay = self.pay()
+        old_nwc = self.nwc(old_pay)
         self.clock.return_value = 130
         new_pay = self.pay()
         self.assertEqual(list(backend.PAY_SESSIONS), [new_pay])
@@ -55,8 +56,8 @@ class UiSessionBudgetTests(unittest.TestCase):
 
     def test_stale_authenticated_request_cannot_evict_current_sessions(self):
         tokens = [self.pay() for _ in range(3)]
-        nwc = self.nwc()
-        for issue in (backend._create_pay_session, backend._issue_nwc_session):
+        nwc = self.nwc(tokens[-1])
+        for issue in (backend._create_pay_session, lambda h: backend._issue_nwc_session(h, tokens[-1])):
             with self.assertRaises(HTTPException) as exc:
                 issue('old')
             self.assertEqual(exc.exception.status_code, 409)
@@ -64,7 +65,8 @@ class UiSessionBudgetTests(unittest.TestCase):
         self.assertEqual(list(backend.NWC_SESSIONS), [nwc])
 
     def test_issuance_after_external_reset_retires_old_credential(self):
-        old_pay, old_nwc = self.pay(), self.nwc()
+        old_pay = self.pay()
+        old_nwc = self.nwc(old_pay)
         self.credential.return_value = 'replacement'
         new_pay = backend._create_pay_session('replacement')
         self.assertNotIn(old_pay, backend.PAY_SESSIONS)
@@ -74,7 +76,13 @@ class UiSessionBudgetTests(unittest.TestCase):
 
     def test_concurrent_issue_and_logout_remain_bounded(self):
         def churn(i):
-            pay, nwc = self.pay(), self.nwc()
+            pay = self.pay()
+            try:
+                nwc = self.nwc(pay)
+            except HTTPException as exc:
+                # A concurrent login may evict the parent before issuance.
+                self.assertEqual(exc.status_code, 401)
+                nwc = None
             if i % 2:
                 backend._remove_ui_session(backend.PAY_SESSIONS, pay)
                 backend._remove_ui_session(backend.NWC_SESSIONS, nwc)
@@ -117,15 +125,15 @@ class UiSessionBudgetTests(unittest.TestCase):
         self.assertNotIn(token, backend.PAY_SESSIONS)
 
     def test_revocation_selects_matching_or_nonmatching_credentials(self):
-        a, b = self.pay(), self.nwc()
+        a = self.pay()
+        b = self.nwc(a)
         backend._revoke_ui_sessions('unrelated', matching=True)
         self.assertIn(a, backend.PAY_SESSIONS)
         self.assertIn(b, backend.NWC_SESSIONS)
         backend._revoke_ui_sessions('current', matching=True)
         self.assertFalse(backend.PAY_SESSIONS)
         self.assertFalse(backend.NWC_SESSIONS)
-        self.pay()
-        self.nwc()
+        self.nwc(self.pay())
         backend._revoke_ui_sessions('replacement', matching=False)
         self.assertFalse(backend.PAY_SESSIONS)
         self.assertFalse(backend.NWC_SESSIONS)

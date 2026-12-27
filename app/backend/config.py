@@ -16,6 +16,7 @@ from backend import ui_password
 CONFIG_PATH = os.getenv("APP_CONFIG_PATH", "/data/config.json")
 _CONFIG_WRITE_LOCK = RLock()
 _UNCHANGED = object()
+NWC_AUTO_LOCK_KEY = "nwc_auto_lock_minutes"
 RELAY_ENABLED_KEY = "local_nwc_relay_enabled"
 RELAY_CLIENT_URL_KEY = "local_nwc_relay_client_url"
 RELAY_PUBLIC_URL_KEY = "local_nwc_relay_public_wss_url"
@@ -270,6 +271,13 @@ def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
                     cfg[key] = previous[key]
                 else:
                     cfg.pop(key, None)
+        # Only the authenticated NWC security settings transaction owns this
+        # field, including when a setup draft predates a timeout change.
+        cfg = dict(cfg)
+        if NWC_AUTO_LOCK_KEY in previous:
+            cfg[NWC_AUTO_LOCK_KEY] = previous[NWC_AUTO_LOCK_KEY]
+        else:
+            cfg.pop(NWC_AUTO_LOCK_KEY, None)
         # Rebase independently committed public DNS checks; a stale writer
         # must neither drop new evidence nor restore old evidence.
         if PUBLIC_ALIAS_DNS_CHECKS in previous:

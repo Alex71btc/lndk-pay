@@ -195,10 +195,12 @@ def create_nwc_connection(
 
 def edit_nwc_connection(
     connection_id: str, *, name: str, permissions: dict, limits: dict, revision: int, carry: dict,
-) -> None:
+    assignment=None, relay_cutoff=None,
+) -> dict:
     from backend.nwc_budget import BudgetEditConflict
     # Called by BudgetStore with its write lock held. Preserve the existing
-    # secret envelope, pair identifiers, relay metadata and legacy usage.
+    # secret envelope, pair identifiers and legacy usage. Relay metadata is
+    # untouched unless a validated combined assignment is explicitly supplied.
     items = _read_store()
     index = _find_connection_index(items, connection_id)
     if index < 0:
@@ -214,7 +216,10 @@ def edit_nwc_connection(
     item["name"] = name.strip() or "NWC Connection"
     item["permissions"] = {**(item.get("permissions") or {}), **permissions}
     item["limits"] = {**(item.get("limits") or {}), **limits}
+    if assignment is not None and relay_assignment(item) != assignment:
+        _apply_relay_assignment(item, assignment, relay_cutoff())
     _write_store(items)
+    return item
 
 
 # Only these fields describe a connection's relay assignment. The generation
@@ -251,14 +256,18 @@ def replace_relay_assignment(connection_id, *, revision, assignment, accept_afte
         raise BudgetEditConflict("NWC settings changed")
     if relay_assignment(item) == assignment:
         return
+    _apply_relay_assignment(item, assignment, accept_after)
+    item["settings_revision"] = revision + 1
+    _write_store(items)
+
+
+def _apply_relay_assignment(item, assignment, accept_after):
     for field in RELAY_ASSIGNMENT_FIELDS:
         item.pop(field, None)
     item.update(assignment)
     item["relay_generation"] = item.get("relay_generation", 0) + 1
     # Never reduce an earlier fence (e.g. a second switch during the clock window).
     item["relay_accept_after"] = max(item.get("relay_accept_after", 0), accept_after)
-    item["settings_revision"] = revision + 1
-    _write_store(items)
 
 
 def relay_access_token(item: dict[str, Any]) -> str:

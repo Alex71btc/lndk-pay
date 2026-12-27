@@ -15,6 +15,20 @@ def run(script):
 
 
 class BackendUiTests(unittest.TestCase):
+    def test_nwc_relay_reassignment_controller(self):
+        result = subprocess.run(
+            ["node", str(APP / "tests" / "nwc_reassignment_ui.cjs")],
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nwc_auto_lock_controller(self):
+        result = subprocess.run(
+            ["node", str(APP / "tests" / "nwc_auto_lock_ui.cjs")],
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_native_reads_recover_reachability_and_retire_old_status_responses(self):
         result = subprocess.run(['node', str(APP / 'tests/backend_recovery.cjs')],
                                 text=True, capture_output=True, timeout=10)
@@ -43,7 +57,7 @@ const setStatus=(...args)=>messages.push(args);
 const nwcNameInput={value:"Fixture"},nwcRelaySource={value:"external"},nwcRelayInput={value:"wss://relay.fixture/"};
 const nwcAllowGetInfoInput={checked:true},nwcAllowGetBalanceInput={checked:false},nwcAllowPayInvoiceInput={checked:true};
 const nwcMaxPaymentInput={value:"500"},nwcBudgetPeriod={value:"day"},nwcBudgetAmount={value:"1000"};
-const nwcUriOutput={value:""},nwcRelayStatus=null;
+const nwcUriOutput={value:""},nwcRelayStatus=null,nwcConnectionsCache=[];
 const nwcStateVersion=1,isNwcUiUnlocked=()=>true;
 const renderNwcQr=()=>{},loadNwcConnections=async()=>{},loadNostrStatus=async()=>{},refreshNwcRelayStatus=async()=>{};
 async function sendNwcRequest(url,options){requests.push(JSON.parse(options.body));return {connection:{uri:"fixture"}};}

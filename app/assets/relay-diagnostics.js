@@ -57,7 +57,7 @@
     }
   }
 
-  function mount(container, targets) {
+  function mount(container, targets, {inlinePublic = false} = {}) {
     if (!container) return null;
     const select = document.createElement("select"), button = document.createElement("button");
     const result = document.createElement("span"), link = document.createElement("a");
@@ -84,7 +84,7 @@
       container.hidden = !target;
       select.hidden = list.length < 2;
       select.disabled = pending;
-      link.hidden = target?.mode !== "public";
+      link.hidden = inlinePublic || target?.mode !== "public";
       button.hidden = !target || target.mode === "public";
       button.disabled = pending;
       result.hidden = !target || (!pending && !outcome && target.mode !== "public");

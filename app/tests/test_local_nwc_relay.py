@@ -70,30 +70,36 @@ class LocalRelayTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(relay.wait_ready(), 3)
         self.assertEqual(relay.status()["state"], "ready")
         first = relay._process
+        self.assertEqual(relay.confirmed_pair_grants(), ())
         grants.append({"digest": "ab" * 32, "wallet": "11" * 32, "client": "22" * 32})
         self.assertTrue(await relay.refresh_access(required_client="22" * 32))
         self.assertFalse(await relay.refresh_access(required_client="33" * 32))
         self.assertIs(relay._process, first)
         self.assertIn(b'"pairs":[{', relay._sent_policy)
+        self.assertEqual(relay.confirmed_pair_grants(), tuple(grants))
         first.kill()
         async with asyncio.timeout(3):
             while relay._process is first or relay.status()["state"] != "ready":
                 await asyncio.sleep(0.01)
         second = relay._process
         self.assertNotEqual(first.pid, second.pid)
+        self.assertEqual(relay.confirmed_pair_grants(), tuple(grants))
         relay.restart()
         self.assertEqual(relay.status()["state"], "restarting")
+        self.assertIsNone(relay.confirmed_pair_grants())
         await asyncio.wait_for(asyncio.gather(relay.refresh_access(), relay.refresh_access()), 3)
         async with asyncio.timeout(3):
             while relay._process is second or relay.status()["state"] != "ready":
                 await asyncio.sleep(0.01)
         third = relay._process
+        self.assertEqual(relay.confirmed_pair_grants(), tuple(grants))
         self.assertEqual(second.returncode, 0)
         listener.bind.assert_called_once_with(("127.0.0.1", 19575))
         client_listener.bind.assert_called_once_with(("127.0.0.1", 19576))
         await relay.close()
         self.assertEqual(third.returncode, 0)
         self.assertEqual(relay.status()["state"], "stopped")
+        self.assertEqual(relay.confirmed_pair_grants(), ())
 
     async def test_bind_failure_never_launches_child(self):
         with patch.dict(os.environ, {"BOLT12_PAY_LOCAL_RELAY_BIN": "/unused"}):

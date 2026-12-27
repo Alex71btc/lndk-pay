@@ -51,6 +51,7 @@ NWC_INFO_REPUBLISH_SECONDS = 60 * 60
 LOCAL_NWC_INFO_REPUBLISH_SECONDS = 5 * 60
 NWC_REQUEST_DEDUP_TTL_SECONDS = 24 * 60 * 60
 NWC_REQUEST_CLOCK_SKEW_SECONDS = 60
+NWC_EARLY_READ_METHODS = frozenset({"get_info", "get_balance"})
 NWC_REQUEST_DEDUP_MAX_ITEMS = 5000
 NWC_PENDING_RESPONSE_TTL_SECONDS = 10 * 60
 NWC_PENDING_RESPONSE_MAX_ITEMS = 500
@@ -381,6 +382,7 @@ def _register_pending_nwc_response(
     signed_response: dict[str, Any],
     *,
     wallet_read: tuple[str, str] | None = None,
+    early_read_policy: tuple | None = None,
 ) -> None:
     request_event_id = str(request_event.get("id") or "").strip()
     response_event_id = str(signed_response.get("id") or "").strip()
@@ -397,6 +399,7 @@ def _register_pending_nwc_response(
         "wallet_service_pubkey": _extract_first_p_tag(request_event.get("tags") or []),
         "signed_event": signed_response,
         "wallet_read": wallet_read,
+        "early_read_policy": early_read_policy,
         "created_at": time.time(),
         "send_count": 0,
     }
@@ -408,6 +411,8 @@ def _can_retry_nwc_response(pending):
     pair = _find_matching_connection(pending["client_pubkey"], pending["wallet_service_pubkey"])
     if not pair or not _server_key_for_pair(pending["wallet_service_pubkey"]):
         return False
+    if (policy := pending.get("early_read_policy")) is not None:
+        return _early_read_policy_matches(pair, policy)
     wallet_read = pending.get("wallet_read")
     if wallet_read is None:
         return True
@@ -444,7 +449,7 @@ async def _send_pending_nwc_response(
     signed_event = pending.get("signed_event")
     if not isinstance(signed_event, dict):
         return
-    if retry and not _can_retry_nwc_response(pending):
+    if (retry or pending.get("early_read_policy") is not None) and not _can_retry_nwc_response(pending):
         _remove_pending_nwc_response(str(signed_event.get("id") or ""))
         return
 
@@ -499,6 +504,7 @@ async def _send_nwc_response_event(
     plaintext_content: str,
     *,
     wallet_read: tuple[str, str] | None = None,
+    early_read_policy: tuple | None = None,
 ) -> None:
     from .app import _nip04_encrypt, _sign_nostr_event_with_privkey
 
@@ -506,6 +512,9 @@ async def _send_nwc_response_event(
     request_event_id = str(request_event.get("id") or "").strip()
     server_privkey = _server_key_for_pair(_extract_first_p_tag(request_event.get("tags") or []))
     if not server_privkey:
+        return
+
+    if early_read_policy is not None and not _early_read_policy_current(request_event, early_read_policy):
         return
 
     encrypted_content = _nip04_encrypt(server_privkey, request_pubkey, plaintext_content)
@@ -523,9 +532,12 @@ async def _send_nwc_response_event(
     }
 
     signed = _sign_nostr_event_with_privkey(response_event, server_privkey)
-    _register_pending_nwc_response(request_event, signed, wallet_read=wallet_read)
+    _register_pending_nwc_response(request_event, signed, wallet_read=wallet_read,
+                                   early_read_policy=early_read_policy)
     pending = _pending_nwc_response_for_request(request_event_id)
     if pending is None:
+        if early_read_policy is not None and not _early_read_policy_current(request_event, early_read_policy):
+            return
         await ws.send(json.dumps(["EVENT", signed]))
         return
     await _send_pending_nwc_response(ws, pending, retry=False)
@@ -538,9 +550,11 @@ async def _send_nwc_success(
     result: dict[str, Any],
     *,
     wallet_read: tuple[str, str] | None = None,
+    early_read_policy: tuple | None = None,
 ) -> None:
     content = _build_nwc_success_content(result_type, result)
-    await _send_nwc_response_event(ws, request_event, content, wallet_read=wallet_read)
+    options = {} if early_read_policy is None else {"early_read_policy": early_read_policy}
+    await _send_nwc_response_event(ws, request_event, content, wallet_read=wallet_read, **options)
 
 
 async def _send_nwc_error(
@@ -548,9 +562,12 @@ async def _send_nwc_error(
     request_event: dict[str, Any],
     code: str,
     message: str,
+    *,
+    early_read_policy: tuple | None = None,
 ) -> None:
     content = _build_nwc_error_content(code, message)
-    await _send_nwc_response_event(ws, request_event, content)
+    options = {} if early_read_policy is None else {"early_read_policy": early_read_policy}
+    await _send_nwc_response_event(ws, request_event, content, **options)
 
 
 # ---------------------------------------------------------------------------
@@ -774,6 +791,89 @@ def _claim_nwc_request(event_id: str, created_at: int) -> bool:
         return True
 
 
+def _early_read_method(payload):
+    # No aliases, normalization or permission-class inference. A future
+    # method (including one sharing a read permission) stays fully fenced.
+    if not isinstance(payload, dict) or set(payload) - {"method", "params"}:
+        return None
+    method = payload.get("method")
+    params = payload.get("params", {})
+    if type(method) is str and method in NWC_EARLY_READ_METHODS and isinstance(params, dict) and not params:
+        return method
+    return None
+
+
+def _early_read_policy_matches(pair, policy):
+    from .app import app, lightning_backends, load_config
+
+    binding, revision, method, created_at = policy
+    try:
+        if (not pair or not pair.get("enabled", True)
+                or relay_binding(pair) != binding or pair.get("settings_revision", 0) != revision
+                or method not in NWC_EARLY_READ_METHODS or not (pair.get("permissions") or {}).get(method)):
+            return False
+        signer = pair["wallet_service_pubkey"]
+        if not _server_key_for_pair(signer):
+            return False
+        cfg = load_config()
+        if pair.get("backend_id", lightning_backends.LND_ID) == lightning_backends.LND_ID:
+            # Check even on cached early replies: LND maintenance and
+            # reactivation must not be bypassed by the read exception.
+            with lightning_backends.lnd_operation():
+                resumed_at = lightning_backends.lnd_state(cfg).get("resumed_at", 0)
+                if resumed_at and created_at <= resumed_at:
+                    return False
+        # The same read-only projection used by the authorized GET: current
+        # worker/generation, acknowledged access policy, no stale grants,
+        # shared ingress and active backend. Never initiate recovery here.
+        return relay_activation_statuses(
+            [pair], getattr(app.state, "local_nwc_relay", None), cfg, signer,
+            control_busy=app.state.relay_control_lock.locked(),
+        )[pair["id"]] == "configured"
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, HTTPException, AttributeError):
+        return False
+
+
+def _early_read_policy_current(event, policy):
+    try:
+        pair = _find_matching_connection(event.get("pubkey"), _extract_first_p_tag(event.get("tags") or []))
+    except (OSError, RuntimeError, ValueError, KeyError):
+        return None
+    return pair if _early_read_policy_matches(pair, policy) else None
+
+
+def _early_read_policy_for_request(pair, event):
+    created_at = event.get("created_at")
+    # Keep the original skew and freshness bounds. The persisted cutoff is
+    # monotonic across successive switches; subtracting the existing skew
+    # yields the latest conservative read floor without a new store field.
+    floor = max(0, pair.get("relay_accept_after", 0) - NWC_REQUEST_CLOCK_SKEW_SECONDS)
+    if (not pair.get("relay_generation", 0) or not _nwc_request_is_fresh(created_at, int(time.time()))
+            or created_at <= floor):
+        return None
+    signer = _server_key_for_pair(pair["wallet_service_pubkey"])
+    if not signer:
+        return None
+    payload, error = _parse_request_payload(event["id"], event["pubkey"], event.get("content", ""), signer)
+    method = None if error else _early_read_method(payload)
+    if method is None:
+        return None
+    policy = (relay_binding(pair), pair.get("settings_revision", 0), method, created_at)
+    return policy if _early_read_policy_matches(pair, policy) else None
+
+
+async def _dispatch_early_read(ws, event, policy):
+    pair = _early_read_policy_current(event, policy)
+    if not pair:
+        return
+    # The exact authenticated method was classified once, before the durable
+    # claim. Deliberately never fall through to the general method dispatcher.
+    if policy[2] == "get_info":
+        await _handle_get_info_request(ws, event, pair, early_read_policy=policy)
+    elif policy[2] == "get_balance":
+        await _handle_get_balance_request(ws, event, pair, early_read_policy=policy)
+
+
 async def _handle_request_event(
     ws,
     conn: dict[str, Any],
@@ -795,22 +895,34 @@ async def _handle_request_event(
                 current = _find_matching_connection(event.get("pubkey"), _extract_first_p_tag(event.get("tags") or []))
             except (OSError, RuntimeError, ValueError, KeyError):
                 return
-            if (not current or relay_binding(current) != relay_binding(conn)
-                    or event.get("created_at", 0) <= current.get("relay_accept_after", 0)):
+            if not current or relay_binding(current) != relay_binding(conn):
+                return
+            if event.get("created_at", 0) <= current.get("relay_accept_after", 0):
+                # Full cutoff remains the default. Only exact authenticated,
+                # authorized early reads can reach the durable claim below.
+                policy = _early_read_policy_for_request(current, event)
+                if policy is not None:
+                    await _claim_and_dispatch_request(ws, current, event, event_id, early_read_policy=policy)
                 return
         await _claim_and_dispatch_request(ws, conn, event, event_id)
 
 
-async def _claim_and_dispatch_request(ws, conn, event, event_id):
+async def _claim_and_dispatch_request(ws, conn, event, event_id, *, early_read_policy=None):
+    options = {} if early_read_policy is None else {"early_read_policy": early_read_policy}
     try:
         claimed = await asyncio.to_thread(_claim_nwc_request, event_id, event.get("created_at"))
     except (NwcRequestStoreFull, OSError, sqlite3.Error, ValueError, OverflowError, RecursionError) as exc:
         _log(f"request claim failed: {type(exc).__name__}")
-        await _send_nwc_error(ws, event, "INTERNAL", "Request could not be recorded safely")
+        await _send_nwc_error(ws, event, "INTERNAL", "Request could not be recorded safely", **options)
         return
 
+    if early_read_policy is not None and not _early_read_policy_current(event, early_read_policy):
+        return
     if not claimed:
         pending_response = _pending_nwc_response_for_request(event_id)
+        if early_read_policy is not None and (pending_response is None
+                or pending_response.get("early_read_policy") != early_read_policy):
+            return
         if pending_response is None:
             _log(f"duplicate or expired request ignored: event_id={_short_identifier(event_id)}")
         else:
@@ -828,11 +940,16 @@ async def _claim_and_dispatch_request(ws, conn, event, event_id):
                 lightning_backends.bound(cfg, backend_id)
                 resumed_at = lightning_backends.lnd_state(cfg).get("resumed_at", 0)
                 if resumed_at and event["created_at"] <= resumed_at:
-                    await _send_nwc_error(ws, event, "RESTRICTED", "This request predates the LND reactivation.")
+                    await _send_nwc_error(ws, event, "RESTRICTED", "This request predates the LND reactivation.", **options)
                     return
-                await _handle_request_event_once(ws, conn, event)
+                if early_read_policy is not None:
+                    await _dispatch_early_read(ws, event, early_read_policy)
+                else:
+                    await _handle_request_event_once(ws, conn, event)
         except HTTPException:
-            await _send_nwc_error(ws, event, "RESTRICTED", "The LND wallet is deactivated or busy")
+            await _send_nwc_error(ws, event, "RESTRICTED", "The LND wallet is deactivated or busy", **options)
+    elif early_read_policy is not None:
+        await _dispatch_early_read(ws, event, early_read_policy)
     else:
         await _handle_request_event_once(ws, conn, event)
 
@@ -1367,11 +1484,14 @@ async def _handle_get_info_request(
     ws,
     event: dict[str, Any],
     matched: dict[str, Any],
+    *,
+    early_read_policy: tuple | None = None,
 ) -> None:
+    options = {} if early_read_policy is None else {"early_read_policy": early_read_policy}
     permissions = matched.get("permissions") or {}
 
     if not bool(permissions.get("get_info", False)):
-        await _send_nwc_error(ws, event, "RESTRICTED", "get_info not allowed")
+        await _send_nwc_error(ws, event, "RESTRICTED", "get_info not allowed", **options)
         return
 
     # Kind 13194 advertises the wallet service's capabilities to every pair.
@@ -1387,7 +1507,7 @@ async def _handle_get_info_request(
         "block_height": 0,
         "methods": methods,
     }
-    await _send_nwc_success(ws, event, "get_info", result)
+    await _send_nwc_success(ws, event, "get_info", result, **options)
 
 
 def _get_virtual_nwc_balance_msat(conn: dict[str, Any]) -> int:
@@ -1406,19 +1526,22 @@ async def _handle_get_balance_request(
     ws,
     event: dict[str, Any],
     matched: dict[str, Any],
+    *,
+    early_read_policy: tuple | None = None,
 ) -> None:
+    options = {} if early_read_policy is None else {"early_read_policy": early_read_policy}
     permissions = matched.get("permissions") or {}
 
     if not bool(permissions.get("get_balance", False)):
-        await _send_nwc_error(ws, event, "RESTRICTED", "get_balance not allowed")
+        await _send_nwc_error(ws, event, "RESTRICTED", "get_balance not allowed", **options)
         return
 
     try:
         result = {"balance": _get_virtual_nwc_balance_msat(matched)}
     except (OSError, sqlite3.Error, ValueError, KeyError):
-        await _send_nwc_error(ws, event, "INTERNAL", "Durable budget balance unavailable")
+        await _send_nwc_error(ws, event, "INTERNAL", "Durable budget balance unavailable", **options)
         return
-    await _send_nwc_success(ws, event, "get_balance", result)
+    await _send_nwc_success(ws, event, "get_balance", result, **options)
 
 async def _handle_list_transactions_request(
     ws,
@@ -2123,6 +2246,99 @@ def _worker_key(item):
     return None if item.get("relay_source") == "integrated" else item.get("relay_url")
 
 
+def relay_activation_statuses(items, relay, cfg, signer, *, control_busy=False):
+    """Project current assignments without awaiting locks or touching the runtime.
+
+    All callers and the runtime/relay lifecycle execute on the app event loop.
+    No await between store read and projection; in-progress control or policy
+    exchanges deliberately yield conservative results. The dispatch lock alone
+    is not a transition (a payment may own it for a long time).
+    """
+    from .app import lightning_backends
+
+    if not items:
+        return {}
+    grants = relay.confirmed_pair_grants() if relay is not None else ()
+    transition = control_busy or _nwc_runtime_lock.locked()
+    grants_by_client = {}
+    for grant in grants or ():
+        grants_by_client.setdefault(grant["client"], []).append(grant)
+    live_bindings = {}
+    for key, bindings in _nwc_task_bindings.items():
+        task = _nwc_tasks.get(key)
+        if task is not None and not task.done():
+            for binding in bindings[1]:
+                live_bindings.setdefault(binding[0], []).append((key, binding))
+    statuses = {}
+    for item in items:
+        ident = item["id"]
+        status = "pending"
+        if ident in _nwc_unconfirmed_reassignments:
+            statuses[ident] = "recovery_required"
+            continue
+        if transition or grants is None:
+            statuses[ident] = status
+            continue
+        integrated = item.get("relay_source") == "integrated"
+        # Include grants for the same client even if the wallet key differs.
+        # An old integrated capability must not survive an external switch.
+        pair_grants = grants_by_client.get(item.get("client_pubkey"), [])
+        disabled = not item.get("enabled", True)
+        if not disabled:
+            try:
+                lightning_backends.bound(cfg, item.get("backend_id", lightning_backends.LND_ID))
+            except HTTPException:
+                disabled = True
+        if disabled:
+            statuses[ident] = "disabled" if not pair_grants else status
+            continue
+        if not signer or item.get("wallet_service_pubkey") != signer:
+            statuses[ident] = status
+            continue
+        if integrated:
+            if (relay is None or relay._process is None or not relay.enabled or not relay.supervising
+                    or not relay.owns_connection(item) or relay.status()["state"] != "ready"):
+                statuses[ident] = status
+                continue
+            if not relay.legacy_loopback:
+                try:
+                    digest = hashlib.sha256(relay_access_token(item).encode("ascii")).hexdigest()
+                except (KeyError, ValueError, TypeError):
+                    statuses[ident] = status
+                    continue
+                if pair_grants != [{"wallet": signer, "client": item["client_pubkey"], "digest": digest}]:
+                    statuses[ident] = status
+                    continue
+                bridge = relay.shared_bridge
+                if item.get("shared_relay_ingress"):
+                    if not (bridge.matches_pair(item) and bridge.ready() and digest in bridge.digests):
+                        statuses[ident] = status
+                        continue
+                elif digest in bridge.digests:
+                    statuses[ident] = status
+                    continue
+        elif pair_grants:
+            statuses[ident] = status
+            continue
+        key = _worker_key(item)
+        task = _nwc_tasks.get(key)
+        bindings = _nwc_task_bindings.get(key)
+        try:
+            binding = relay_binding(item)
+            hash(binding)
+        except (TypeError, ValueError):
+            statuses[ident] = status
+            continue
+        stale_worker = any(other_key != key or value != binding
+                           for other_key, value in live_bindings.get(ident, ()))
+        if (not stale_worker and task is not None and not task.done() and not task.cancelling()
+                and bindings is not None and bindings[0] == id(relay if integrated else None)
+                and binding in bindings[1]):
+            status = "configured"
+        statuses[ident] = status
+    return statuses
+
+
 def _discard_pair_responses(item):
     for response_id, pending in list(_nwc_pending_responses.items()):
         if (pending["client_pubkey"] == item["client_pubkey"]
@@ -2161,7 +2377,16 @@ async def _resume_unaffected_workers(resume_cursors, exclude_connection_id=None)
         _log(f"relay reassignment runtime recovery pending: {type(exc).__name__}")
 
 
-async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activate=None):
+def nwc_settings_match(item, settings):
+    """Match only the authorized settings, preserving other legacy keys."""
+    return (item.get("name") == (settings["name"].strip() or "NWC Connection")
+            and all((item.get("permissions") or {}).get(k) == v
+                    for k, v in settings["permissions"].items())
+            and all((item.get("limits") or {}).get(k) == v
+                    for k, v in settings["limits"].items()))
+
+
+async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activate=None, settings=None):
     """Caller owns relay_control_lock; serialize runtime then durable dispatch.
 
     validate() re-reads the authorized current record and target after each wait.
@@ -2172,7 +2397,12 @@ async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activa
         if connection_id in _nwc_unconfirmed_reassignments:
             try:
                 confirm_relay_store()
-            except OSError:
+                # A combined write can lose its SQLite finalization ACK after
+                # the durable JSON rename. Reconcile the existing editable
+                # ledger marker against the actual stored policy before
+                # allowing *any* recovery to lift the dispatch fence.
+                _budget_store().ensure()
+            except (OSError, sqlite3.Error, ValueError, KeyError, RuntimeError):
                 return old, "store_unconfirmed"
             # A previous failure may also have left local revocation
             # unacknowledged. Re-establish the policy with this pair fenced.
@@ -2180,7 +2410,10 @@ async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activa
                 return old, "runtime_pending"
             _nwc_unconfirmed_reassignments.discard(connection_id)
             old, target = validate()
-        changed = relay_assignment(old) != target
+        relay_changed = relay_assignment(old) != target
+        settings_changed = settings is not None and not nwc_settings_match(old, settings)
+        changed = relay_changed or settings_changed
+        expected_raw = None
         integrated = (old.get("relay_source") == "integrated"
                       or target.get("relay_source") == "integrated")
         resume_cursors = {}
@@ -2207,8 +2440,16 @@ async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activa
                 await _resume_unaffected_workers(resume_cursors)
                 raise
             try:
-                replace_relay_assignment(connection_id, revision=revision, assignment=target,
-                    accept_after=int(time.time()) + NWC_REQUEST_CLOCK_SKEW_SECONDS)
+                if settings_changed:
+                    # BudgetStore already coordinates the editable ledger
+                    # marker and raw-store replacement. Both relay and policy
+                    # are written in that ONE replacement under dispatch.
+                    expected_raw = _budget_store().edit_connection(
+                        connection_id, revision=revision, **settings, assignment=target,
+                        relay_cutoff=lambda: int(time.time()) + NWC_REQUEST_CLOCK_SKEW_SECONDS)
+                else:
+                    replace_relay_assignment(connection_id, revision=revision, assignment=target,
+                        accept_after=int(time.time()) + NWC_REQUEST_CLOCK_SKEW_SECONDS)
             except Exception:
                 # The atomic rename may have completed before directory fsync
                 # failed. Never blindly undo a committed assignment.
@@ -2216,7 +2457,7 @@ async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activa
                     current = get_nwc_connection(connection_id)
                 except Exception:
                     current = None
-                if current is None or relay_binding(current) != relay_binding(old):
+                if current is None or current != old:
                     _nwc_unconfirmed_reassignments.add(connection_id)
                     _discard_pair_responses(old)
                     await _revoke_unconfirmed_relay(relay, integrated, current)
@@ -2235,11 +2476,23 @@ async def reassign_nwc_relay(connection_id, revision, validate, relay, *, activa
             _nwc_unconfirmed_reassignments.add(connection_id)
             await _revoke_unconfirmed_relay(relay, integrated, None)
             return None, "store_unknown"
+        # For a combined edit attest the full metadata written by the raw
+        # mutator (including budget carry and enabled state), and the unchanged
+        # decrypted client identity. Never interpret a matching URL alone as
+        # a confirmed policy. No secrets are emitted by this comparison.
+        def metadata(record):
+            return {k: v for k, v in record.items()
+                    if k not in ("client_secret", "client_secret_encrypted")}
+
         if (relay_assignment(current) != target
-                or current.get("settings_revision", 0) != revision + int(changed)):
+                or current.get("settings_revision", 0) != revision + int(changed)
+                or (settings is not None and not nwc_settings_match(current, settings))
+                or (expected_raw is not None and (metadata(current) != metadata(expected_raw)
+                    or current.get("client_secret") != old.get("client_secret")))):
             _nwc_unconfirmed_reassignments.add(connection_id)
             _discard_pair_responses(old)
             await _revoke_unconfirmed_relay(relay, integrated, current)
+            await _resume_unaffected_workers(resume_cursors, connection_id)
             return current, "store_unconfirmed"
         try:
             # Revoke old integrated grants / install new ones before scheduling

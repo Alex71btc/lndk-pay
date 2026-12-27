@@ -323,7 +323,8 @@ _PAY_SESSION_MAX_ENTRIES = 256
 _NWC_SESSION_MAX_ENTRIES = 128
 PAY_SESSIONS: dict[str, dict] = {}
 
-NWC_SESSION_TTL = int(os.getenv("NWC_SESSION_TTL", "180"))
+NWC_AUTO_LOCK_OPTIONS = (1, 5, 15, 30, 60, 0)
+_NWC_SESSION_REVISION = 0
 NWC_COOKIE_NAME = "nwc_session"
 NWC_SESSIONS: dict[str, dict] = {}
 
@@ -1990,6 +1991,10 @@ LNURL_USERNAME_RE = re.compile(r"^[a-z0-9._-]{1,64}$")
 class NwcUnlockRequest(BaseModel):
     password: str = Field(default="")
 
+class NwcAutoLockRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    minutes: int = Field(strict=True)
+
 class OfferRequest(BaseModel):
     backend_id: Optional[str] = None
     save_history: bool = Field(default=False, strict=True)
@@ -2232,17 +2237,20 @@ class NwcConnectionCreateRequest(BaseModel):
 
 
 
-class NwcConnectionEditRequest(BaseModel):
+class NwcConnectionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    revision: int = Field(strict=True, ge=0)
     allow_get_info: StrictBool
     allow_get_balance: StrictBool
     allow_pay_invoice: StrictBool
     max_payment_sat: int = Field(strict=True, ge=0, le=100000000)
     budget_period: Literal["none", "day", "week", "month"]
     budget_amount_sat: int = Field(strict=True, ge=0, le=1000000000)
+
+
+class NwcConnectionEditRequest(NwcConnectionSettings):
+    revision: int = Field(strict=True, ge=0)
 
 
 class NwcRelayReassignmentRequest(BaseModel):
@@ -2253,6 +2261,7 @@ class NwcRelayReassignmentRequest(BaseModel):
     # Also required for integrated: reject a stale advertised address instead
     # of choosing a different public/private mode on the user's behalf.
     relay_url: str = Field(min_length=1, max_length=2048)
+    settings: NwcConnectionSettings | None = None
 
 
 # --- App -------------------------------------------------------------------
@@ -10112,7 +10121,7 @@ def _prune_ui_sessions(sessions: dict[str, dict], now: int) -> None:
     # including multiple sessions issued in the same second.
     for token, meta in list(sessions.items()):
         if int(meta.get("expires_at", 0)) <= now:
-            sessions.pop(token, None)
+            _remove_ui_session(sessions, token)
 
 
 def _revoke_ui_sessions(password_hash: str, *, matching: bool) -> None:
@@ -10127,6 +10136,10 @@ def _remove_ui_session(sessions: dict[str, dict], token: str | None) -> None:
     if token:
         with _UI_SESSION_LOCK:
             sessions.pop(token, None)
+            if sessions is PAY_SESSIONS:
+                for child, meta in list(NWC_SESSIONS.items()):
+                    if meta.get("pay_session_token") == token:
+                        NWC_SESSIONS.pop(child, None)
 
 
 def _new_ui_session(sessions: dict[str, dict], password_hash: str,
@@ -10147,7 +10160,7 @@ def _new_ui_session(sessions: dict[str, dict], password_hash: str,
         # Keep new logins possible even if an authenticated client has filled
         # the store. Retire the oldest issued token, not a financial record.
         while len(sessions) >= max(1, capacity):
-            sessions.pop(next(iter(sessions)))
+            _remove_ui_session(sessions, next(iter(sessions)))
         expires_at = now + ttl
         sessions[token] = {
             "created_at": now,
@@ -10177,7 +10190,7 @@ def _is_ui_session_valid(sessions: dict[str, dict], token: str | None) -> bool:
             return False
         if (int(meta.get("expires_at", 0)) <= int(time.time())
                 or not password_hash or meta.get("password_hash") != password_hash):
-            sessions.pop(token, None)
+            _remove_ui_session(sessions, token)
             return False
         return True
 
@@ -10255,9 +10268,36 @@ def _companion_bearer_token(request: StarletteRequest) -> str:
     return token.strip()
 
 
-def _issue_nwc_session(password_hash: str) -> tuple[str, int]:
-    return _new_ui_session(NWC_SESSIONS, password_hash,
-                           NWC_SESSION_TTL, _NWC_SESSION_MAX_ENTRIES)
+def _nwc_auto_lock_minutes() -> int:
+    value = load_config().get(backend_config.NWC_AUTO_LOCK_KEY, 15)
+    return value if type(value) is int and value in NWC_AUTO_LOCK_OPTIONS else 15
+
+
+def _set_nwc_expiry(meta: dict, parent: dict, minutes: int) -> None:
+    """Caller holds the session lock; the Pay lifetime is an absolute cap."""
+    global _NWC_SESSION_REVISION
+    expiry = parent["expires_at"]
+    if minutes:
+        expiry = min(expiry, meta["last_activity_at"] + minutes * 60)
+    _NWC_SESSION_REVISION += 1
+    meta.update(expires_at=expiry, timeout_minutes=minutes,
+                session_revision=_NWC_SESSION_REVISION)
+
+
+def _issue_nwc_session(password_hash: str, pay_token: str | None) -> tuple[str, int]:
+    with _UI_SESSION_LOCK:
+        if password_hash != _get_effective_ui_password_hash():
+            raise HTTPException(409, "Password changed. Please sign in again.")
+        if not _is_ui_session_valid(PAY_SESSIONS, pay_token):
+            raise HTTPException(401, "Authentication required")
+        parent = PAY_SESSIONS[pay_token]
+        minutes = _nwc_auto_lock_minutes()
+        token, _ = _new_ui_session(NWC_SESSIONS, password_hash,
+                                    PAY_UI_SESSION_TTL, _NWC_SESSION_MAX_ENTRIES)
+        meta = NWC_SESSIONS[token]
+        meta.update(pay_session_token=pay_token, last_activity_at=meta["created_at"])
+        _set_nwc_expiry(meta, parent, minutes)
+        return token, meta["expires_at"]
 
 
 def _get_nwc_session_token(request: StarletteRequest) -> Optional[str]:
@@ -10269,7 +10309,14 @@ def _read_nwc_session_token(request: StarletteRequest) -> Optional[str]:
 
 
 def _is_nwc_session_valid(request: StarletteRequest) -> bool:
-    return _is_ui_session_valid(NWC_SESSIONS, _get_nwc_session_token(request))
+    with _UI_SESSION_LOCK:
+        token = _get_nwc_session_token(request)
+        pay_token = _get_pay_session_token(request)
+        if not _is_ui_session_valid(PAY_SESSIONS, pay_token):
+            return False
+        if not _is_ui_session_valid(NWC_SESSIONS, token):
+            return False
+        return NWC_SESSIONS[token].get("pay_session_token") == pay_token
 
 
 def require_nwc_auth(request: StarletteRequest) -> None:
@@ -10476,6 +10523,8 @@ def _refresh_admin_cookies(resp: Response, request: StarletteRequest) -> None:
         token = request.cookies.get(name)
         with _UI_SESSION_LOCK:
             meta = sessions.get(token) if token and valid else None
+            if meta and sessions is NWC_SESSIONS:
+                meta = PAY_SESSIONS.get(meta.get("pay_session_token"))
             remaining = int(meta.get("expires_at", 0)) - int(time.time()) if meta else 0
         if remaining > 0:
             cookie_policy.set_ui_cookie(resp, name, token, secure=True, max_age=remaining)
@@ -16225,14 +16274,17 @@ async def api_admin_nwc_unlock(payload: NwcUnlockRequest, request: StarletteRequ
         raise HTTPException(409, "Password changed. Please sign in again.")
     require_pay_auth(request)
 
-    token, expires_at = _issue_nwc_session(configured_hash)
-    resp = JSONResponse({
-        "ok": True,
-        "expires_in": max(0, expires_at - int(time.time()))
-    }, headers=_no_store_headers())
+    with _UI_SESSION_LOCK:
+        pay_token = _get_pay_session_token(request)
+        token, _ = _issue_nwc_session(configured_hash, pay_token)
+        # Re-unlock replaces this browser's previous NWC token, not other sessions.
+        _remove_ui_session(NWC_SESSIONS, _get_nwc_session_token(request))
+        cookie_expiry = PAY_SESSIONS[pay_token]["expires_at"]
+        resp = JSONResponse({"ok": True, **_nwc_session_snapshot(NWC_SESSIONS[token])},
+                            headers=_no_store_headers())
     cookie_policy.set_ui_cookie(
         resp, NWC_COOKIE_NAME, token, secure=_secure_ui_cookies(request),
-        max_age=max(0, expires_at - int(time.time())),
+        max_age=max(0, cookie_expiry - int(time.time())),
     )
     return resp
 
@@ -16248,9 +16300,82 @@ async def api_admin_nwc_lock(request: StarletteRequest):
     cookie_policy.delete_ui_cookie(resp, NWC_COOKIE_NAME, secure=_secure_ui_cookies(request))
     return resp
 
+def _nwc_session_snapshot(meta: dict) -> dict:
+    return {"expires_in": max(0, meta["expires_at"] - time.time()),
+            "timeout_minutes": meta["timeout_minutes"],
+            "session_revision": meta["session_revision"]}
+
+
+def _current_nwc_session(request: StarletteRequest) -> dict:
+    # Called under the session lock so logout/expiry cannot race a renewal.
+    require_nwc_auth(request)
+    return NWC_SESSIONS[_get_nwc_session_token(request)]
+
+
+@app.get("/api/admin/nwc/session")
+def api_admin_nwc_session(request: StarletteRequest):
+    with _UI_SESSION_LOCK:
+        return JSONResponse(_nwc_session_snapshot(_current_nwc_session(request)),
+                            headers=_no_store_headers())
+
+
+@app.post("/api/admin/nwc/activity")
+def api_admin_nwc_activity(request: StarletteRequest):
+    with _UI_SESSION_LOCK:
+        meta = _current_nwc_session(request)
+        now = int(time.time())
+        # Bounded write frequency even if several tabs report activity.
+        if meta["timeout_minutes"] and now - meta["last_activity_at"] >= 5:
+            meta["last_activity_at"] = now
+            _set_nwc_expiry(meta, PAY_SESSIONS[meta["pay_session_token"]], meta["timeout_minutes"])
+        elif not meta["timeout_minutes"]:
+            # Record actual activity for a subsequent change back to a finite timeout.
+            meta["last_activity_at"] = now
+        return JSONResponse(_nwc_session_snapshot(meta), headers=_no_store_headers())
+
+
+@app.patch("/api/admin/nwc/auto-lock")
+def api_admin_nwc_auto_lock(payload: NwcAutoLockRequest, request: StarletteRequest):
+    if payload.minutes not in NWC_AUTO_LOCK_OPTIONS:
+        raise HTTPException(422, "Invalid NWC auto-lock duration")
+    with _UI_SESSION_LOCK:
+        meta = _current_nwc_session(request)
+        def change(cfg):
+            current_hash = str(cfg.get("ui_password_hash", "")).strip() or (
+                _hash_password(PAY_UI_PASSWORD) if PAY_UI_PASSWORD else "")
+            if current_hash != meta["password_hash"] or meta["expires_at"] <= time.time():
+                raise HTTPException(401, "NWC unlock required")
+            cfg[backend_config.NWC_AUTO_LOCK_KEY] = payload.minutes
+            return True
+        # Use the dedicated atomic config mutation; do not overwrite other settings.
+        try:
+            mutate_runtime_config(change)
+        except (OSError, ValueError):
+            # A failure after rename can leave the new value on disk. Do not
+            # retain an unlock under potentially superseded security settings.
+            NWC_SESSIONS.clear()
+            raise HTTPException(503, "NWC auto-lock setting could not be confirmed") from None
+        now = int(time.time())
+        _prune_ui_sessions(PAY_SESSIONS, now)
+        _prune_ui_sessions(NWC_SESSIONS, now)
+        caller_live = NWC_SESSIONS.get(_get_nwc_session_token(request)) is meta
+        if caller_live:
+            meta["last_activity_at"] = now
+        for token, session in list(NWC_SESSIONS.items()):
+            parent = PAY_SESSIONS.get(session.get("pay_session_token"))
+            if not parent:
+                NWC_SESSIONS.pop(token, None)
+                continue
+            _set_nwc_expiry(session, parent, payload.minutes)
+        _prune_ui_sessions(NWC_SESSIONS, now)
+        if not caller_live:
+            raise HTTPException(401, "NWC unlock required")
+        return JSONResponse(_nwc_session_snapshot(meta), headers=_no_store_headers())
+
+
 def _augment_nwc_budget_info(item: dict[str, Any]) -> dict[str, Any]:
     limits = item.get("limits") or {}
-    usage = nwc_budget.BudgetStore(_db_conn).summary(item)
+    usage = nwc_budget.BudgetStore(_db_conn).read_summary(item)
 
     budget_limit_sat = nwc_budget.periodic_limit_sat(limits)
     budget_spent_sat = int(usage.get("spent_sat") or 0)
@@ -16272,6 +16397,10 @@ async def api_admin_nwc_connections(request: StarletteRequest):
     except (OSError, RuntimeError, ValueError):
         raise HTTPException(503, "NWC client keys could not be unlocked. Restore the local key and connections from backup.") from None
     current_signer = _nostr_server_pubkey_hex()
+    statuses = relay_activation_statuses(
+        items, getattr(app.state, "local_nwc_relay", None), load_config(), current_signer,
+        control_busy=app.state.relay_control_lock.locked(),
+    )
     out = []
     pending_pair = getattr(app.state, "pending_integrated_nwc_pair", None)
     for item in items:
@@ -16287,15 +16416,20 @@ async def api_admin_nwc_connections(request: StarletteRequest):
             item_copy = _augment_nwc_budget_info(item_copy)
         except (OSError, sqlite3.Error, ValueError, KeyError):
             raise HTTPException(503, 'Durable NWC budget unavailable. Restore the complete app data; usage was not reset.') from None
-        item_copy["uri"] = build_nwc_uri(item_copy)
+        item_copy["relay_activation_status"] = statuses[item["id"]]
+        # Preserve the existing authorized record contract. Do not generate a
+        # presentation URI while activation is unconfirmed.
+        item_copy["uri"] = (build_nwc_uri(item_copy)
+            if statuses[item["id"]] in ("configured", "disabled") else "")
         item_copy["client_secret_masked"] = (
             item_copy.get("client_secret", "")[:8] + "…" if item_copy.get("client_secret") else ""
         )
         out.append(item_copy)
     with _UI_SESSION_LOCK:
+        require_nwc_auth(request)
         session = NWC_SESSIONS.get(_get_nwc_session_token(request))
-        expires_in = max(0, session["expires_at"] - time.time()) if session else 0
-    return {"connections": out, "expires_in": expires_in}
+        lease = _nwc_session_snapshot(session) if session else {"expires_in": 0}
+    return JSONResponse({"connections": out, **lease}, headers=_no_store_headers())
 
 
 async def _ensure_nostr_server_key_for_nwc(*, for_zaps=False) -> str:
@@ -16463,6 +16597,22 @@ def _store_nwc_pair(payload, wallet_service_pubkey, relay_url, *, relay=None):
     )
 
 
+def _nwc_edit_fields(payload):
+    return {
+        "name": payload.name,
+        "permissions": {
+            "get_info": payload.allow_get_info,
+            "get_balance": payload.allow_get_balance,
+            "pay_invoice": payload.allow_pay_invoice,
+        },
+        "limits": {
+            "max_payment_sat": payload.max_payment_sat,
+            "budget_period": payload.budget_period,
+            "budget_amount_sat": payload.budget_amount_sat,
+        },
+    }
+
+
 @app.patch("/api/admin/nwc/connections/{connection_id}")
 async def api_admin_nwc_connections_edit(
     connection_id: str, payload: NwcConnectionEditRequest, request: StarletteRequest,
@@ -16474,19 +16624,7 @@ async def api_admin_nwc_connections_edit(
         require_nwc_auth(request)
         try:
             nwc_budget.BudgetStore(_db_conn).edit_connection(
-                connection_id,
-                name=payload.name,
-                revision=payload.revision,
-                permissions={
-                    "get_info": payload.allow_get_info,
-                    "get_balance": payload.allow_get_balance,
-                    "pay_invoice": payload.allow_pay_invoice,
-                },
-                limits={
-                    "max_payment_sat": payload.max_payment_sat,
-                    "budget_period": payload.budget_period,
-                    "budget_amount_sat": payload.budget_amount_sat,
-                },
+                connection_id, revision=payload.revision, **_nwc_edit_fields(payload),
             )
         except KeyError:
             raise HTTPException(404, "NWC connection not found") from None
@@ -16629,6 +16767,7 @@ async def _reassign_nwc_connection(connection_id, payload, request):
 
 async def _reassign_nwc_connection_locked(connection_id, payload, request):
     relay = getattr(app.state, "local_nwc_relay", None)
+    settings = _nwc_edit_fields(payload.settings) if payload.settings is not None else None
 
     def validate(*, require_shared_ready=True):
         require_nwc_auth(request)
@@ -16646,6 +16785,12 @@ async def _reassign_nwc_connection_locked(connection_id, payload, request):
         client = _derive_pubkey_from_privkey_hex(item.get("client_secret") or "")
         if not client or client != item.get("client_pubkey"):
             raise HTTPException(409, "Restore the original NWC client key before changing the relay.")
+        if settings is not None:
+            try:
+                nwc_budget.validate_connection_edit(item, permissions=settings["permissions"],
+                                                    limits=settings["limits"])
+            except nwc_budget.BudgetEditInvalid as exc:
+                raise HTTPException(422, str(exc)) from None
         target = _nwc_relay_target(payload, item, relay, request,
                                    require_shared_ready=require_shared_ready)
         if (require_shared_ready and payload.relay_source == "integrated"
@@ -16681,7 +16826,7 @@ async def _reassign_nwc_connection_locked(connection_id, payload, request):
                 raise HTTPException(503, "relay.nwc_start_failed")
         current, status = await reassign_nwc_relay(
             connection_id, payload.revision, validate, relay,
-            activate=persist_activation if activating else None,
+            activate=persist_activation if activating else None, settings=settings,
         )
     finally:
         if activating and not activation_saved:
@@ -16695,17 +16840,38 @@ async def _reassign_nwc_connection_locked(connection_id, payload, request):
     # Only an authenticated caller receives the updated pairing URI.
     require_nwc_auth(request)
     ok = status in ("changed", "unchanged")
-    result = {"ok": ok, "status": status,
-              "stored_state": ("unknown" if current is None else
-                               "target" if relay_assignment(current) == target else "previous")}
+    target_saved = current is not None and relay_assignment(current) == target
+    if settings is not None:
+        relay_changed = relay_assignment(old) != target
+        changed = relay_changed or not nwc_settings_match(old, settings)
+        target_saved = (target_saved and nwc_settings_match(current, settings)
+                        and current.get("settings_revision", 0) == payload.revision + int(changed)
+                        and current.get("relay_generation", 0) == old.get("relay_generation", 0) + int(relay_changed)
+                        and current.get("enabled", True) == old.get("enabled", True))
+        # Never report a partially matching record as the complete target.
+        stored_state = "target" if target_saved else "previous" if current == old else "unknown"
+    else:
+        stored_state = "unknown" if current is None else "target" if target_saved else "previous"
+    result = {"ok": ok, "status": status, "stored_state": stored_state}
     if current is not None:
+        activation = relay_activation_statuses(
+            [current], relay, load_config(), _nostr_server_pubkey_hex(),
+        )[current["id"]]
+        if status in ("store_unconfirmed", "store_unknown"):
+            activation = "recovery_required"
+        elif status == "runtime_pending" and activation != "recovery_required":
+            activation = "pending"
         result["connection"] = {
             "id": current["id"], "enabled": current.get("enabled", True),
             "revision": current.get("settings_revision", 0),
             "relay_generation": current.get("relay_generation", 0),
             "relay_accept_after": current.get("relay_accept_after", 0),
             **relay_assignment(current), "uri": build_nwc_uri(current),
+            "relay_activation_status": activation,
         }
+        if settings is not None:
+            result["connection"].update(name=current.get("name", "NWC Connection"), permissions=current.get("permissions") or {},
+                                        limits=current.get("limits") or {})
     return JSONResponse(result, status_code=200 if ok else 503, headers=_no_store_headers())
 
 
@@ -16714,7 +16880,7 @@ async def _reassign_nwc_connection_locked(connection_id, payload, request):
 
 from .nwc_runtime import (
     start_nwc_runtime, reload_nwc_runtime, reconcile_nwc_budgets,
-    sync_local_nwc_runtime, relay_access_pairs, reassign_nwc_relay,
+    sync_local_nwc_runtime, relay_access_pairs, reassign_nwc_relay, relay_activation_statuses, nwc_settings_match,
 )
 
 # Shared by Docker, Umbrel and StartOS; wallet details require the Pay session.

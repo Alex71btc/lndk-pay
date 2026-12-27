@@ -162,6 +162,8 @@ class LocalNwcRelay:
         self._policy_lock = asyncio.Lock()
         self._policy_process = None
         self._sent_policy = None
+        # Status-only evidence: a cancelled exchange may leave an unread ACK.
+        self._policy_status_uncertain_process = None
         self.client_url_override = None
         self.public_wss_url = None
         use_public_address = (config or {}).get(RELAY_USE_PUBLIC_ADDRESS_KEY)
@@ -556,6 +558,45 @@ class LocalNwcRelay:
                 frame["notifications"] = {**notifications, "url": url}
         return json.dumps(frame, separators=(",", ":"), sort_keys=True).encode("ascii") + b"\n"
 
+    def confirmed_pair_grants(self):
+        """Read-only policy snapshot: None means the evidence is incomplete.
+
+        Never return policy frames or capabilities through the management API.
+        A stopped generation with drained ingress has no remaining grants.
+        """
+        bridge = self.shared_bridge
+        if self._policy_lock.locked() or any(
+            kind == "pair" and not task.done()
+            and (digest not in bridge.digests or
+                 ((stop := bridge.stops.get(task)) is not None and stop.is_set()))
+            for task, (kind, digest) in bridge.active.items()
+        ):
+            return None
+        process = self._process
+        if process is None:
+            return () if self._policy_process is None and not bridge.digests else None
+        if (self._policy_process is not process or process.returncode is not None
+                or self._closing.is_set() or self._restart.is_set()
+                or self.status()["state"] != "ready"):
+            return None
+        if self.legacy_loopback:
+            return ()  # no pair capabilities on the legacy loopback listener
+        if (bridge.process is not process or not self._sent_policy
+                or self._policy_status_uncertain_process is process):
+            return None
+        try:
+            pairs = json.loads(self._sent_policy)["pairs"]
+            if not isinstance(pairs, list) or not all(
+                isinstance(pair, dict) and all(isinstance(pair.get(key), str)
+                for key in ("wallet", "client", "digest")) for pair in pairs
+            ):
+                return None
+            if not bridge.digests.issubset({pair["digest"] for pair in pairs}):
+                return None
+            return tuple(pairs)
+        except (ValueError, KeyError, TypeError):
+            return None
+
     async def refresh_access(self, *, required_client: str | None = None) -> bool:
         if self.legacy_loopback:
             return required_client is None and self.status()["state"] == "ready"
@@ -567,17 +608,20 @@ class LocalNwcRelay:
                 # The previous generation may still be closing its sockets.
                 await process.wait()
                 return False
+            exchange_in_flight = False
             try:
                 pairs = self._access_pairs(self)
                 frame = self._access_frame(pairs)
                 snapshot = self.shared_bridge.snapshot(pairs, frame)
                 withdrawn = self.shared_bridge.restrict(snapshot)
                 if frame != self._sent_policy:
+                    exchange_in_flight = True
                     process.stdin.write(frame)
                     await asyncio.wait_for(process.stdin.drain(), START_TIMEOUT)
                     if await asyncio.wait_for(process.stdout.readline(), START_TIMEOUT) != b"policy-ok\n":
                         raise OSError("relay policy not acknowledged")
                     self._sent_policy = frame
+                    exchange_in_flight = False
                     trace_runtime("policy_applied", pairs=len(pairs))
                 else:
                     trace_runtime("policy_unchanged", pairs=len(pairs))
@@ -593,6 +637,8 @@ class LocalNwcRelay:
                     and (required_client is None or any(pair["client"] == required_client for pair in pairs))
                 )
             except asyncio.CancelledError:
+                if exchange_in_flight:
+                    self._policy_status_uncertain_process = process
                 self.shared_bridge.invalidate()
                 if self.shared_bridge.origin:
                     # An interrupted policy exchange cannot establish which
@@ -696,4 +742,5 @@ class LocalNwcRelay:
             # No previous-generation forwarding owner may survive into ready.
             await self.shared_bridge.wait_drained(withdrawn)
             self._policy_process = None
+            self._policy_status_uncertain_process = None
             self._process = None

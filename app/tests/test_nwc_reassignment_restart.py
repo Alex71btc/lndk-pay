@@ -21,7 +21,13 @@ ORIGIN = "wss://pay.example.com/relay/ws"
 WALLET_KEY = "01" * 32  # exclusively synthetic
 PAYMENT_HASH = "ab" * 32
 NODE = "02" + "cd" * 32
-CRASH_CODES = {"after_store": 71, "after_policy": 72}
+CRASH_CODES = {"after_store": 71, "after_policy": 72,
+               "atomic_after_store": 73, "atomic_after_policy": 74, "early_after_policy": 75}
+ATOMIC_SETTINGS = {
+    "name": "Atomic Khatru fixture",
+    "permissions": {"get_info": True, "get_balance": False, "pay_invoice": True},
+    "limits": {"max_payment_sat": 25, "budget_period": "day", "budget_amount_sat": 50},
+}
 
 
 def ports():
@@ -93,6 +99,15 @@ class ReassignmentRestartTests(unittest.TestCase):
     def test_restart_after_policy_ack_before_worker_activation(self):
         self.run_case("after_policy")
 
+    def test_atomic_restart_after_combined_store_before_policy(self):
+        self.run_case("atomic_after_store")
+
+    def test_atomic_restart_after_policy_ack_before_worker_activation(self):
+        self.run_case("atomic_after_policy")
+
+    def test_early_read_restart_after_policy_ack_before_worker_activation(self):
+        self.run_case("early_after_policy")
+
 
 async def child(phase, crash_at):
     # Imports occur only after the parent has supplied isolated data paths.
@@ -122,7 +137,8 @@ async def child(phase, crash_at):
     assert relay.local_client_address and relay.url
     signer = backend._nostr_server_pubkey_hex()
     assert signer == nwc._derive_nostr_pubkey_from_privkey_hex(WALLET_KEY)
-    old_shared = crash_at == "after_policy"
+    combined = crash_at.startswith("atomic_")
+    old_shared = crash_at.endswith("after_policy")
 
     def make_pair(shared):
         return nwc.create_nwc_connection(wallet_service_pubkey=signer, name="Restart fixture",
@@ -175,6 +191,9 @@ async def child(phase, crash_at):
         old_raw, other_raw = expected["records"]
         current_raw, current_other = nwc._read_store()
         untouched_fields = set(old_raw) - set(nwc.RELAY_ASSIGNMENT_FIELDS)
+        if combined:
+            assert rt.nwc_settings_match(pair, ATOMIC_SETTINGS)
+            untouched_fields -= {"name", "permissions", "limits"}
         assert all(current_raw[k] == old_raw[k] for k in untouched_fields)
         assert current_other == other_raw
         assert rows() == expected["rows"]
@@ -233,15 +252,20 @@ async def child(phase, crash_at):
             if phase == "crash":
                 await admission(direct, old_token, True)
                 await admission(web, old_token, old_shared)
-                real_store, real_refresh = rt.replace_relay_assignment, relay.refresh_access
+                real_store = nwc_budget.BudgetStore.edit_connection if combined else rt.replace_relay_assignment
+                real_refresh = relay.refresh_access
 
                 def crash_after_store(*args, **kwargs):
-                    real_store(*args, **kwargs)  # includes directory fsync
+                    real_store(*args, **kwargs)  # includes directory fsync and, for combined, SQLite commit
+                    if combined:
+                        assert rt.nwc_settings_match(nwc.get_nwc_connection(pair["id"]), ATOMIC_SETTINGS)
                     assert not rt._nwc_tasks  # both pairs shared the retired worker
                     os._exit(CRASH_CODES[crash_at])
 
                 async def crash_after_policy(*args, **kwargs):
                     assert kwargs.get("required_client") == pair["client_pubkey"]
+                    if combined:
+                        assert rt.nwc_settings_match(nwc.get_nwc_connection(pair["id"]), ATOMIC_SETTINGS)
                     assert await real_refresh(*args, **kwargs)  # real Khatru ACK
                     assert not rt._nwc_tasks  # replacement worker not scheduled yet
                     await admission(direct, old_token, False)
@@ -251,15 +275,26 @@ async def child(phase, crash_at):
                     await admission(web, new_token, not old_shared)
                     os._exit(CRASH_CODES[crash_at])
 
-                hook = (patch.object(rt, "replace_relay_assignment", crash_after_store)
-                        if crash_at == "after_store" else
-                        patch.object(relay, "refresh_access", crash_after_policy))
+                if crash_at.endswith("after_store"):
+                    hook = (patch.object(nwc_budget.BudgetStore, "edit_connection", crash_after_store)
+                            if combined else patch.object(rt, "replace_relay_assignment", crash_after_store))
+                else:
+                    hook = patch.object(relay, "refresh_access", crash_after_policy)
                 with hook, patch.object(rt.time, "time", return_value=now):
                     await rt.reassign_nwc_relay(pair["id"], 0,
-                        lambda: (nwc.get_nwc_connection(pair["id"]), expected["target"]), relay)
+                        lambda: (nwc.get_nwc_connection(pair["id"]), expected["target"]), relay,
+                        settings=ATOMIC_SETTINGS if combined else None)
                 raise AssertionError("Expected abrupt process exit")
 
             assert token != old_token
+            if combined:
+                assert budget.summary(pair)["spent_sat"] == 10
+                try:
+                    budget.reserve(pair, "ef" * 32, "de" * 32, 26, NODE, "mainnet")
+                except nwc_budget.BudgetExceeded:
+                    pass
+                else:
+                    raise AssertionError("Previous maximum survived combined restart")
             await admission(direct, old_token, False)
             await admission(web, old_token, False)
             await admission(direct, token, True)
@@ -270,6 +305,33 @@ async def child(phase, crash_at):
             # a new event for the same uncertain payment still cannot
             # reserve funds or enter a payment submission.
             group = scheduled[0][1]
+            if crash_at == "early_after_policy":
+                # Actual new process + Khatru policy ACK + signed encrypted
+                # requests during the original, persisted replay fence.
+                from test_nwc_early_read import ResponseSocket, signed_request, response_payload
+                timestamp = expected["cutoff"] - rt.NWC_REQUEST_CLOCK_SKEW_SECONDS + 1
+                response_socket = ResponseSocket()
+                with patch.object(rt.time, "time", return_value=timestamp):
+                    events = [signed_request(backend, pair, timestamp, {"method": method, "params": {}})
+                              for method in ("get_info", "get_balance", "pay_invoice", "make_invoice",
+                                             "lookup_invoice", "list_transactions", "unknown")]
+                    async def early_dispatch(event):
+                        await rt.handle_nwc_relay_message(response_socket, relay.url, group,
+                            json.dumps(["EVENT", "restart", event]))
+                    with patch.object(rt, "_handle_request_event_once", AsyncMock()) as blocked:
+                        for event in events:
+                            await early_dispatch(event)
+                        blocked.assert_not_awaited()
+                    assert len(response_socket.sent) == 2
+                    assert response_payload(backend, pair, response_socket.sent[0])["result_type"] == "get_info"
+                    assert response_payload(backend, pair, response_socket.sent[1])["result"] == {"balance": 990000}
+                    after_reads = rows()
+                    prior = expected["rows"]
+                    assert {r[0] for r in after_reads["nwc_request_claims"]} == (
+                        {r[0] for r in prior["nwc_request_claims"]} | {e["id"] for e in events[:2]})
+                    assert after_reads["nwc_budget_reservations"] == prior["nwc_budget_reservations"]
+                    assert after_reads["tx_history"] == prior["tx_history"]
+                    expected["rows"] = after_reads
             now = expected["cutoff"] + 1
             with patch.object(rt.time, "time", return_value=now):
                 async def dispatch(event):

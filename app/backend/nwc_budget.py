@@ -113,6 +113,13 @@ def validate_payment_budget(allow_pay, limits):
         raise BudgetEditInvalid('A recurring budget requires a positive amount when payments are allowed')
 
 
+def validate_connection_edit(item, *, permissions, limits):
+    previous = item.get('limits') or {}
+    if not limits['max_payment_sat'] and previous.get('max_payment_sat'):
+        raise BudgetEditInvalid('A positive per-payment limit is required')
+    validate_payment_budget(permissions.get('pay_invoice'), limits)
+
+
 class BudgetStore:
     def __init__(self, db, connections=None):
         self.db = db
@@ -228,7 +235,8 @@ class BudgetStore:
         conn.executemany('INSERT INTO nwc_budget_usage VALUES (?,?,?,?)',
                          ((ident, backend, row['day'] + ':', row['spent']) for row in dated))
 
-    def edit_connection(self, connection_id, *, name, permissions, limits, revision, now=None):
+    def edit_connection(self, connection_id, *, name, permissions, limits, revision, now=None,
+                        assignment=None, relay_cutoff=None):
         from backend.nwc import edit_nwc_connection
 
         now = int(time.time()) if now is None else now
@@ -241,9 +249,7 @@ class BudgetStore:
                 raise BudgetEditConflict('NWC settings changed')
             previous = item.get('limits') or {}
             old_period = previous.get('budget_period') or 'none'
-            if not limits['max_payment_sat'] and previous.get('max_payment_sat'):
-                raise BudgetEditInvalid('A positive per-payment limit is required')
-            validate_payment_budget(permissions.get('pay_invoice'), limits)
+            validate_connection_edit(item, permissions=permissions, limits=limits)
             carry = item.get('budget_carry_windows') or {}
             if old_period != limits['budget_period']:
                 today = period_key('day', now)
@@ -265,10 +271,16 @@ class BudgetStore:
         # replacement with reservations, settlements and budget reads.
         with self.transaction() as conn:
             self._ensure(conn, now)
-            edit_nwc_connection(connection_id, name=name, permissions=permissions, limits=limits,
-                                revision=revision, carry=carry)
+            # For a combined edit, the relay fence is sampled at the actual
+            # raw-store replacement, after the preparatory ledger transaction.
+            relay_edit = {} if assignment is None else {
+                'assignment': assignment, 'relay_cutoff': relay_cutoff,
+            }
+            updated = edit_nwc_connection(connection_id, name=name, permissions=permissions, limits=limits,
+                                          revision=revision, carry=carry, **relay_edit)
             conn.execute('UPDATE nwc_budget_accounts SET period=? WHERE connection_id=? AND period LIKE ?',
                          (EDITABLE_PERIOD + limits['budget_period'], connection_id, EDITABLE_PERIOD + '%'))
+        return updated
 
     def recover_at_startup(self):
         # Called before any worker starts in the supported single-instance app.
@@ -339,6 +351,42 @@ class BudgetStore:
             items = self._ensure(conn, now)
             current = next((saved for saved in items if saved['id'] == item['id']), item)
             return self._summary(conn, current, now)
+
+    def read_summary(self, item, *, now=None):
+        """Management snapshot; never initialize accounts or import a ledger on GET.
+
+        Startup and the existing write paths still own all durable bookkeeping.
+        New pairs can have no account yet; display the same initial totals the
+        existing summary would produce, without materializing an account.
+        """
+        now = int(time.time()) if now is None else now
+        ident, backend = item['id'], item.get('backend_id', 'lnd-default')
+        period = (item.get('limits') or {}).get('budget_period') or 'none'
+        if not isinstance(ident, str) or not ident or period not in PERIODS:
+            raise BudgetError('Invalid NWC budget identity')
+        with closing(self.db()) as conn:
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            if not conn.execute("SELECT 1 FROM nwc_budget_meta WHERE name='legacy-v1'").fetchone():
+                raise BudgetError('NWC budget initialization not confirmed')
+            account = conn.execute('SELECT * FROM nwc_budget_accounts WHERE connection_id=?', (ident,)).fetchone()
+            if account:
+                stored = account['period']
+                if (account['backend_id'] != backend or stored.removeprefix(EDITABLE_PERIOD) not in PERIODS
+                        or (not stored.startswith(EDITABLE_PERIOD) and stored != period)):
+                    raise BudgetError('NWC budget binding changed')
+                return self._summary(conn, item, now)
+            if conn.execute('SELECT 1 FROM nwc_budget_usage WHERE connection_id=?', (ident,)).fetchone():
+                raise BudgetError('NWC budget account missing')
+            usage = item.get('usage') or {}
+            spent = _integer(usage.get('spent_sat') or 0)
+            key = usage.get('period_key') or ''
+            if not isinstance(key, str) or len(key) > 32 or (spent and not key):
+                raise BudgetError('Invalid legacy NWC budget period')
+            result = self._summary(conn, item, now)
+            if key and key == result['period_key']:
+                result['spent_sat'] += spent
+            return result
 
     def reserve(self, matched, event_id, payment_hash, amount_sat, node_id, network, failure_baseline='unverifiable', *, now=None):
         now = int(time.time()) if now is None else now

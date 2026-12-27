@@ -142,3 +142,53 @@ mit No-Store-Headern. Die tatsächlich unter `/service-worker.js` ausgelieferte
 Datei ist `frontend/public/service-worker.js` und reicht Requests ausschließlich
 ans Netzwerk weiter. Der andere Worker unter `frontend/admin` ist nicht diese
 Route. Die Migration führt keine neue Offline- oder Cache-Strategie ein.
+
+### Asset-Revisionen bei Änderungen innerhalb derselben Version
+
+Die HTML-Referenzen mit `?v=…&rev=…` beziehungsweise `?rev=…` sind
+Cache-Schlüssel für Browser und vorgeschaltete HTTP-Caches. Auch bei einer
+unveränderten Anwendungsversion muss eine geänderte Datei eine **neue,
+bisher nicht ausgelieferte URL** erhalten. Der Übersetzungsgenerator
+`scripts/build_i18n.py` erzeugt und prüft nur den Kataloginhalt; er erhöht
+keine HTML-Revisionen. Die bestehenden Revisionen bleiben bewusst explizit
+und werden nicht bei jedem Generatorlauf automatisch verändert.
+
+Verbindlicher Prüfschritt vor jeder erneuten Bereitstellung geänderter
+Frontend-Assets (auch zwischen uncommitteten Abnahmeständen):
+
+1. Geänderte ausgelieferte Dateien gegenüber dem **zuletzt bereitgestellten
+   Stand** ermitteln. Ein Diff gegen HEAD allein reicht bei mehreren
+   uncommitteten Abnahmeständen nicht aus; zuvor verwendete URLs und
+   SHA256-Werte festhalten.
+2. Für jede geänderte Datei die höchste bereits ausgelieferte `rev`
+   erhöhen und alle zugehörigen Referenzen im Frontend konsistent
+   aktualisieren. Dies schließt den Relay Manager ein, wenn der Pay-Katalog
+   geändert wurde. Unveränderte Dateien brauchen keine neue Revision.
+   Bei regulären Versionswechseln zusätzlich alle `v`-Referenzen mit
+   `app/VERSION` abgleichen.
+3. Kataloge mit `python3 scripts/build_i18n.py --scope pay --check`
+   prüfen (für andere geänderte Scopes analog). Der gezielte Test
+   `tests.test_pwa_handoff_assets.PwaInstallAssetsTest.test_shared_wallet_assets_use_consistent_cache_revisions`
+   prüft die übereinstimmenden Referenzen von Pay, Console und Relay Manager.
+   Dieser Konsistenztest ersetzt Schritt 1/2 nicht: Gleichlautende alte
+   Revisionen wären ohne den Vergleich zum zuletzt bereitgestellten Stand
+   nicht allgemein als veraltet erkennbar.
+4. Über localhost und die öffentliche Domain exakt die im HTML verwendeten
+   URLs mit ihren Versionsparametern per HTTP GET abrufen. SHA256 beider
+   ausgelieferter Dateien muss mit der Worktree-Datei übereinstimmen.
+   Dabei weder zusätzliche Cache-Buster-Parameter noch einen
+   Cache-Control-Request-Override verwenden. Ein Cloudflare-HIT ist
+   zulässig, wenn die Bytes korrekt sind. Die URL ohne Versionsparameter
+   ist kein Abnahmenachweis für die tatsächlich eingebundene URL.
+5. Die Seite normal neu laden beziehungsweise die installierte PWA erneut
+   öffnen; im Netzwerk-Tab die neue URL und das neue Verhalten prüfen.
+   Eine Cache-Löschung oder veränderte Cloudflare-Regel soll dafür nicht
+   erforderlich sein. Geöffnete Seiten tauschen bereits ausgeführtes
+   JavaScript nicht ohne erneutes Laden aus.
+
+Der öffentliche Service Worker bleibt netzwerkbasiert. Seine
+Registrierung verwendet `updateViaCache: "none"`, und die Backend-Route
+liefert `no-store, no-cache, must-revalidate, max-age=0`. Bei Aktivierung
+werden nur historische `bolt12-pay-*` CacheStorage-Caches entfernt.
+Für ein gewöhnliches JavaScript-Asset-Update ist daher kein neuer
+Service-Worker-Cache-Name und keine Änderung am PWA-Worker nötig.

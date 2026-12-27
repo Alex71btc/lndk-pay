@@ -84,9 +84,13 @@ vm.runInNewContext(SOURCE, context);
   await activation;
   assert.deepEqual(deleted, ['bolt12-pay-v2']);
   assert.equal(claimed, true);
-  let response;
-  listeners.fetch({request: '/pay', respondWith(promise) { response = promise; }});
-  assert.equal(await response, 'network:/pay');
+  for (const request of ['/pay', '/assets/shared-tools.js?rev=19',
+                         '/assets/shared-tool-cards.css?v=wp69-offer-icons&rev=1',
+                         '/assets/i18n/pay.js?v=0.4.5&rev=93']) {
+    let response;
+    listeners.fetch({request, respondWith(promise) { response = promise; }});
+    assert.equal(await response, `network:${request}`);
+  }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """.replace("SOURCE", json.dumps(service_worker), 1)
         result = subprocess.run(
@@ -97,6 +101,75 @@ vm.runInNewContext(SOURCE, context);
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_service_worker_registration_and_route_bypass_cache(self):
+        controller = (ADMIN / "pwa-install.js").read_text()
+        backend = BACKEND.read_text()
+        route = backend.split('@app.get("/service-worker.js")', 1)[1].split("@app.get(", 1)[0]
+        self.assertIn('"/service-worker.js"', controller)
+        self.assertIn('updateViaCache: "none"', controller)
+        self.assertIn("await registration.update()", controller)
+        self.assertIn('"controllerchange"', controller)
+        self.assertIn("reloadWhenUpdatedWorkerTakesControl", controller)
+        self.assertIn('file = PUBLIC_DIR / "service-worker.js"', route)
+        self.assertIn('resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"', route)
+
+    def test_shared_wallet_assets_use_consistent_cache_revisions(self):
+        from html.parser import HTMLParser
+
+        class ScriptSources(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.urls = []
+
+            def handle_starttag(self, tag, attrs):
+                values = dict(attrs)
+                if tag == "script":
+                    src = values.get("src")
+                    if src:
+                        self.urls.append(src)
+                elif tag == "link" and values.get("rel") == "stylesheet":
+                    href = values.get("href")
+                    if href:
+                        self.urls.append(href)
+
+        required = {
+            "/assets/shared-tools.js": {ADMIN / "index.html", PUBLIC / "index.html"},
+            "/assets/shared-tool-cards.css": {ADMIN / "index.html", PUBLIC / "index.html"},
+            "/assets/i18n/pay.js": {ADMIN / "index.html", PUBLIC / "index.html", ADMIN / "relay.html"},
+        }
+        references = {asset: {} for asset in required}
+        for page in (ROOT / "app" / "frontend").rglob("*.html"):
+            parser = ScriptSources()
+            parser.feed(page.read_text(encoding="utf-8"))
+            for url in parser.urls:
+                asset = urlsplit(url).path
+                if asset in references:
+                    self.assertNotIn(page, references[asset], f"Duplicate {asset} in {page}")
+                    references[asset][page] = url
+
+        for asset, pages in required.items():
+            with self.subTest(asset=asset):
+                self.assertTrue(pages <= references[asset].keys())
+                urls = set(references[asset].values())
+                self.assertEqual(len(urls), 1, str(references[asset]))
+                url = urls.pop()
+                self.assertTrue(url.startswith(asset + "?"), url)
+                query = parse_qs(urlsplit(url).query, keep_blank_values=True)
+                self.assertEqual(len(query.get("rev", [])), 1, url)
+                self.assertRegex(query["rev"][0], r"^[1-9][0-9]*$")
+                if asset == "/assets/i18n/pay.js":
+                    self.assertEqual(len(query.get("v", [])), 1, url)
+                    self.assertTrue(query["v"][0], url)
+                # Regression: never reuse the known stale cache keys from
+                # WP1f.2f. Same-version future edits still require a bump.
+                self.assertNotIn(url, (
+                    "/assets/shared-tools.js?rev=16",
+                    "/assets/i18n/pay.js?v=0.4.5&rev=91",
+                    "/assets/shared-tools.js?rev=17",
+                    "/assets/shared-tools.js?rev=18",
+                    "/assets/i18n/pay.js?v=0.4.5&rev=92",
+                ))
 
     def test_javascript_assets_are_versioned_with_the_app_release(self):
         version = (ROOT / "app" / "VERSION").read_text().strip()
