@@ -1322,5 +1322,20 @@
   "pay.summary.amp_invoice_paid": "✅ Factura AMP pagada correctamente",
   "pay.summary.amp_invoice_processed": "🧾 Factura AMP procesada",
   "pay.summary.invoice_amount_entered": "⚡ Importe introducido utilizado",
-  "pay.invoice.preview_required": "Se requiere la vista previa de la factura. Comprueba la factura e inténtalo de nuevo."
+  "pay.invoice.preview_required": "Se requiere la vista previa de la factura. Comprueba la factura e inténtalo de nuevo.",
+  "receive.amp_option": "AMP – factura reutilizable",
+  "receive.variable_amount": "Importe variable",
+  "receive.amountless_hint": "Se creará una factura sin importe fijo. El pagador elige el importe.",
+  "receive.amp_expiry": "Caducidad de la factura",
+  "receive.amp_expiry_hour": "1 hora",
+  "receive.amp_expiry_day": "1 día",
+  "receive.amp_expiry_week": "7 días",
+  "receive.amp_expiry_month": "30 días",
+  "receive.amp_expiry_year": "1 año",
+  "receive.amp_hint": "Las carteras compatibles pueden pagar esta factura AMP varias veces. La caducidad no garantiza que LND deje de aceptar pagos tras un pago anterior. El historial de pagos AMP entrantes estará disponible en una actualización posterior.",
+  "receive.amp_create": "Crear factura AMP",
+  "receive.amp_invoice": "Factura AMP (reutilizable)",
+  "receive.amp_invalid_expiry": "Caducidad de factura no válida.",
+  "receive.amp_invalid_response": "LND no devolvió una factura AMP verificada. No se aceptó una factura ordinaria.",
+  "receive.amp_unavailable": "La creación de facturas AMP requiere un backend LND compatible."
 }

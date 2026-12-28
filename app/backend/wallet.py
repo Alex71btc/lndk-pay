@@ -1268,7 +1268,9 @@ def router(owner):
         )
         standard_available = bool((standard_offer or '').startswith('lno1')
                                   and origin == backend_id and available(origin))
-        return response({'backend_id': backend_id,
+        amp_available = await owner._amp_receive_available(backend_id)
+        backends.selected(owner.load_config(), backend_id)
+        return response({'backend_id': backend_id, 'amp_available': amp_available,
             'standard': {'offer': standard_offer if standard_available else '',
                          'address': info.address if standard_available else '',
                          'backend_id': backend_id, 'available': standard_available,

@@ -86,7 +86,7 @@ vm.runInNewContext(SOURCE, context);
   assert.equal(claimed, true);
   for (const request of ['/pay', '/assets/shared-tools.js?rev=19',
                          '/assets/shared-tool-cards.css?v=wp69-offer-icons&rev=1',
-                         '/assets/i18n/pay.js?v=0.4.5&rev=95']) {
+                         '/assets/i18n/pay.js?v=0.4.5&rev=97', '/assets/wallet.js?v=63']) {
     let response;
     listeners.fetch({request, respondWith(promise) { response = promise; }});
     assert.equal(await response, `network:${request}`);

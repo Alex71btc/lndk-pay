@@ -10,7 +10,7 @@
   <script src="/assets/csrf-fetch.js?v=0.4.5"></script>
   <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
   <script src="/assets/i18n/console.js?v=0.4.5&amp;rev=44"></script>
-  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=95"></script>
+  <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=97"></script>
   <script>Bolt12I18n.use('console');</script>
   <link rel="stylesheet" href="/assets/qr-dialog.css?rev=2">
   <script src="/assets/shared-tools.js?rev=19"></script>
@@ -3212,6 +3212,10 @@ function renderAliasList(items) {
 
       if (!amountValue) {
         setStatus('toast.invoice_amount_required', 'error');
+        return;
+      }
+      if (!Number.isSafeInteger(Number(amountValue)) || Number(amountValue) <= 0 || Number(amountValue) > 2100000000000000) {
+        setStatus('toast.invalid_amount', 'error');
         return;
       }
 

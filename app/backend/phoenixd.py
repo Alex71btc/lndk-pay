@@ -59,8 +59,9 @@ class PhoenixdClient:
                 return response.text.strip()
         return response.json()
 
-    async def create_invoice(self, amount_sat: int, description: str, *, expiry: int | None = None, description_hash: str | None = None) -> dict:
-        data = {"amountSat": amount_sat}
+    async def create_invoice(self, amount_sat: int | None, description: str, *, expiry: int | None = None, description_hash: str | None = None) -> dict:
+        # Phoenixd represents an amountless invoice by omitting the form field.
+        data = {} if amount_sat is None else {"amountSat": amount_sat}
         if description_hash:
             data['descriptionHash'] = description_hash
         else:

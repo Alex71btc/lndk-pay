@@ -130,7 +130,7 @@ async function fetch(url,options={}){
   else if(url.includes('/receive-options?')) {
     if(receiveOptionsResult) return await receiveOptionsResult;
     const selected=new URL(url,'http://fixture').searchParams.get('backend_id');
-    value={backend_id:selected,standard:{offer:'lno1standard',address:'bolt12@example.com',backend_id:selected,available:true},
+    value={backend_id:selected,amp_available:process.argv[3]==='receive-amp' && selected==='lnd-default',standard:{offer:'lno1standard',address:'bolt12@example.com',backend_id:selected,available:true},
       standard_assignment:{required:false,address:'',backends:[],can_republish:false},
       bip353_aliases:[],bip353_alias_creation_available:false,
       lnurl:{address:'lnurl@example.com',backend_id:selected,available:true},
@@ -483,6 +483,94 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     assert.equal(el('receiveBackend').hidden,false);
     completed=true;return;
   }
+  if(process.argv[3]==='receive-amp') {
+    switchBackend('lnd-default');await tick();
+    el('receivePaymentBtn').click();await tick();
+    assert.equal(el('receiveAmpOption').hidden,false);
+    assert.equal(el('receiveAmp').checked,false);
+    assert.equal(el('receiveAmpExpiryOption').hidden,true);
+    const submit=()=>el('receiveInvoiceForm').onsubmit({preventDefault(){}});
+    const sends=()=>requests.filter(r=>r.url==='/api/create-invoice');
+    el('receiveInvoiceAmount').value='21';el('receiveInvoiceDescription').value='AMP fixture';
+    await submit();
+    assert.deepEqual(sends().at(-1).payload,{backend_id:'lnd-default',amount_sat:21,memo:'AMP fixture'});
+    el('receiveAmp').checked=true;el('receiveAmp').onchange();
+    assert.equal(el('receiveAmpExpiryOption').hidden,false);
+    assert.equal(el('receiveAmpExpiry').value,'2592000');
+    assert.equal(el('receiveCreateInvoice').dataset.i18n,'receive.amp_create');
+    invoiceResult={payment_request:'lnbc10n1ampfixture',is_amp:true};
+    await submit();
+    assert.deepEqual(sends().at(-1).payload,{backend_id:'lnd-default',amount_sat:21,memo:'AMP fixture',is_amp:true,expiry:2592000});
+    assert.ok(el('receiveInvoiceResult').all().some(n=>n.dataset.i18n==='receive.amp_invoice'));
+    const output=el('receiveInvoiceResult').all().find(n=>n.className==='receiveValue');
+    await output.onclick();assert.equal(copied.at(-1),'lnbc10n1ampfixture');
+    const qr=el('receiveInvoiceResult').all().find(n=>n.className==='receiveQr');
+    qr.parent.click();assert.equal(el('receiveOfferQrZoom').open,true);
+    await el('receiveQrCopyImage').onclick();assert.equal(copied.at(-1),'lnbc10n1ampfixture');
+    el('receiveOfferQrZoom').close();await tick();
+    el('receiveVariableAmount').checked=true;el('receiveVariableAmount').onchange();
+    assert.equal(el('receiveInvoiceAmount').disabled,true);
+    assert.equal(el('receiveInvoiceAmountField').hidden,true);
+    assert.equal(el('receiveAmountlessHint').hidden,false);
+    el('receiveAmpExpiry').value='31536000';
+    let finish;
+    invoiceResult=new Promise(resolve=>{finish=resolve;});
+    const pending=submit();await tick();const count=sends().length;
+    await submit();assert.equal(sends().length,count);
+    assert.equal(el('receiveAmp').disabled,true);
+    assert.deepEqual(sends().at(-1).payload,{backend_id:'lnd-default',amount_sat:null,memo:'AMP fixture',is_amp:true,expiry:31536000});
+    finish(response({payment_request:'lnbc1ampvariable',is_amp:true}));await pending;
+    assert.equal(el('receiveInvoiceAmount').disabled,true);
+    assert.equal(el('receiveAmp').disabled,false);
+    assert.ok(el('receiveInvoiceResult').textContent.includes('lnbc1ampvariable'));
+    invoiceResult={payment_request:'lnbc1ordinaryunexpected',is_amp:false};
+    await submit();
+    assert.ok(el('walletDialogMessage').textContent.includes('receive.amp_invalid_response'));
+    assert.ok(!el('receiveInvoiceResult').textContent.includes('lnbc1ordinaryunexpected'));
+    el('receiveAmp').checked=false;el('receiveAmp').onchange();
+    assert.equal(el('receiveVariableAmount').checked,true);
+    assert.equal(el('receiveInvoiceAmountField').hidden,true);
+    invoiceResult={payment_request:'lnbc1ordinaryvariable',is_amp:false};
+    await submit();assert.equal(sends().at(-1).payload.amount_sat,null);
+    el('receiveVariableAmount').checked=false;el('receiveVariableAmount').onchange();
+    assert.equal(el('receiveInvoiceAmount').disabled,false);
+    assert.equal(el('receiveInvoiceAmountField').hidden,false);
+    for(const mode of [false,true]) {
+      el('receiveAmp').checked=mode;el('receiveAmp').onchange();
+      invoiceResult={payment_request:'lnbc1fixture',is_amp:mode};
+      for(const value of ['','0','21']) {
+        el('receiveInvoiceAmount').value=value;el('receiveInvoiceAmount').oninput();
+        assert.equal(el('receiveAmountlessHint').hidden,value==='21');
+        const before=sends().length;await submit();
+        assert.equal(sends().length,before+1);
+        assert.equal(sends().at(-1).payload.amount_sat,value==='21'?21:null);
+        assert.equal(Boolean(sends().at(-1).payload.is_amp),mode);
+      }
+      for(const value of ['abc','-1','1.5','1e3','Infinity','2100000000000001','0.0','+0']) {
+        el('receiveInvoiceAmount').value=value;el('receiveInvoiceAmount').oninput();
+        assert.equal(el('receiveAmountlessHint').hidden,true);
+        const before=sends().length;await submit();assert.equal(sends().length,before);
+        assert.ok(el('walletDialogMessage').textContent.includes('receive.invalid_amount'));
+      }
+    }
+    switchBackend('phoenixd-ui');await tick();
+    el('receivePaymentBtn').click();await tick();
+    assert.equal(el('receiveAmpOption').hidden,true);
+    assert.equal(el('receiveVariableOption').hidden,false);
+    assert.equal(el('receiveVariableAmount').checked,false);
+    invoiceResult={payment_request:'lnbc1phoenix',is_amp:false};
+    for(const value of ['','0','21']) {
+      el('receiveInvoiceAmount').value=value;el('receiveInvoiceAmount').oninput();
+      await submit();
+      assert.equal(sends().at(-1).payload.backend_id,'phoenixd-ui');
+      assert.equal(sends().at(-1).payload.amount_sat,value==='21'?21:null);
+      assert.equal(sends().at(-1).payload.is_amp,undefined);
+    }
+    el('receiveVariableAmount').checked=true;el('receiveVariableAmount').onchange();
+    assert.equal(el('receiveInvoiceAmountField').hidden,true);
+    await submit();assert.equal(sends().at(-1).payload.amount_sat,null);
+    completed=true;console.log('Native AMP receive UI: fixed, variable, ordinary, copy/QR, duplicate submit, expiry and backend isolation passed');return;
+  }
   if(process.argv[3]==='receive-offer-qr') {
     switchBackend('lnd-default');await tick();
     el('receivePaymentBtn').click();await tick();el('receiveBolt12').onclick();
@@ -718,7 +806,7 @@ function switchBackend(id){window.LightningBackend.id=id;window.dispatchEvent({t
     el('receivePaymentBtn').click();await tick();
     assert.ok(el('receiveStandardPanel').textContent.includes('receive.no_standard'));
     assert.equal(el('receiveStandardValues').all().filter(n=>n.className==='receiveQr'||n.tagName==='button').length,0);
-    el('receiveInvoiceAmount').value='0';await el('receiveInvoiceForm').onsubmit({preventDefault(){}});
+    el('receiveInvoiceAmount').value='-1';await el('receiveInvoiceForm').onsubmit({preventDefault(){}});
     assert.equal(requests.filter(r=>r.url==='/api/create-invoice').length,0);
     // An unknown legacy target is never exposed as an active receiving QR.
     el('walletDialog').dismiss();await tick();

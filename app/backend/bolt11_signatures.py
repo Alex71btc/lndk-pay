@@ -28,3 +28,14 @@ def verify_invoice_signature(invoice, *, explicit_payee=False):
         )
     if not signature.verify(invoice.payee):
         raise ValueError("Invalid BOLT11 signature")
+
+
+def verify_amountless_invoice(request, payment_hash):
+    """Check that the newly enabled ordinary invoice path returned what was requested."""
+    from bolt11 import decode
+
+    invoice = decode(request)
+    verify_invoice_signature(invoice)
+    if (invoice.amount_msat is not None or invoice.payment_hash != payment_hash
+            or (invoice.features and invoice.features.data.uint & ((1 << 30) | (1 << 31)))):
+        raise ValueError("Expected an ordinary amountless BOLT11 invoice")

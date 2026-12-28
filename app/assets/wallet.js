@@ -644,10 +644,30 @@
       </div>
       <section id="receiveInvoicePanel">
         <form id="receiveInvoiceForm">
-          <label for="receiveInvoiceAmount" data-i18n="receive.amount"></label>
-          <input id="receiveInvoiceAmount" type="number" min="1" max="2100000000000000" step="1" inputmode="numeric" required>
+          <div id="receiveAmpOption" hidden>
+            <label class="walletFeeToggle"><input id="receiveAmp" type="checkbox"> <span data-i18n="receive.amp_option"></span></label>
+          </div>
+          <div id="receiveVariableOption">
+            <label class="walletFeeToggle"><input id="receiveVariableAmount" type="checkbox"> <span data-i18n="receive.variable_amount"></span></label>
+          </div>
+          <div id="receiveInvoiceAmountField">
+            <label for="receiveInvoiceAmount" data-i18n="receive.amount"></label>
+            <input id="receiveInvoiceAmount" type="text" inputmode="numeric" autocomplete="off" aria-describedby="receiveAmountlessHint">
+          </div>
+          <p id="receiveAmountlessHint" class="small" data-i18n="receive.amountless_hint"></p>
           <label for="receiveInvoiceDescription" data-i18n="receive.description"></label>
           <input id="receiveInvoiceDescription" maxlength="200" autocomplete="off">
+          <div id="receiveAmpExpiryOption" hidden>
+            <label for="receiveAmpExpiry" data-i18n="receive.amp_expiry"></label>
+            <select id="receiveAmpExpiry">
+              <option value="3600" data-i18n="receive.amp_expiry_hour"></option>
+              <option value="86400" data-i18n="receive.amp_expiry_day"></option>
+              <option value="604800" data-i18n="receive.amp_expiry_week"></option>
+              <option value="2592000" selected data-i18n="receive.amp_expiry_month"></option>
+              <option value="31536000" data-i18n="receive.amp_expiry_year"></option>
+            </select>
+            <p class="small" data-i18n="receive.amp_hint"></p>
+          </div>
           <button type="submit" id="receiveCreateInvoice" data-i18n="receive.create_invoice"></button>
         </form>
         <div id="receiveInvoiceResult"></div>
@@ -931,20 +951,61 @@
         if(alive() && assignment?.required===true) $('receiveRepublishStandard').disabled=assignment.can_republish!==true;
       }
     };
+    let ampAvailable=false;
+    $('receiveAmpExpiry').value='2592000';
+    const ampMode=()=>ampAvailable && $('receiveAmp').checked;
+    const updateAmpFields=()=>{
+      const amp=ampMode(), variable=$('receiveVariableAmount').checked;
+      $('receiveAmpOption').hidden=!ampAvailable;
+      $('receiveAmpExpiryOption').hidden=!amp;
+      $('receiveInvoiceAmount').disabled=invoiceBusy || variable;
+      $('receiveInvoiceAmountField').hidden=variable;
+      const raw=$('receiveInvoiceAmount').value.trim();
+      $('receiveAmountlessHint').hidden=!(variable || raw==='' || /^0+$/.test(raw));
+      $('receiveAmp').disabled=invoiceBusy;
+      $('receiveVariableAmount').disabled=invoiceBusy;
+      $('receiveAmpExpiry').disabled=invoiceBusy;
+      $('receiveInvoiceDescription').disabled=invoiceBusy;
+      $('receiveCreateInvoice').disabled=invoiceBusy;
+      label($('receiveCreateInvoice'),amp?'receive.amp_create':'receive.create_invoice');
+    };
+    $('receiveAmp').onchange=()=>{
+      if(invoiceBusy) return;
+      updateAmpFields();
+    };
+    $('receiveVariableAmount').onchange=()=>{
+      if(invoiceBusy) return;
+      if($('receiveVariableAmount').checked) $('receiveInvoiceAmount').value='';
+      updateAmpFields();
+    };
+    $('receiveInvoiceAmount').oninput=updateAmpFields;
+    updateAmpFields();
     $('receiveInvoiceForm').onsubmit=async event=>{
       event.preventDefault();if(assignmentBusy || invoiceBusy || !alive()) return;
       try {
-        const amount=optionalAmount('receiveInvoiceAmount');
-        if(amount===null) throw new Error(walletText('receive.invalid_amount'));
+        const amp=ampMode(), variable=$('receiveVariableAmount').checked;
+        const raw=$('receiveInvoiceAmount').value.trim();
+        // Text input preserves invalid input instead of the number control
+        // sanitizing it to an empty (now valid amountless) value.
+        const amount=variable || raw==='' || /^0+$/.test(raw)?null:optionalAmount('receiveInvoiceAmount');
         const memo=$('receiveInvoiceDescription').value;
         if(memo.length>200) throw new Error(walletText('wallet.invalid_target'));
-        invoiceBusy=true;$('receiveCreateInvoice').disabled=true;$('walletDialogMessage').textContent=walletText('wallet.loading');
-        const result=await appApi('/create-invoice',{backend_id:backend,amount_sat:amount,memo});
+        const payload={backend_id:backend,amount_sat:amount,memo};
+        if(amp) {
+          const expiry=Number($('receiveAmpExpiry').value);
+          if(![3600,86400,604800,2592000,31536000].includes(expiry)) throw new Error(walletText('receive.amp_invalid_expiry'));
+          Object.assign(payload,{is_amp:true,expiry});
+        }
+        invoiceBusy=true;updateAmpFields();$('walletDialogMessage').textContent=walletText('wallet.loading');
+        const result=await appApi('/create-invoice',payload);
         if(!alive()) return;
-        if(!/^ln(?:bc|tb|bcrt)/i.test(result.payment_request || '')) throw new Error(walletText('wallet.unavailable'));
-        const target=$('receiveInvoiceResult');target.replaceChildren();valueBlock(target,result.payment_request,'receive.invoice','invoice');$('walletDialogMessage').textContent='';
+        if(!/^ln(?:bc|tb|bcrt)/i.test(result.payment_request || '') || (amp && result.is_amp!==true)) throw new Error(walletText(amp?'receive.amp_invalid_response':'wallet.unavailable'));
+        const target=$('receiveInvoiceResult');target.replaceChildren();valueBlock(target,result.payment_request,amp?'receive.amp_invoice':'receive.invoice','invoice');$('walletDialogMessage').textContent='';
+        if(amp) {
+          const hint=document.createElement('p');hint.className='small';label(hint,'receive.amp_hint');target.appendChild(hint);
+        }
       }catch(error) {if(alive()) $('walletDialogMessage').textContent=error.message;}
-      finally {invoiceBusy=false;if(alive()) $('receiveCreateInvoice').disabled=false;}
+      finally {invoiceBusy=false;if(alive()) updateAmpFields();}
     };
     $('receiveOfferForm').onsubmit=async event=>{
       event.preventDefault();if(assignmentBusy || offerBusy || !alive()) return;
@@ -1017,6 +1078,8 @@
     try {
       const info=await api('/receive-options?backend_id='+encodeURIComponent(backend));
       if(!alive() || info.backend_id!==backend) return;
+      ampAvailable=backend==='lnd-default' && info.amp_available===true;
+      updateAmpFields();
       applyInfo(info);
     }catch(error) {if(alive()) for(const id of ['receiveStandardValues','receiveLnurlDefault']) $(id).textContent=error.message;}
   }

@@ -48,12 +48,12 @@ from fastapi.responses import FileResponse, Response, HTMLResponse, RedirectResp
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import Request as StarletteRequest
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, nwc_history, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
-from backend import shared_relay, relay_diagnostics, amp_payments
+from backend import shared_relay, relay_diagnostics, amp_payments, amp_invoices
 from backend.config import RELAY_OWN_RECEIPTS_KEY
 from backend import zap_notifications
 from backend import ui_password, lnurl_egress, setup_config, cloudflare_zone
@@ -2190,15 +2190,35 @@ class AddressPrivacyUpdate(setup_config.SetupAddressPrivacy):
 
 class CreateInvoiceRequest(BaseModel):
     backend_id: Optional[str] = None
-    amount_sat: int = Field(ge=1)
+    amount_sat: Optional[int] = Field(strict=True, ge=0, le=MAX_MONEY)
     memo: str = Field(default="bolt12-pay", max_length=200)
-    expiry: Optional[int] = Field(default=3600, ge=1)
+    expiry: Optional[int] = Field(default=None, ge=1)
+    is_amp: StrictBool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_amp_fields(cls, values):
+        if not isinstance(values, dict):
+            return values
+        if values.get("is_amp") is True:
+            expiry = values.get("expiry")
+            memo = values.get("memo", "bolt12-pay")
+            if not isinstance(memo, str) or len(memo) > 200:
+                raise ValueError("Invalid AMP description")
+            try:
+                memo.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError("Invalid AMP description") from None
+            if expiry is not None and (type(expiry) is not int or not 1 <= expiry <= amp_invoices.MAX_EXPIRY):
+                raise ValueError("Invalid AMP expiry")
+        return values
 
 
 class CreateInvoiceResponse(BaseModel):
     payment_request: str
     payment_hash: str
     expires_at: Optional[str] = None
+    is_amp: bool = False
 
 class AliasUpdateRequest(BaseModel):
     description: str = Field(min_length=1, max_length=200)
@@ -3570,10 +3590,22 @@ def get_lnurl_base_url(cfg=None):
     cfg = load_config() if cfg is None else cfg
     return (cfg.get("lnurl_base_url") or "").strip().rstrip("/") or LNURL_BASE_URL
 
+async def _amp_receive_available(backend_id):
+    if backend_id != lightning_backends.LND_ID:
+        return False
+    try:
+        async with _lnd_access():
+            info = await _lnd_getinfo()
+            _lnd_node_id(info)
+            return amp_invoices.supported(info) and _lnd_network(info) in amp_invoices.CURRENCIES
+    except (HTTPException, httpx.HTTPError, OSError, ValueError):
+        return False
+
+
 @_guard_lnd
 async def _create_bolt11_invoice(
     *,
-    amount_sat: int,
+    amount_sat: int | None,
     amount_msat: int | None = None,
     memo: str = "",
     expiry: int = 3600,
@@ -3581,7 +3613,18 @@ async def _create_bolt11_invoice(
     log_history: bool = True,
     method: str = "bolt11",
     counterparty: str = "",
+    is_amp: bool = False,
 ) -> dict[str, Any]:
+    info = None
+    if is_amp:
+        info = await _lnd_getinfo()
+        if not amp_invoices.supported(info) or _lnd_network(info) not in amp_invoices.CURRENCIES:
+            raise HTTPException(400, detail={"code": "receive.amp_unavailable"})
+        _lnd_node_id(info)
+        if (amount_msat is not None or description_hash is not None
+                or (amount_sat is not None and (type(amount_sat) is not int or not 1 <= amount_sat <= MAX_MONEY))
+                or not 1 <= expiry <= amp_invoices.MAX_EXPIRY):
+            raise amp_payments.error("amp_invalid", 400)
     macaroon_hex = _read_macaroon_hex(LND_MACAROON_PATH)
 
     headers = {
@@ -3591,9 +3634,12 @@ async def _create_bolt11_invoice(
 
     payload: dict[str, Any] = {"expiry": str(expiry)}
     if amount_msat is None:
-        payload["value"] = str(amount_sat)
+        payload["value"] = str(0 if is_amp and amount_sat is None else amount_sat)
     else:
         payload["value_msat"] = str(amount_msat)
+
+    if is_amp:
+        payload["is_amp"] = True
 
     if memo:
         payload["memo"] = memo
@@ -3611,13 +3657,20 @@ async def _create_bolt11_invoice(
                 json=payload,
             )
     except Exception as exc:
+        if is_amp:
+            raise HTTPException(502, detail={"code": "receive.amp_invalid_response"}) from None
         raise HTTPException(status_code=502, detail=f"LND REST invoice request failed: {exc}") from exc
 
     try:
         data = response.json()
 
     except Exception:
+        if is_amp:
+            raise HTTPException(502, detail={"code": "receive.amp_invalid_response"}) from None
         raise HTTPException(status_code=502, detail="LND REST returned invalid JSON")
+
+    if is_amp and (response.status_code >= 400 or not isinstance(data, dict)):
+        raise HTTPException(502, detail={"code": "receive.amp_invalid_response"})
 
     if response.status_code >= 400:
         raise HTTPException(status_code=502, detail=f"LND REST invoice error: {data}")
@@ -3626,7 +3679,32 @@ async def _create_bolt11_invoice(
     payment_hash = data.get("r_hash") or data.get("rHash") or ""
 
     if not payment_request:
+        if is_amp:
+            raise HTTPException(502, detail={"code": "receive.amp_invalid_response"}) from None
         raise HTTPException(status_code=502, detail=f"LND REST invoice missing payment_request: {data}")
+
+    if is_amp:
+        # AddInvoice has already persisted the parent in LND. Do not
+        # project it as a payment or send a notification. WP2c imports
+        # individual sets from native invoice data, including older parents.
+        try:
+            expires = amp_invoices.verify_created(
+                payment_request, _normalize_payment_hash(payment_hash),
+                node_id=_lnd_node_id(info), network=_lnd_network(info),
+                amount_sat=amount_sat, memo=memo, expiry=expiry,
+            )
+        except Exception:
+            raise HTTPException(502, detail={"code": "receive.amp_invalid_response"}) from None
+        return {"payment_request": payment_request, "payment_hash": payment_hash,
+                "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat(),
+                "raw": data, "is_amp": True}
+
+    if amount_sat == 0 and amount_msat is None:
+        from backend.bolt11_signatures import verify_amountless_invoice
+        try:
+            verify_amountless_invoice(payment_request, _normalize_payment_hash(payment_hash))
+        except Exception:
+            raise HTTPException(502, "LND returned an invalid amountless invoice") from None
 
     if log_history:
         _log_tx(
@@ -9379,16 +9457,32 @@ async def update_alias(name: str, payload: AliasUpdateRequest, request: Starlett
 
 @app.post("/api/create-invoice", response_model=CreateInvoiceResponse)
 async def create_invoice(payload: CreateInvoiceRequest, request: StarletteRequest) -> CreateInvoiceResponse:
+    # Only explicit JSON null or integer zero denotes an amountless invoice.
+    amount = payload.amount_sat if payload.amount_sat != 0 else None
+    if payload.is_amp:
+        require_pay_auth(request)
+        _require_csrf(request)
+        if payload.backend_id != lightning_backends.LND_ID:
+            raise HTTPException(400, detail={"code": "receive.amp_unavailable"})
+        lightning_backends.selected(load_config(), payload.backend_id)
+        result = await _create_bolt11_invoice(
+            amount_sat=amount, memo=payload.memo,
+            expiry=payload.expiry or amp_invoices.DEFAULT_EXPIRY, is_amp=True,
+        )
+        return CreateInvoiceResponse(
+            payment_request=result["payment_request"], payment_hash=result["payment_hash"],
+            expires_at=result["expires_at"], is_amp=True,
+        )
     if _is_pay_ui_enabled() and not _is_pay_session_valid(request):
         raise HTTPException(status_code=401, detail="Authentication required")
     _require_csrf(request)
     instance = lightning_backends.selected(load_config(), payload.backend_id)
     if instance:
         require_pay_auth(request)
-        result = await _phoenix_backend(instance).create(payload.amount_sat, payload.memo, payload.expiry or 3600)
+        result = await _phoenix_backend(instance).create(amount, payload.memo, payload.expiry or 3600)
     else:
         result = await _create_bolt11_invoice(
-            amount_sat=payload.amount_sat,
+            amount_sat=0 if amount is None else amount,
             memo=payload.memo,
             expiry=payload.expiry or 3600,
         )
@@ -13271,7 +13365,11 @@ def _upsert_invoice_history(
     *,
     notify: bool = True,
 ) -> bool:
-    """Store one invoice while preserving the richer app-side classification."""
+    """Store one ordinary invoice while preserving app-side classification."""
+    if amp_invoices.is_aggregate(inv):
+        # A reusable invoice is not one payment. Preserve any historical
+        # rows untouched; WP2c will import individual native settlements.
+        return False
     item = _invoice_to_tx_history(inv, payer_notes)
     payment_hash = item["payment_hash"]
 

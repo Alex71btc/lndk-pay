@@ -78,6 +78,9 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(owner, 'get_lnurl_base_domain', return_value='example.com'))
         self.enterContext(patch.object(owner, 'privacy_mode_enabled', return_value=False))
         original = httpx.AsyncClient
+        self.enterContext(patch.object(owner, '_lnd_getinfo', AsyncMock(return_value={
+            'identity_pubkey': '02'+'22'*32, 'chains':[{'network':'mainnet'}],
+            'version':'0.21.8-beta','features':{'31':{'name':'amp','is_known':True}}})))
         def no_network(request):
             raise AssertionError('Unexpected external request: ' + request.url.host)
         self.client = original(transport=httpx.ASGITransport(app=owner.app), base_url='http://testserver')
@@ -119,6 +122,7 @@ class Rc13WalletApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data['standard']['backend_id'], 'lnd-default')
         self.assertEqual(data['lnurl']['backend_id'], PHOENIX)
         self.assertTrue(data['standard']['available'])
+        self.assertTrue(data['amp_available'])
         self.assertTrue(data['lnurl']['available'])
         self.cfg['lightning_backend']['phoenixd']['paused'] = True
         response = await self.client.get('/api/wallet/receive-options', params={'backend_id': 'lnd-default'})

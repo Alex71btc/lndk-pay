@@ -1322,5 +1322,20 @@
   "pay.summary.amp_invoice_paid": "✅ AMP-Rechnung erfolgreich bezahlt",
   "pay.summary.amp_invoice_processed": "🧾 AMP-Rechnung verarbeitet",
   "pay.summary.invoice_amount_entered": "⚡ Eingegebener Betrag übernommen",
-  "pay.invoice.preview_required": "Rechnungsvorschau erforderlich. Prüfe die Rechnung und versuche es erneut."
+  "pay.invoice.preview_required": "Rechnungsvorschau erforderlich. Prüfe die Rechnung und versuche es erneut.",
+  "receive.amp_option": "AMP – wiederverwendbare Rechnung",
+  "receive.variable_amount": "Variabler Betrag",
+  "receive.amountless_hint": "Es wird eine Rechnung ohne festen Betrag erstellt. Der Zahlende wählt den Betrag.",
+  "receive.amp_expiry": "Rechnungsgültigkeit",
+  "receive.amp_expiry_hour": "1 Stunde",
+  "receive.amp_expiry_day": "1 Tag",
+  "receive.amp_expiry_week": "7 Tage",
+  "receive.amp_expiry_month": "30 Tage",
+  "receive.amp_expiry_year": "1 Jahr",
+  "receive.amp_hint": "Kompatible Wallets können diese AMP-Rechnung mehrfach bezahlen. Das Ablaufdatum garantiert nicht, dass LND nach einer vorherigen Zahlung keine weiteren Zahlungen annimmt. Die Historie eingehender AMP-Zahlungen folgt mit einem späteren Update.",
+  "receive.amp_create": "AMP-Rechnung erstellen",
+  "receive.amp_invoice": "AMP-Rechnung (wiederverwendbar)",
+  "receive.amp_invalid_expiry": "Ungültige Rechnungsgültigkeit.",
+  "receive.amp_invalid_response": "LND hat keine verifizierte AMP-Rechnung zurückgegeben. Es wurde keine gewöhnliche Rechnung übernommen.",
+  "receive.amp_unavailable": "Die AMP-Rechnungserstellung erfordert ein unterstütztes LND-Backend."
 }

@@ -1322,5 +1322,20 @@
   "pay.summary.amp_invoice_paid": "✅ Faktura AMP została pomyślnie opłacona",
   "pay.summary.amp_invoice_processed": "🧾 Faktura AMP przetworzona",
   "pay.summary.invoice_amount_entered": "⚡ Użyto wprowadzonej kwoty",
-  "pay.invoice.preview_required": "Wymagany podgląd faktury. Sprawdź fakturę i spróbuj ponownie."
+  "pay.invoice.preview_required": "Wymagany podgląd faktury. Sprawdź fakturę i spróbuj ponownie.",
+  "receive.amp_option": "AMP – faktura wielokrotnego użytku",
+  "receive.variable_amount": "Zmienna kwota",
+  "receive.amountless_hint": "Zostanie utworzona faktura bez ustalonej kwoty. Płacący wybiera kwotę.",
+  "receive.amp_expiry": "Ważność faktury",
+  "receive.amp_expiry_hour": "1 godzina",
+  "receive.amp_expiry_day": "1 dzień",
+  "receive.amp_expiry_week": "7 dni",
+  "receive.amp_expiry_month": "30 dni",
+  "receive.amp_expiry_year": "1 rok",
+  "receive.amp_hint": "Zgodne portfele mogą opłacić tę fakturę AMP wielokrotnie. Termin ważności nie gwarantuje, że LND przestanie przyjmować płatności po wcześniejszym rozliczeniu. Historia przychodzących płatności AMP pojawi się w późniejszej aktualizacji.",
+  "receive.amp_create": "Utwórz fakturę AMP",
+  "receive.amp_invoice": "Faktura AMP (wielokrotnego użytku)",
+  "receive.amp_invalid_expiry": "Nieprawidłowy termin ważności faktury.",
+  "receive.amp_invalid_response": "LND nie zwrócił zweryfikowanej faktury AMP. Nie przyjęto zwykłej faktury.",
+  "receive.amp_unavailable": "Tworzenie faktur AMP wymaga obsługiwanego backendu LND."
 }

@@ -1322,5 +1322,20 @@
   "pay.summary.amp_invoice_paid": "✅ AMP invoice paid successfully",
   "pay.summary.amp_invoice_processed": "🧾 AMP invoice processed",
   "pay.summary.invoice_amount_entered": "⚡ Entered amount used",
-  "pay.invoice.preview_required": "Invoice preview required. Check the invoice and try again."
+  "pay.invoice.preview_required": "Invoice preview required. Check the invoice and try again.",
+  "receive.amp_option": "AMP – reusable invoice",
+  "receive.variable_amount": "Variable amount",
+  "receive.amountless_hint": "An invoice without a fixed amount will be created. The payer chooses the amount.",
+  "receive.amp_expiry": "Invoice expiry",
+  "receive.amp_expiry_hour": "1 hour",
+  "receive.amp_expiry_day": "1 day",
+  "receive.amp_expiry_week": "7 days",
+  "receive.amp_expiry_month": "30 days",
+  "receive.amp_expiry_year": "1 year",
+  "receive.amp_hint": "Compatible wallets can pay this AMP invoice multiple times. The expiry does not guarantee that LND will stop accepting payments after a previous settlement. Incoming AMP payment history will be supported in a later update.",
+  "receive.amp_create": "Create AMP invoice",
+  "receive.amp_invoice": "AMP invoice (reusable)",
+  "receive.amp_invalid_expiry": "Invalid invoice expiry.",
+  "receive.amp_invalid_response": "LND did not return a verified AMP invoice. No ordinary invoice was accepted.",
+  "receive.amp_unavailable": "AMP invoice creation requires a supported LND backend."
 }

@@ -375,10 +375,16 @@ class PhoenixBackend:
         payment_hash, invoice = result.get("paymentHash"), result.get("serialized")
         if not payment_hash or not invoice:
             raise HTTPException(502, "Phoenixd returned an invalid invoice")
+        if amount_sat is None:
+            from backend.bolt11_signatures import verify_amountless_invoice
+            try:
+                verify_amountless_invoice(invoice, payment_hash)
+            except Exception:
+                raise HTTPException(502, "Phoenixd returned an invalid amountless invoice") from None
         self.store({
             "backend_id": self.instance["id"], "payment_hash": payment_hash,
             "direction": "incoming", "type": "invoice", "method": method, "origin": "nwc" if method == 'nwc' else "web", "counterparty": counterparty,
-            "amount_sat": amount_sat, "status": "pending", "memo": memo,
+            "amount_sat": 0 if amount_sat is None else amount_sat, "status": "pending", "memo": memo,
             "identifier": invoice, "created_at": str(int(time.time())),
             "raw_json": {**result, "payment_request": invoice, "expires_at": int(time.time()) + expiry},
         })

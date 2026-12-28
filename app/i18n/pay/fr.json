@@ -1322,5 +1322,20 @@
   "pay.summary.amp_invoice_paid": "✅ Facture AMP payée avec succès",
   "pay.summary.amp_invoice_processed": "🧾 Facture AMP traitée",
   "pay.summary.invoice_amount_entered": "⚡ Montant saisi utilisé",
-  "pay.invoice.preview_required": "Aperçu de la facture requis. Vérifiez la facture et réessayez."
+  "pay.invoice.preview_required": "Aperçu de la facture requis. Vérifiez la facture et réessayez.",
+  "receive.amp_option": "AMP – facture réutilisable",
+  "receive.variable_amount": "Montant variable",
+  "receive.amountless_hint": "Une facture sans montant fixe sera créée. Le payeur choisit le montant.",
+  "receive.amp_expiry": "Expiration de la facture",
+  "receive.amp_expiry_hour": "1 heure",
+  "receive.amp_expiry_day": "1 jour",
+  "receive.amp_expiry_week": "7 jours",
+  "receive.amp_expiry_month": "30 jours",
+  "receive.amp_expiry_year": "1 an",
+  "receive.amp_hint": "Les portefeuilles compatibles peuvent payer cette facture AMP plusieurs fois. L’expiration ne garantit pas que LND cessera d’accepter les paiements après un premier règlement. L’historique des paiements AMP entrants sera disponible dans une mise à jour ultérieure.",
+  "receive.amp_create": "Créer une facture AMP",
+  "receive.amp_invoice": "Facture AMP (réutilisable)",
+  "receive.amp_invalid_expiry": "Expiration de facture invalide.",
+  "receive.amp_invalid_response": "LND n’a pas renvoyé de facture AMP vérifiée. Aucune facture ordinaire n’a été acceptée.",
+  "receive.amp_unavailable": "La création de factures AMP nécessite un backend LND compatible."
 }
