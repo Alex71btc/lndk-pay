@@ -217,6 +217,76 @@ class AmpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(exc.exception.detail["code"],"amp_incompatible")
         self.assertEqual(len(self.sent),1)
 
+    async def test_expired_amp_is_rejected_before_confirmation_or_journal(self):
+        self.init_amp()
+        expired = amp_invoice(date=int(time.time()) - 3601)
+        with self.assertRaises(HTTPException) as exc:
+            await self.prepare(invoice=expired)
+        self.assertEqual(exc.exception.status_code, 400)
+        self.assertEqual(exc.exception.detail, {
+            "code": "amp_expired", "message": "This AMP invoice has expired.",
+        })
+        self.assertIsNone(self.journal.head(HASH))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(backend.list_tx_history(), [])
+
+    async def test_amp_expiry_boundary_rechecked_after_confirmation(self):
+        self.init_amp()
+        date = 1700000000
+        invoice = amp_invoice(date=date)
+        boundary = date + 3600
+        with patch.object(backend.time, "time", return_value=boundary - 0.001):
+            p = await self.prepare(invoice=invoice)
+        aid = amp.attempt_id(p.amp_confirmation)
+        self.assertIsNone(self.journal.get(aid))
+        for now in (boundary, boundary + 1):
+            with self.subTest(now=now), patch.object(backend.time, "time", return_value=now):
+                with self.assertRaises(HTTPException) as prepared:
+                    await self.prepare(invoice=invoice)
+                self.assertEqual(prepared.exception.detail["code"], "amp_expired")
+                with self.assertRaises(HTTPException) as sent:
+                    await self.send(p)
+                self.assertEqual(sent.exception.status_code, 400)
+                self.assertEqual(sent.exception.detail["code"], "amp_expired")
+        self.assertIsNone(self.journal.get(aid))
+        self.assertIsNone(self.journal.head(HASH))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(backend.list_tx_history(), [])
+
+    async def test_expiry_does_not_mask_invalid_amp_evidence(self):
+        self.init_amp()
+        from bech32 import bech32_decode, bech32_encode
+        expired_date = int(time.time()) - 7200
+        expired = amp_invoice(date=expired_date)
+        hrp, data = bech32_decode(expired)
+        # Native BOLT11 signature recovery ID is the last byte; setting
+        # its low five bits to 31 makes it invalid even with a valid checksum.
+        bad_signature = bech32_encode(hrp, data[:-1] + [31])
+        for invoice, amount in (
+            (amp_invoice(currency="tb", date=expired_date), None),
+            (expired, 22),
+            (amp_invoice(amount=None, date=expired_date), None),
+            (amp_invoice(9, 15, 30, 31, date=expired_date), None),
+            (bad_signature, None),
+            # Invalid ECDSA r/s, not just an invalid recovery flag.
+            (bech32_encode(hrp, data[:-104] + [0] * 104), None),
+        ):
+            with self.subTest(case=amount, length=len(invoice)):
+                with self.assertRaises(HTTPException) as exc:
+                    await self.prepare(invoice=invoice, amount=amount)
+                self.assertEqual(exc.exception.status_code, 400)
+                self.assertEqual(exc.exception.detail["code"], "amp_invalid")
+        # A self-payment is still rejected even if the invoice has expired.
+        with patch.object(backend, "_lnd_getinfo", AsyncMock(return_value={
+            **INFO, "identity_pubkey": decode(expired).payee,
+        })):
+            with self.assertRaises(HTTPException) as exc:
+                await self.prepare(invoice=expired)
+            self.assertEqual(exc.exception.detail["code"], "amp_invalid")
+        self.assertIsNone(self.journal.head(HASH))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(backend.list_tx_history(), [])
+
     async def test_node_mismatch_and_missing_set_do_not_reconcile(self):
         self.init_amp()
         p = await self.prepare()

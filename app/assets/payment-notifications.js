@@ -62,6 +62,7 @@
       }
 
       function incomingPaymentIsRecent(item) {
+        if (item?.method === "amp" && item?.raw_json?.amp_historical_import === true) return false;
         const settledAt =
           parseTxTimestamp(item?.settled_at) ||
           parseTxTimestamp(item?.created_at);
@@ -111,6 +112,7 @@
         const translationKey = {
           lightning_address: "history.lightning_address",
           lnurl: "history.lnurl",
+          amp: "history.amp_invoice",
           bolt11: "history.bolt11_invoice",
           bolt11_alias_fallback: "history.bolt11_invoice",
           keysend: "history.keysend",
@@ -126,7 +128,7 @@
       function showIncomingPaymentToast(item, paymentHash) {
         if (!paymentToastRegion) return;
 
-        const amount = plainSatsValue(item.amount_sat);
+        const amount = item.method === "amp" ? String(item.amount_sat) : plainSatsValue(item.amount_sat);
         const backend = window.__t(String(item.backend_id || 'lnd-default').startsWith('phoenixd-')
           ? 'backend.name_phoenixd' : 'backend.name_lnd');
         const category = [incomingPaymentCategory(item), backend].filter(Boolean).join(' · ');

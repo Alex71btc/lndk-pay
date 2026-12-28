@@ -22,6 +22,7 @@ CODES = {
     "amp_confirmation_required": "Review and confirm this AMP payment again.",
     "amp_incompatible": "AMP invoices require a supported LND wallet.",
     "amp_invalid": "Invalid AMP invoice, amount, network or destination.",
+    "amp_expired": "This AMP invoice has expired.",
     "amp_unresolved": "An AMP payment is unresolved. Check Lightning History; do not resend.",
     "amp_failed": "LND confirmed that the AMP payment failed.",
     "amp_out_of_scope": "AMP is supported only in the direct Wallet Manager payment flow.",

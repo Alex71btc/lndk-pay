@@ -14,7 +14,7 @@ LND_ID = 'lnd-default'
 
 # Direct ownership and derived wallet-id ownership in the current schema.
 DIRECT_TABLES = (
-    'tx_history', 'amp_payment_attempts', 'wallet_intents', 'wallet_accelerations', 'wallet_activity_times',
+    'tx_history', 'amp_payment_attempts', 'amp_incoming_scan', 'wallet_intents', 'wallet_accelerations', 'wallet_activity_times',
     'wallet_receive_addresses', 'wallet_explorer_settings',
     'wallet_notification_events', 'wallet_notification_wallets',
     'companion_phoenixd_push_start', 'backend_objects',
@@ -34,7 +34,7 @@ SHARED_TABLES = frozenset({
     'companion_browser_actions', 'wallet_explorer_preferences',
     'wallet_explorer_certificates', 'wallet_rates', 'wallet_rate_meta',
     'wallet_provider_rates', 'nwc_request_claims', 'nwc_budget_meta',
-    'wallet_historical_quotes',
+    'wallet_historical_quotes', 'incoming_history_privacy',
 })
 KNOWN_TABLES = frozenset(DIRECT_TABLES + WALLET_CHILDREN) | SHARED_TABLES | {
     'offer_history', 'history_bip353', 'companion_push_events', 'companion_push_deliveries',
@@ -148,6 +148,11 @@ def purge_database(conn, backend_id, *, now=None):
             conn.execute(f'DELETE FROM {table} WHERE {predicate}', args)
         if any(inspect_database(conn, backend_id).values()):
             raise CleanupBlocked('Scoped rows remain after cleanup')
+        if backend_id == LND_ID:
+            conn.execute("""INSERT INTO incoming_history_privacy VALUES (?,?)
+                ON CONFLICT(backend_id) DO UPDATE SET deleted_through=
+                    MAX(deleted_through, excluded.deleted_through)""",
+                (backend_id, int(time.time()) if now is None else now))
         conn.commit()
     except BaseException:
         conn.rollback()

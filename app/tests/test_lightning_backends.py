@@ -491,7 +491,9 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
                    'memo': '', 'identifier': self.invoice}
         app_module._record_lnd_submission(attempt, node_id=NODE, network='mainnet')
         imported_hash = 'ee'*32
-        with (patch.object(app_module, '_list_invoices', AsyncMock(return_value={})),
+        with (patch.object(app_module, '_lnd_getinfo', AsyncMock(return_value={
+                  'identity_pubkey': NODE, 'chains': [{'network': 'mainnet'}]})),
+              patch.object(app_module, '_list_invoices', AsyncMock(return_value={})),
               patch.object(app_module, '_list_payments', AsyncMock(return_value={'payments': [
                   {'payment_hash': HASH, 'status': 'FAILED'},
                   {'payment_hash': imported_hash, 'status': 'IN_FLIGHT', 'value_sat': '21'},

@@ -368,7 +368,12 @@ class HistoricalRates:
             accuracy='day' if quote['interval_seconds'] == 86400 else 'hour' if quote['interval_seconds'] == 3600
                      else 'cached' if quote['basis'] == 'cached_spot' else 'minute',
             time_basis=event_reference(item, onchain)[1], transaction_at=stamp)
-        value['value'] = str((Decimal(int(item.get('amount_sat') or 0)) * Decimal(quote['rate'])
+        amount = Decimal(int(item.get('amount_sat') or 0))
+        if not onchain and item.get('method') == 'amp' and item.get('direction') == 'incoming':
+            msat = (item.get('raw_json') or {}).get('amount_msat')
+            if type(msat) is int:
+                amount = Decimal(msat) / 1000
+        value['value'] = str((amount * Decimal(quote['rate'])
             / Decimal(100_000_000)).quantize(Decimal('.00000001'), rounding=ROUND_HALF_UP))
         if quote.get('previous_quote_id'):
             with self.db_conn() as conn:

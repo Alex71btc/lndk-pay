@@ -32,7 +32,7 @@
     </script>
     <meta name="theme-color" content="#0f172a" />
     <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=97"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=99"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -1360,7 +1360,7 @@
 <link rel="stylesheet" href="/assets/payment-notifications.css?v=4">
 <link rel="stylesheet" href="/assets/channel-liquidity.css?v=3">
 <script defer src="/assets/channel-liquidity.js?v=6"></script>
-<script defer src="/assets/payment-notifications.js?v=0.4.5-7"></script>
+<script defer src="/assets/payment-notifications.js?v=0.4.5-8"></script>
     <script src="/assets/lightning-backend.js?v=0.4.5&amp;rev=26" defer></script>
     <link rel="stylesheet" href="/assets/wallet.css?v=44">
     <script src="/assets/wallet.js?v=63" defer></script>
@@ -6610,7 +6610,8 @@
               : "";
 
           const paymentHash = item.payment_hash || raw.payment_hash || raw.r_hash || "";
-          const amountClipboardValue = plainSatsValue(item.amount_sat);
+          const amountClipboardValue = item.method === "amp" && item.direction === "incoming"
+            ? String(item.amount_sat) : plainSatsValue(item.amount_sat);
           const txKey = [
             paymentHash,
             item.backend_id || "lnd-default",
@@ -6627,7 +6628,7 @@
           const txKeyAttr = esc(txKey);
           const txDetailsOpenAttr = openTxDetails.has(txKey) ? " open" : "";
           const preimage = item.method === "amp" ? "" : (raw.payment_preimage || raw.r_preimage || "");
-          const paymentRequest = raw.payment_request || raw.paymentRequest || (item.method === "amp" ? item.identifier : "") || "";
+          const paymentRequest = raw.payment_request || raw.paymentRequest || (item.method === "amp" && item.direction === "outgoing" ? item.identifier : "") || "";
           const method = item.method;
           let methodLabel = {
             lightning_address: `⚡ ${window.__t("history.lightning_address")}`,
@@ -6841,11 +6842,20 @@
 
               ${paymentHash ? `
                 <details class="txSubDetails" data-sub-key="${txKeyAttr}|paymenthash" ${openTxSubDetails.has(txKey + "|paymenthash") ? "open" : ""}>
-                  <summary>${window.__t("history.payment_hash")}</summary>
+                  <summary>${window.__t(raw.amp_set_id ? "history.amp_history_id" : "history.payment_hash")}</summary>
                   <code>${esc(paymentHash)}</code>
                  </details>
               ` : ""}
 
+              ${raw.amp_set_id && isIncoming && item.method === "amp" ? `
+                <details class="txSubDetails">
+                  <summary>${window.__t("history.amp_settlement_id")}</summary>
+                  <code>${esc(raw.amp_set_id)}</code>
+                </details>
+                <details class="txSubDetails">
+                  <summary>${window.__t("history.amp_invoice_hash")}</summary>
+                  <code>${esc(raw.amp_invoice_hash)}</code>
+                </details>` : ""}
               ${preimage ? `
                  <details class="txSubDetails" data-sub-key="${txKeyAttr}|preimage" ${openTxSubDetails.has(txKey + "|preimage") ? "open" : ""}>
                     <summary>${window.__t("history.preimage")}</summary>
@@ -7275,6 +7285,7 @@
               amp_confirmation_required: window.__t('payment_error.amp_confirmation_required'),
               amp_incompatible: window.__t('payment_error.amp_incompatible'),
               amp_invalid: window.__t('payment_error.amp_invalid'),
+              amp_expired: window.__t('payment_error.amp_expired'),
               amp_unresolved: window.__t('payment_error.amp_unresolved'),
               amp_failed: window.__t('payment_error.amp_failed'),
               bip353_confirmation_required: window.__t('payment_error.bip353_confirmation_required'),
@@ -8414,7 +8425,7 @@
           } catch (error) {
             // A lost response after confirmation is not permission to resend.
             if (["amp_failed", "amp_unresolved", "amp_confirmation_required",
-                 "amp_invalid", "amp_incompatible"].includes(error.code)) throw error;
+                 "amp_invalid", "amp_incompatible", "amp_expired"].includes(error.code)) throw error;
             throw new Error(window.__t("payment_error.amp_unresolved"));
           }
         };

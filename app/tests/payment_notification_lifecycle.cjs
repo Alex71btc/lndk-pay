@@ -82,6 +82,19 @@ const payment = hash => ({payment_hash:hash.repeat(64),direction:'incoming',stat
   assert.ok(wallets.body.children[0].children[0].children[1].textContent.includes('backend.name_phoenixd'), 'Phoenixd receipt shows receiving backend');
   await wallets.body.children[0].children[0].handlers.click();
   assert.equal(wallets.navigations[0], '/pay?view=activity&payment='+'e'.repeat(64)+'&backend=phoenixd-test');
+  // AMP sets are independent receipts even for one parent; historical
+  // backfill is silent and fractional sats remain visible.
+  storage.clear();
+  const amp = surface('/pay', []); await settle();
+  const one = {...payment('1'),method:'amp',amount_sat:21.001,raw_json:{amp_historical_import:false}};
+  const two = {...payment('2'),method:'amp',amount_sat:42,raw_json:{amp_historical_import:false}};
+  const old = {...payment('3'),method:'amp',raw_json:{amp_historical_import:true}};
+  amp.setItems([two,one,old]); await amp.poll();
+  assert.equal(amp.body.children[0].children.length,2);
+  assert.ok(amp.body.children[0].children[0].children[0].textContent.includes('21.001'));
+  assert.ok(amp.body.children[0].children[0].children[1].textContent.includes('history.amp_invoice'));
+  await amp.poll();
+  assert.equal(amp.body.children[0].children.length,2);
   // A long-lived tab must re-read the shared state before claiming a payment.
   const tabA = surface('/pay', [payment('f')]); await settle();
   const tabB = surface('/app', [payment('f')]); await settle();

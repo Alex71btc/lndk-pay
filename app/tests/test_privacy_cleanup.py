@@ -21,7 +21,7 @@ def database():
     # This keeps the scope audit effective even when optional dependencies are absent.
     for name in ('app', 'wallet', 'wallet_acceleration', 'wallet_explorer',
                  'wallet_notifications', 'wallet_tls', 'wallet_rates', 'wallet_fiat_history',
-                 'companion_push', 'nwc_budget', 'amp_payments'):
+                 'companion_push', 'nwc_budget', 'amp_payments', 'amp_incoming'):
         source = ast.parse((APP / 'backend' / (name + '.py')).read_text())
         for node in ast.walk(source):
             if not isinstance(node, ast.Constant) or not isinstance(node.value, str):

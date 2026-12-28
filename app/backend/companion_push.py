@@ -968,6 +968,15 @@ def queue_settled_payment(
     now: int | None = None,
     allow_create: bool = True,
 ) -> bool:
+    with _connect(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        return queue_settled_payment_in_transaction(connection, item, now=now, allow_create=allow_create)
+
+
+def queue_settled_payment_in_transaction(
+    connection, item: dict[str, Any], *, now: int | None = None, allow_create: bool = True,
+) -> bool:
+    """Enqueue using the caller's existing transaction; never commits or sends."""
     if item.get("direction") != "incoming" or item.get("status") != "settled":
         return False
     payment_hash = str(item.get("payment_hash") or "").strip()
@@ -978,75 +987,73 @@ def queue_settled_payment(
         payment_hash = f'{backend_id}:{payment_hash}'
     timestamp = int(time.time()) if now is None else int(now)
     event_id = secrets.token_urlsafe(16)
-    with _connect(db_path) as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        existing = connection.execute(
-            """
-            SELECT id, payload FROM companion_push_events
-            WHERE payment_hash = ?
-            """,
-            (payment_hash,),
-        ).fetchone()
-        if existing is not None:
-            event_id = str(existing["id"])
-            payload = _payment_payload(event_id, item)
-            if payload == existing["payload"]:
-                return False
-            cursor = connection.execute(
-                """
-                UPDATE companion_push_events
-                SET payload = ?
-                WHERE id = ?
-                  AND NOT EXISTS (
-                      SELECT 1 FROM companion_push_deliveries
-                      WHERE companion_push_deliveries.event_id = companion_push_events.id
-                        AND (
-                            status != 'pending'
-                            OR attempts != 0
-                            OR next_attempt_at <= ?
-                        )
-                  )
-                """,
-                (payload, event_id, timestamp),
-            )
-            return cursor.rowcount > 0
-
-        if not allow_create:
-            return False
-
+    existing = connection.execute(
+        """
+        SELECT id, payload FROM companion_push_events
+        WHERE payment_hash = ?
+        """,
+        (payment_hash,),
+    ).fetchone()
+    if existing is not None:
+        event_id = str(existing["id"])
         payload = _payment_payload(event_id, item)
-        connection.execute(
+        if payload == existing["payload"]:
+            return False
+        cursor = connection.execute(
             """
-            INSERT INTO companion_push_events(
-                id, payment_hash, payload, created_at
-            ) VALUES (?, ?, ?, ?)
-            """,
-            (event_id, payment_hash, payload, timestamp),
-        )
-        next_attempt_at = timestamp + _initial_dispatch_delay(item)
-        connection.execute(
-            """
-            INSERT OR IGNORE INTO companion_push_deliveries(
-                event_id, device_id, status, attempts, next_attempt_at
-            )
-            SELECT ?, id, 'pending', 0, ?
-            FROM companion_devices
-            WHERE enabled = 1
-            """,
-            (event_id, next_attempt_at),
-        )
-        connection.execute(
-            """
-            DELETE FROM companion_push_events
-            WHERE created_at < ?
+            UPDATE companion_push_events
+            SET payload = ?
+            WHERE id = ?
               AND NOT EXISTS (
                   SELECT 1 FROM companion_push_deliveries
                   WHERE companion_push_deliveries.event_id = companion_push_events.id
-                    AND companion_push_deliveries.status IN ('pending', 'retry')
+                    AND (
+                        status != 'pending'
+                        OR attempts != 0
+                        OR next_attempt_at <= ?
+                    )
               )
             """,
-            (timestamp - 7 * 24 * 60 * 60,),
+            (payload, event_id, timestamp),
         )
+        return cursor.rowcount > 0
+
+    if not allow_create:
+        return False
+
+    payload = _payment_payload(event_id, item)
+    connection.execute(
+        """
+        INSERT INTO companion_push_events(
+            id, payment_hash, payload, created_at
+        ) VALUES (?, ?, ?, ?)
+        """,
+        (event_id, payment_hash, payload, timestamp),
+    )
+    next_attempt_at = timestamp + _initial_dispatch_delay(item)
+    connection.execute(
+        """
+        INSERT OR IGNORE INTO companion_push_deliveries(
+            event_id, device_id, status, attempts, next_attempt_at
+        )
+        SELECT ?, id, 'pending', 0, ?
+        FROM companion_devices
+        WHERE enabled = 1
+        """,
+        (event_id, next_attempt_at),
+    )
+    connection.execute(
+        """
+        DELETE FROM companion_push_events
+        WHERE created_at < ?
+          AND NOT EXISTS (
+              SELECT 1 FROM companion_push_deliveries
+              WHERE companion_push_deliveries.event_id = companion_push_events.id
+                AND companion_push_deliveries.status IN ('pending', 'retry')
+          )
+        """,
+        (timestamp - 7 * 24 * 60 * 60,),
+    )
     return True
 
 

@@ -40,6 +40,15 @@ async function run({preview=true, confirm=true, responses=[], switched=false, ba
 }
 
 (async()=>{
+  // Exercise the real typed-error translator before its use in the flow.
+  const readStart=html.indexOf("      async function readJsonOrThrow(response)");
+  const readEnd=html.indexOf("      function safeJsonParse", readStart);
+  assert(readStart > 0 && readEnd > readStart);
+  const reader=vm.runInNewContext(html.slice(readStart,readEnd)+"\nreadJsonOrThrow",
+    {window:{__t:key=>key}});
+  await assert.rejects(reader({ok:false,status:400,text:async()=>JSON.stringify({
+    detail:{code:"amp_expired",message:"This AMP invoice has expired."}
+  })}), error=>error.code==="amp_expired" && error.message==="payment_error.amp_expired");
   let r=await run({responses:[prepared,success]});
   assert.deepEqual(r.calls.map(x=>x[0]),["/api/pay-amp/prepare","/api/pay-bolt11"]);
   assert.equal(r.calls[1][1].amp_confirmation,"synthetic");
@@ -54,6 +63,14 @@ async function run({preview=true, confirm=true, responses=[], switched=false, ba
   r=await run({responses:[prepared,new Error("lost response")]});
   assert.equal(r.calls.length,2);
   assert.deepEqual(r.errors,["payment_error.amp_unresolved"]);
+  const expired=Object.assign(new Error("payment_error.amp_expired"),{code:"amp_expired"});
+  r=await run({responses:[expired]});
+  assert.equal(r.calls.length,1);
+  assert.equal(r.messages.length,0);
+  assert.deepEqual(r.errors,["payment_error.amp_expired"]);
+  r=await run({responses:[prepared,expired]});
+  assert.equal(r.calls.length,2);
+  assert.deepEqual(r.errors,["payment_error.amp_expired"]);
   const need=Object.assign(new Error("not sent"),{code:"amp_confirmation_required"});
   r=await run({preview:false,responses:[need,prepared,success]});
   assert.deepEqual(r.calls.map(x=>x[0]),["/api/pay-bolt11","/api/pay-amp/prepare","/api/pay-bolt11"]);
@@ -65,5 +82,5 @@ async function run({preview=true, confirm=true, responses=[], switched=false, ba
   r=await run({backend:"phoenixd-test"});
   assert.equal(r.calls.length,0);
   assert.deepEqual(r.errors,["payment_error.amp_incompatible"]);
-  console.log("AMP UI: 8 scenarios passed");
+  console.log("AMP UI: 10 scenarios passed");
 })().catch(err=>{console.error(err);process.exitCode=1;});

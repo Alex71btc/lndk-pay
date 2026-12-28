@@ -53,7 +53,7 @@ from backend.config import hash_ui_password as _hash_password
 from backend.config import load_config, mutate_runtime_config, save_runtime_config as save_config
 from backend import companion_push, lightning_backends, privacy_cleanup, nwc_budget, nwc_history, lnurl_pay, bip353_records, bip353_dnssec, client_identity, cookie_policy
 from backend import config as backend_config
-from backend import shared_relay, relay_diagnostics, amp_payments, amp_invoices
+from backend import shared_relay, relay_diagnostics, amp_payments, amp_invoices, amp_incoming
 from backend.config import RELAY_OWN_RECEIPTS_KEY
 from backend import zap_notifications
 from backend import ui_password, lnurl_egress, setup_config, cloudflare_zone
@@ -805,6 +805,7 @@ def init_db():
     lightning_backends.migrate_history(conn)
     nwc_history.init_history(conn)
     amp_payments.init_db(conn)
+    amp_incoming.init_db(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_created ON tx_history(created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_history_backend_created ON tx_history(backend_id, created_at DESC)")
     conn.execute("""
@@ -993,6 +994,7 @@ def _history_filter(search, backend_id, wallet):
         where_sql += "tx_history.backend_id GLOB ?"
         params.append("phoenixd-*" if wallet == "phoenixd" else lightning_backends.LND_ID)
 
+    where_sql += (" AND " if where_sql else " WHERE ") + "COALESCE(tx_history.status, '') != 'superseded'"
     return where_sql, params
 
 
@@ -8701,9 +8703,6 @@ def _amp_payment_spec(payload, decoded, info):
         verify_invoice_signature(decoded)
         if not decoded.payee or decoded.payee.lower() == node_id or not decoded.payment_secret:
             raise ValueError("Invalid AMP destination")
-        expiry = decoded.expiry if decoded.expiry is not None else 3600
-        if time.time() >= decoded.date + expiry:
-            raise ValueError("Expired AMP invoice")
         currency = {"bitcoin": "bc", "mainnet": "bc", "testnet": "tb", "testnet3": "tb",
                     "testnet4": "tb", "regtest": "bcrt", "signet": "tbs"}.get(network)
         if currency is None or currency != decoded.currency:
@@ -8722,8 +8721,14 @@ def _amp_payment_spec(payload, decoded, info):
         bits = decoded.features.data.uint
         if bits & (1 << 30) and bits & (1 << 31):
             raise ValueError("Conflicting AMP features")
+        expiry = decoded.expiry if decoded.expiry is not None else 3600
+        expired = time.time() >= decoded.date + expiry
     except (ValueError, TypeError, AttributeError, OverflowError):
         raise amp_payments.error("amp_invalid", 400) from None
+    # Expiry is a specific pre-handoff rejection only for an otherwise
+    # valid invoice. Never mask a bad signature, network, amount or payee.
+    if expired:
+        raise amp_payments.error("amp_expired", 400)
     return {"backend_id": lightning_backends.LND_ID, "node_id": node_id, "network": network,
             "invoice_hash": decoded.payment_hash, "invoice_fingerprint": amp_payments.fingerprint(payload.invoice),
             "amount_msat": amount, "fee_limit_msat": amp_payments.FEE_LIMIT_SAT * 1000}
@@ -13221,13 +13226,22 @@ def _invoice_to_tx_history(
         tx_type = "donation"
         method = "bolt11"
 
+    amount_sat = int(inv.get("value") or 0)
+    if settled:
+        # Native paid amount is authoritative, also for amountless and MPP.
+        if inv.get("amt_paid_msat") is not None:
+            amount_sat = int(inv["amt_paid_msat"]) // 1000
+        elif inv.get("amt_paid_sat") is not None:
+            amount_sat = int(inv["amt_paid_sat"])
+        elif inv.get("amt_paid") is not None:  # deprecated millisatoshi field
+            amount_sat = int(inv["amt_paid"]) // 1000
     return {
         "payment_hash": payment_hash,
         "direction": "incoming",
         "type": tx_type,
         "method": method,
         "counterparty": counterparty,
-        "amount_sat": int(inv.get("value") or 0),
+        "amount_sat": amount_sat,
         "fee_sat": None,
         "status": "settled" if settled else ("failed" if state == "CANCELED" else "pending"),
         "memo": memo,
@@ -13367,14 +13381,23 @@ def _upsert_invoice_history(
 ) -> bool:
     """Store one ordinary invoice while preserving app-side classification."""
     if amp_invoices.is_aggregate(inv):
-        # A reusable invoice is not one payment. Preserve any historical
-        # rows untouched; WP2c will import individual native settlements.
+        # Native AMP sets are handled exclusively by the invoice scanner.
         return False
     item = _invoice_to_tx_history(inv, payer_notes)
     payment_hash = item["payment_hash"]
+    if item["status"] == "settled" and item["amount_sat"] == 0:
+        # A zero nominal invoice is not proof of a zero-value payment.
+        # Leave missing/inconsistent native evidence untouched for retry.
+        paid_msat = inv.get("amt_paid_msat", inv.get("amt_paid"))
+        if paid_msat is None or int(paid_msat) <= 0:
+            return False
 
     existing = None
     with _db_conn() as conn:
+        floor = amp_incoming.privacy_floor(conn)
+        stamp = _history_timestamp_seconds(item.get("settled_at") or item.get("created_at"))
+        if floor >= 0 and (stamp is None or stamp <= floor):
+            return False
         row = conn.execute(
             "SELECT * FROM tx_history WHERE payment_hash = ? AND backend_id = 'lnd-default' AND direction = 'incoming'",
             (payment_hash,),
@@ -13388,6 +13411,16 @@ def _upsert_invoice_history(
                     existing["raw_json"] = {}
 
     if existing:
+        if existing.get("status") == "settled" and item["status"] != "settled":
+            return False
+        if (existing.get("status") == "settled" and existing.get("amount_sat") == 0
+                and item["amount_sat"] > 0):
+            # Repair only a uniquely identified invoice with actual native
+            # paid-amount evidence, never the nominal value alone.
+            if (not re.fullmatch(r"[0-9a-f]{64}", payment_hash)
+                    or not any(inv.get(field) is not None for field in
+                               ("amt_paid_msat", "amt_paid_sat", "amt_paid"))):
+                return False
         if item.get("payer_note") is None:
             item["payer_note"] = existing.get("payer_note")
             if item["payer_note"] is not None and not inv.get("is_keysend"):
@@ -13508,16 +13541,72 @@ async def _lnd_history_pages(fetch, key):
         cursors[key] = end
 
 
-async def _sync_lnd_invoice_history(items, *, notify):
+async def _sync_lnd_invoice_history(items, *, notify, scan=None):
+    ordinary = [item for item in items if not amp_invoices.is_aggregate(item)]
     payer_notes = await asyncio.to_thread(
         _get_incoming_bolt12_payer_notes,
-        [
-            _normalize_payment_hash(invoice.get("r_hash"))
-            for invoice in items
-            if isinstance(invoice, dict)
-        ],
+        [_normalize_payment_hash(invoice.get("r_hash")) for invoice in ordinary if isinstance(invoice, dict)],
     )
-    return sum(_upsert_invoice_history(item, payer_notes, notify=notify) for item in items)
+    count = sum(_upsert_invoice_history(item, payer_notes, notify=notify) for item in ordinary)
+    incomplete = False
+    for invoice in items:
+        if not amp_invoices.is_aggregate(invoice):
+            continue
+        if scan is None:
+            raise ValueError("Missing verified LND settlement identity")
+        try:
+            with _db_conn() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                added, queued = amp_incoming.store_parent(
+                    conn, invoice, _normalize_payment_hash(invoice.get("r_hash")), scan)
+        except (ValueError, sqlite3.Error):
+            # Do not advance the historical cursor on incomplete evidence,
+            # but still record independent valid parents in this page.
+            incomplete = True
+            continue
+        count += added
+        if queued:
+            COMPANION_PUSH_WAKE_EVENT.set()
+    if incomplete:
+        raise ValueError("Incomplete native AMP settlement synchronization")
+    return count
+
+
+async def _sync_lnd_invoices():
+    """Recent window plus one durable rotating historical page each poll.
+
+    An old invoice can receive new AMP sets after its original add index.
+    A full rotation is therefore repeated, rather than a one-time backfill.
+    """
+    info = await _lnd_getinfo()
+    with _db_conn() as conn:
+        scan = amp_incoming.scan_state(conn, _lnd_node_id(info), _lnd_network(info))
+    recent = await _list_invoices()
+    items = recent.get("invoices", [])
+    if not items:
+        return 0
+    count = await _sync_lnd_invoice_history(items, notify=True, scan=scan)
+    first = int(recent.get("first_index_offset") or 0)
+    if not first:
+        return count
+    cursor = scan["cursor"]
+    if cursor + 1 >= first:
+        next_cursor = 0
+    else:
+        older = await _list_invoices(index_offset=cursor)
+        older_items = [item for item in older.get("invoices", []) if int(item.get("add_index") or 0) < first]
+        count += await _sync_lnd_invoice_history(older_items, notify=False, scan=scan)
+        end = int(older.get("last_index_offset") or 0)
+        if not older_items or end >= first - 1:
+            next_cursor = 0
+        elif end > cursor:
+            next_cursor = end
+        else:
+            raise ValueError("LND invoice pagination did not advance")
+    # Advance only after both windows were durably processed.
+    with _db_conn() as conn:
+        amp_incoming.advance(conn, scan, next_cursor)
+    return count
 
 
 async def _sync_lnd_payment_history(items):
@@ -13661,10 +13750,17 @@ async def _sync_lnd_payment_history(items):
 @_guard_lnd
 async def _sync_lnd_tx_history_once():
     count = 0
-    async for items, recent in _lnd_history_pages(_list_invoices, "invoices"):
-        count += await _sync_lnd_invoice_history(items, notify=recent)
+    incoming_error = None
+    try:
+        count = await _sync_lnd_invoices()
+    except (ValueError, sqlite3.Error) as exc:
+        # A malformed incoming set or failed write must not prevent the
+        # existing outgoing reconciliation from running.
+        incoming_error = exc
     async for items, _ in _lnd_history_pages(_list_payments, "payments"):
         count += await _sync_lnd_payment_history(items)
+    if incoming_error is not None:
+        raise incoming_error
     return count
 
 
@@ -15395,14 +15491,22 @@ def _tx_history_csv_response(
                 continue
 
         backend_id = item.get("backend_id") or lightning_backends.LND_ID
-        payment_hash = (item.get("raw_json") or {}).get("lnd_payment_hash") or item.get("payment_hash")
+        raw = item.get("raw_json") or {}
+        payment_hash = raw.get("lnd_payment_hash") or item.get("payment_hash")
+        amount = item.get("amount_sat")
+        if item.get("method") == "amp" and item.get("direction") == "incoming":
+            payment_hash = raw.get("amp_set_id") or payment_hash
+            msat = raw.get("amount_msat")
+            if type(msat) is int:
+                whole, fraction = divmod(msat, 1000)
+                amount = f"{whole}.{fraction:03d}".rstrip("0").rstrip(".") if fraction else whole
         row = [
             created.isoformat() if created else "",
             settled.isoformat() if settled else "",
             "Phoenixd" if backend_id.startswith("phoenixd-") else "LND",
             _csv_text(backend_id),
             _csv_text(item.get("direction")),
-            item.get("amount_sat"),
+            amount,
             item.get("fee_sat"),
             _csv_text(item.get("method")),
             _csv_text(item.get("status")),

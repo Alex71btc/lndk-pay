@@ -142,6 +142,9 @@ class Bolt12IncomingPayerNoteTests(unittest.TestCase):
 
         with (
             patch.object(app_module.asyncio, "to_thread", new=inline_to_thread),
+            patch.object(app_module, "_lnd_getinfo", new=AsyncMock(return_value={
+                "identity_pubkey": "02" + "11"*32, "chains": [{"network": "mainnet"}],
+            })),
             patch.object(app_module, "_list_invoices", new=AsyncMock(
                 return_value={"invoices": [incoming]},
             )),
