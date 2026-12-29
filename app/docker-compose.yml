@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        LNDK_IMAGE: ${LNDK_IMAGE:-alex71btc/lndk:bolt12-pay-295b537-multiarch@sha256:9d43c21a07892432602dfd369ba51391899519e4a2b07e41116b96ce766a07a1}
+        LNDK_IMAGE: ${LNDK_IMAGE:-alex71btc/lndk:bolt12-pay-0.4.3-multiarch@sha256:d6d032f646ed3296017b1456dba121017fbff61168c64e4ced2d894c1ed463aa}
     container_name: bolt12-pay
     restart: unless-stopped
     ports:

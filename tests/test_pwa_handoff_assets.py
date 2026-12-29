@@ -84,9 +84,9 @@ vm.runInNewContext(SOURCE, context);
   await activation;
   assert.deepEqual(deleted, ['bolt12-pay-v2']);
   assert.equal(claimed, true);
-  for (const request of ['/pay', '/assets/i18n/console.js?v=0.4.5&rev=45', '/assets/nostr-connection.css?rev=2', '/assets/zap-activation.js?rev=15', '/assets/shared-tools.js?rev=27', '/assets/nostr-publication.js?rev=8', '/assets/nostr-connection.js?rev=4', '/assets/notification-signer.js?rev=2',
+  for (const request of ['/pay', '/assets/i18n/console.js?v=0.4.6&rev=45', '/assets/nostr-connection.css?rev=2', '/assets/zap-activation.js?rev=15', '/assets/shared-tools.js?rev=27', '/assets/nostr-publication.js?rev=8', '/assets/nostr-connection.js?rev=4', '/assets/notification-signer.js?rev=2',
                          '/assets/shared-tool-cards.css?v=wp69-offer-icons&rev=1',
-                         '/assets/i18n/pay.js?v=0.4.5&rev=109', '/assets/wallet.js?v=63']) {
+                         '/assets/i18n/pay.js?v=0.4.6&rev=109', '/assets/wallet.js?v=63']) {
     let response;
     listeners.fetch({request, respondWith(promise) { response = promise; }});
     assert.equal(await response, `network:${request}`);

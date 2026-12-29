@@ -1,5 +1,10 @@
 # BOLT12 Pay Android Companion
 
+Version **1.2.3** (code 22) labels incoming AMP settlements on compatible
+servers. Install over 1.2.2 to retain pairing and settings. Existing v1
+messages still work. Amounts in notifications use whole sats. The native
+scanner supports zoom and tap-to-focus.
+
 **Push notification prerequisite:** Install a UnifiedPush distributor such
 as ntfy or Sunup on your Android phone. You can use ntfy.sh or your own
 ntfy server. A server alone is not sufficient without an Android distributor.
@@ -58,8 +63,8 @@ bash scripts/build-companion-wp5b-local.sh
 This uses the retained local debug signing key and the existing opt-in
 `com.bolt12pay.companion.test` identity, runs Android unit tests, and writes the
 verified APK to `backups/companion-wp5b-local/bolt12-pay-companion-wp5b-local.apk`.
-It does not install an app or replace the published APK, and keeps version
-1.2.1 / code 20. Production signing is unchanged. The build needs a local Gradle
+It does not install an app or replace the published APK, and reads the version from
+the Gradle configuration. Production signing is unchanged. The build needs a local Gradle
 environment that permits its file locks and local sockets.
 
 For acceptance, test first pairing, then create a new QR using the local URL
@@ -121,8 +126,8 @@ bash scripts/build-companion-wp5b1-local.sh
 ```
 
 Output: `backups/companion-wp5b1-local/bolt12-pay-companion-wp5b1-local.apk`.
-The existing local test key, `.test` application identity and version 1.2.1 / code
-20 are retained. The published APK and production signing are unchanged. The
+The existing local test key, `.test` application identity and the version from
+Gradle are retained. The published APK and production signing are unchanged. The
 first build resolves the new pinned dependency from Maven Central.
 
 On a real phone, test permission denial and retry, a v0.4.2 pairing QR on another
@@ -220,7 +225,7 @@ The signed APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
 ### On-chain notifications and reported version
 
-Companion 1.2.1 (version code 20) includes the encrypted on-chain event type
+Companion 1.2.3 (version code 22) includes the encrypted on-chain event type
 introduced in 1.2.0. It reports version
 name, version code and `onchain_v1` during pairing/subscription updates and on
 opening the paired app or refreshing its status. The server can show a targeted
@@ -230,7 +235,7 @@ pairing flow. Publish the correctly signed updated APK together with the server
 feature; the development parallel test APK is not the production download.
 
 The APK bundled in this source checkout is the signed production-identity
-1.2.1 artifact. Its signing certificate matches the previous published APK;
+1.2.3 artifact. Its signing certificate matches the previous published APK;
 an ordinary update preserves settings and pairings. Source-bundle validation
 does not publish an APK or update an existing release download.
 

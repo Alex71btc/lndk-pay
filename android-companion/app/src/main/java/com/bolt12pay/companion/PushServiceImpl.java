@@ -190,7 +190,7 @@ public final class PushServiceImpl extends PushService {
 
         String amount = NumberFormat.getIntegerInstance().format(amountSat);
         String title = getString(R.string.push_payment_received_title, amount);
-        String paymentDescription = describePayment(method, paymentType);
+        String paymentDescription = getString(describePayment(method, paymentType));
         if ("lnd".equals(backend) || "phoenixd".equals(backend)) {
             paymentDescription += " · " + ("lnd".equals(backend) ? "LND" : "Phoenixd");
         }
@@ -244,20 +244,23 @@ public final class PushServiceImpl extends PushService {
         manager.notify(eventId.hashCode(), notificationBuilder.build());
     }
 
-    private String describePayment(String method, String paymentType) {
+    static int describePayment(String method, String paymentType) {
         if ("zap".equals(method) || "zap".equals(paymentType)) {
-            return getString(R.string.push_method_zap);
+            return R.string.push_method_zap;
+        }
+        if ("amp".equals(method)) {
+            return R.string.push_method_amp;
         }
         if ("bolt12".equals(method) || "offer".equals(paymentType)) {
-            return getString(R.string.push_method_bolt12);
+            return R.string.push_method_bolt12;
         }
         if ("lightning_address".equals(method) || "lnurl".equals(method)) {
-            return getString(R.string.push_method_lightning_address);
+            return R.string.push_method_lightning_address;
         }
         if ("keysend".equals(method)) {
-            return getString(R.string.push_method_keysend);
+            return R.string.push_method_keysend;
         }
-        return getString(R.string.push_method_lightning);
+        return R.string.push_method_lightning;
     }
 
     private void showOnchainNotification(String eventId, String stage, String backend, String network, String txid, long amountSat, String fiat) {

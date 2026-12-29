@@ -51,8 +51,16 @@ descriptions and other technical labels are not treated as payer comments. The
 server normalizes whitespace, removes control characters and limits displayed
 text to 160 Unicode characters.
 
-The payload does not include the payment hash, invoice, raw memo or payer-note
-field, counterparty, Nostr event or NWC connection. Web Push encrypts it for the
+The encrypted payload may carry a payment identifier and backend for the
+authenticated History link. For native AMP, each new settled set has its own
+event ID and opaque history identifier. Version 1.2.3 (code 22) displays
+**AMP Payment Received** for method `amp`. Older versions can show the same
+receipt as a Lightning payment. Push amounts use whole sats, truncated toward
+zero. See the receiving history for exact amounts. An initial historical
+import does not generate a backlog of alerts.
+
+The payload omits the invoice, raw memo or payer-note field, counterparty,
+Nostr event, raw AMP Set-ID and NWC connection. Web Push encrypts it for the
 paired app before it leaves BOLT12 Pay. The selected distributor can still
 observe delivery metadata such as timing, the opaque endpoint, source IP and
 ciphertext size; it cannot read the encrypted payload. The Android switch
@@ -89,7 +97,7 @@ delivery does not follow HTTP redirects.
 Delivery is best-effort. The Lightning History in BOLT12 Pay remains the source
 of truth if the phone, distributor or public server is unavailable.
 
-## On-chain events (development version)
+## On-chain events
 
 The wallet observer records these stages for LND and Phoenixd in a persistent
 SQLite ledger. Observation continues with the browser closed. Incoming Phoenixd
@@ -131,7 +139,7 @@ read-only transaction details via `/pay?view=onchain&event=…`; it never change
 the selected payment backend or initiates a payment. If current node details
 are unavailable, the last-known event is explicitly labelled stale.
 
-The initial on-chain development Companion is version 1.2.0 (code 18). The parallel
+For historical context, the initial on-chain development Companion is version 1.2.0 (code 18). The parallel
 debug build uses `com.bolt12pay.companion.test` and label **BOLT12 Pay (Test)**;
 it requires its own pairing and does not replace the published Companion.
 Old Companion builds ignore the new event type. A production update must use

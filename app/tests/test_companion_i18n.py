@@ -23,12 +23,16 @@ class CompanionLocalizationTests(unittest.TestCase):
         english = read("values")
         self.assertEqual(english, read("values-en"))
         self.assertEqual(english["save_server"], "Save server")
+        self.assertEqual(english["push_method_amp"], "AMP Payment Received")
         web_english = json.loads((ROOT/'app/i18n/pay/en.json').read_text())
         for key in ('push_onchain_private_title','push_onchain_channel_description','push_onchain_private_body'):
             self.assertEqual(english[key],web_english['notice.onchain.private'])
         for lang in ("de", "es", "fr", "pl"):
             with self.subTest(lang=lang):
                 translated = read(f"values-{lang}")
+                self.assertIn("AMP", translated["push_method_amp"])
+                if lang == "de":
+                    self.assertEqual(translated["push_method_amp"], "AMP-Zahlung erhalten")
                 self.assertEqual(set(english), set(translated))
                 for key in english:
                     self.assertEqual(sorted(re.findall(r'%\d+\$[sdf]', english[key])),

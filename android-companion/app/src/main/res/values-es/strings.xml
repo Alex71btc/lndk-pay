@@ -28,6 +28,7 @@
     <string name="push_private_title">BOLT12 Pay</string>
     <string name="push_private_body">Pago Lightning entrante</string>
     <string name="push_payment_with_comment">%1$s · %2$s</string>
+    <string name="push_method_amp">Pago AMP recibido</string>
     <string name="push_method_zap">Zap de Nostr recibido</string>
     <string name="push_method_bolt12">Pago BOLT12 recibido</string>
     <string name="push_method_lightning_address">Pago a dirección Lightning recibido</string>

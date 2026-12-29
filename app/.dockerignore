@@ -29,3 +29,6 @@ devtools/
 
 # Local Python test environment
 .venv/
+
+# Historical frontend backup, never ship in the runtime image.
+frontend/admin.index.broken.backup.html

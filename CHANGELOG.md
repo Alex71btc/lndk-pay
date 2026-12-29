@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.6]
+
+- Simplify base domain and Cloudflare zone setup. Support the optional StartOS primary URL hint, manual BIP353 TXT publication and persistent public verification tied to the offer.
+- Share the public HTTPS domain with the integrated relay. Add automatic verification, relay diagnostics and more compatible public relay probes.
+- Choose the NWC wallet independently. Change relays and permissions in one save, preserve budgets and credentials, and allow early authorized reads during replay protection. Add configurable management locking and improve QR scanning.
+- Add native outgoing LND AMP payments with persistent recovery, reusable invoices and separate incoming settlements in history, fiat reporting, CSV and notifications.
+- Support amountless BOLT11 creation on LND and Phoenixd. Use actual received amounts and improve expired AMP invoice errors.
+- Manage shared Nostr identities, publish and remove NIP-05 proofs, and manage external NIP-39 proofs. Connect browser or remote signers across managers.
+- Authorize a separate persistent NIP-46 signer for encrypted Zap messages. Remove a saved personal notification key independently.
+- Bundle Android Companion 1.2.3 with explicit AMP receipt descriptions in five languages.
+
+See [upgrade notes and limitations](docs/release-notes-v0.4.6.md).
+
 ## [0.4.5.1]
 
 ### Relay networking and upgrade compatibility
@@ -147,7 +160,7 @@ Invalid DNSSEC proofs require explicit safety confirmation.
 ### Android Companion 1.2.2
 
 - Native QR scanner with zoom controls and pinch-to-zoom.
-- Torch and tap-to-focus.
+- Tap-to-focus.
 - Independent fiat currency settings.
 - Improved fiat values in payment notifications.
 - Preserve the configured public HTTPS address when re-pairing.

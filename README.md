@@ -12,9 +12,9 @@ Send and receive Lightning payments, manage your backends’ on-chain funds, pub
 payment pages and connect Nostr applications to your server.
 Wallet funds and channels remain managed by your connected Lightning backends.
 
-**Current version: v0.4.5.1** · [Release notes](CHANGELOG.md#0451)
+**Current version: v0.4.6** · [Release notes](docs/release-notes-v0.4.6.md)
 
-Available on **StartOS** and **Umbrel**.
+Available on **StartOS** and **Umbrel**. Store versions can lag behind this source tree.
 
 <p>
   <a href="https://marketplace.start9.com/?registry=https:%2F%2Fcommunity-registry.start9.com%2F&amp;id=bolt12-pay"><img src="https://img.shields.io/badge/StartOS-Community%20Registry-purple" alt="Available on StartOS — Community Registry" height="42"></a>
@@ -56,15 +56,15 @@ from the authenticated Wallet Manager.
 
 ## ✨ Features
 
-| Area | Available in v0.4.5.1 |
+| Area | Available in v0.4.6 |
 | --- | --- |
-| **Lightning payments** | Create and pay BOLT12 offers, BOLT11 invoices and Lightning Addresses; LNURL-pay fallback, LNURL-auth and LNURL-withdraw. Camera scanning, clipboard input, QR-image import, BIP21 and Bitcoin address input. |
+| **Lightning payments** | Create and pay BOLT12 offers, BOLT11 invoices (including native LND AMP) and Lightning Addresses. LNURL-pay fallback, LNURL-auth and LNURL-withdraw. Camera scanning, clipboard input, QR-image import, BIP21 and Bitcoin address input. |
 | **Wallet Manager** | Lightning and on-chain balances, channel liquidity for active LND integrations, sats/BTC/fiat display and balance hiding. Receive via BOLT11, BOLT12/BIP353, LNURL or on-chain. Configurable block explorer, including your own self-hosted Mempool instance. |
 | **On-chain management** | Manage existing backend wallets: LND UTXO selection, fee recommendations, supported RBF/CPFP; Phoenixd swap-in deposits, splice-out withdrawals, splice tracking and channel CPFP. |
 | **Lightning Address Manager** | Wallet-bound BIP353 and LNURL addresses, alternative offers, independent receiving-backend selection, DNS publication checks and public homepage settings. Optional Cloudflare DNS automation. |
 | **Public alias pages** | Standard receiving addresses, alternative aliases, QR codes, variable or fixed amounts and an explicitly requested BOLT11 fallback invoice. |
 | **History & fiat** | Lightning History and On-chain History with wallet filters, current and historical fiat values, cached spot/minute/hourly/daily references, expandable rate details, persistent provenance and CSV exports. Incoming BOLT12 payer notes and LNURL comments. |
-| **Nostr & NWC** | Nostr identity, NIP-05 verification, NIP-57 Zaps, encrypted Zap notifications and wallet-bound Nostr Wallet Connect connections with individual permissions and spending budgets. |
+| **Nostr & NWC** | Nostr sign-in, public NIP-05 mapping, NIP-39 proofs, NIP-57 Zaps, encrypted Zap notifications and wallet-bound Nostr Wallet Connect connections with editable relays, permissions and spending budgets. |
 | **Integrated relay** | Optional [Khatru relay](#integrated-nostr-relay-khatru) for pair-scoped NWC, eligible own Zap receipts and authenticated encrypted notifications. External relays remain supported. |
 | **Web, PWA & Android** | Installable web app and Android Companion for Lightning links, native QR scanning and optional encrypted Lightning/on-chain notifications. Independent Companion fiat settings. |
 | **Payment validation** | Local BIP353 DNSSEC validation, LNURL invoice integrity checks and explicit unsigned-domain compatibility controls. Versioned payment-target discovery JSON for wallets and automated clients. |
@@ -78,7 +78,7 @@ from the authenticated Wallet Manager.
 | --- | --- | --- |
 | **v0.4.4 — Wallet & Payment Platform** | **Released** | Redesigned Wallet Manager, advanced on-chain management, independent Lightning backends, Lightning Address Manager, improved security and historical fiat valuations. |
 | **v0.4.5 — Integrated Nostr Relay** | **Released** | Lightweight, optional self-hosted relay dedicated to NWC, Zaps and Nostr Identity, with privacy-focused access control, limited resource consumption and continued support for external relays. No general-purpose social media relay or complete Nostr timeline storage. |
-| **v0.4.6 — AMP & external Nostr signers** | **Planned** | AMP payment support and external Nostr signer integration. |
+| **v0.4.6 — AMP & external Nostr signers** | **This version** | Reusable AMP invoices, NWC relay changes, identity publishing and external Nostr signers. |
 | **v0.5.0 — Native Android Experience** | **Planned** | Evolve the existing Companion into a fully native BOLT12 Pay client: Wallet Manager, Lightning payments, transaction history, secure server pairing, device-specific permissions and biometric protection. Wallet credentials and payment processing remain server-side. |
 | **v0.5.x — Full Native Management** | **Long-term vision** | Native on-chain wallet management, UTXO selection, fee management, RBF, CPFP, Lightning Address Manager, NWC, Nostr Identity, integrated Relay Manager and advanced administration. |
 
@@ -360,9 +360,13 @@ A redirect to an Umbrel login page is normal and does not indicate a certificate
 
 ## 🟢 StartOS Setup
 
-BOLT12 Pay is available in the official Start9 Community Registry for StartOS 0.4.
+BOLT12 Pay is available in the official Start9 Community Registry for StartOS 0.4.3 or later.
 
 <a id="-startos-community-marketplace"></a>
+
+When the StartOS wrapper supplies a suitable primary HTTPS URL, Setup can
+suggest the base domain. Review and save it explicitly. Existing saved domains
+take priority.
 
 ### Install from Community Registry
 
@@ -397,7 +401,7 @@ For remote access, use your platform’s HTTPS routing or a reverse proxy such a
 Cloudflare Tunnel. Cloudflare Access is an optional additional layer for
 [administrative access](#cloudflare-access-control-settings-optional). Keep
 public payment endpoints reachable by wallets. For NWC and integrated Zap
-delivery, use the separate [relay client interface](#integrated-nostr-relay-khatru).
+delivery, use the shared web domain or a separate [relay client interface](#integrated-nostr-relay-khatru).
 
 ---
 
@@ -492,13 +496,20 @@ is active, including dual-backend operation with Phoenixd selected.
 The public homepage can show standard receiving targets and a directory of
 alternative aliases. Each public alias has its own payment page with QR codes
 and a variable or fixed amount. Choose which addresses and offers are displayed
-in the Lightning Address Manager; receiving routes stay bound to their wallets.
+in the Lightning Address Manager. Receiving routes stay bound to their wallets.
 
 Public Alias pages use the Lightning Address/LNURL path without creating a BOLT11 invoice in the background. A visitor can explicitly click **Generate BOLT11 fallback invoice** if an older wallet still needs one. For an alias with a variable amount, the visitor enters the amount first; an alias with a fixed amount uses its configured value. Reloading the page never creates another invoice.
 
 #### Receive
 
-- **BOLT11:** create an invoice for the selected wallet.
+- **BOLT11:** choose a fixed amount or **Variable amount** on LND or Phoenixd.
+  Leaving the amount empty or entering zero also creates an amountless invoice.
+- **AMP on LND:** in BOLT11, choose **AMP – reusable invoice**, enter a fixed
+  or variable amount and select an expiry. Share the QR code with a compatible
+  wallet. Each completed set has its own received amount, time, history row,
+  fiat reference and CSV entry. The first historical import is silent.
+  Treat expiry as a payment limit, not a way to revoke an already used invoice
+  on every LND version.
 - **BOLT12 / BIP353:** show the wallet's standard offer and receiving address,
   with separate address and offer QR codes, copy actions and a larger QR view.
   Published alternative addresses for the selected wallet are also available.
@@ -515,6 +526,15 @@ Public Alias pages use the Lightning Address/LNURL path without creating a BOLT1
 Paste a payment target, scan it with the camera or import a QR image. Bitcoin
 addresses and BIP21 links open the on-chain flow. Combined Bitcoin/Lightning
 requests ask which payment method to use. Every payment requires confirmation.
+
+For a native AMP invoice select a compatible LND wallet and confirm the amount
+and fee limit. AMP is distinct from ordinary multi-part payments. There is no
+automatic switch to another wallet. ZEUS worked in practical tests. Phoenix
+Wallet Android compatibility remains unresolved. Do not rely on AMP with
+blinded paths. AMP support is limited to Wallet Manager, excluding NWC,
+LNURL and Zaps. A reusable invoice can be paid again after a confirmed payment.
+If a payment is pending, check the original LND node first. Without the Set-ID
+recovery may remain inconclusive. Never resend based on amount and time alone.
 
 Lightning History and On-chain History offer wallet filters, transaction details,
 current and historical fiat values, and CSV export. Incoming BOLT12 payer notes
@@ -559,6 +579,12 @@ Many setup issues are caused by confusion between:
 - LNURL Domain
 
 ---
+
+For manual DNS, leave automation off. In Lightning Address Manager open
+**More actions**, copy the complete TXT name and value to your DNS provider,
+then choose **Check public DNS**. Prepared means the offer exists locally.
+A saved successful check identifies the name and offer at that time. Recheck
+after DNS changes. Verification does not publish DNS records or replace offers.
 
 #### DNSSEC setup for BIP353 addresses
 
@@ -659,11 +685,11 @@ offers or use LNURL independently.
    Compatibility enables the supported LNURL/BOLT11 receiving fallback and Zaps.
    Privacy disables LNURL receiving, including its Zap flow. Changing the mode
    does not erase existing Zap settings.
-2. Enter **Base domain**, for example `yourdomain.com`, and the local names of your
+2. Review the detected domain or enter **Base domain**, for example `yourdomain.com`, and the local names of your
    public addresses, for example `bolt12` and `sats`. Check the full addresses shown
    beneath the inputs. Setup derives the BIP353 domain, LNURL domain, LNURL Base URL
    and intended NIP-05 domain.
-3. For Cloudflare DNS, open **DNS and publication** and choose **Cloudflare**.
+3. For Cloudflare DNS, open **DNS & Cloudflare** and choose **Cloudflare**.
    Check the automatically suggested **Cloudflare Zone Name** (normally the
    registrable parent of the BIP353 domain), or select **Custom** for your
    actual zone. Enter the **Cloudflare Zone ID** for that exact zone. Use
@@ -674,7 +700,7 @@ offers or use LNURL independently.
 4. Review the full addresses and use **Save setup** to save any remaining
    ordinary settings (including when using Manual DNS or no Cloudflare). Saving
    configuration does not create offers, publish or delete DNS records.
-   In **DNS and publication**, use **Check publication status**. If the Cloudflare
+   In **DNS & Cloudflare**, use **Check standard BIP353 address**. If the Cloudflare
    TXT record is missing, choose **Publish standard BIP353 address** and confirm the
    receiving wallet when asked. With Manual DNS, create your TXT record at your DNS
    provider using the name and content shown in Setup. DNSSEC verification remains separate.
@@ -771,7 +797,7 @@ This setup is optional and not required.
 #### Cloudflare Zone Domain
 
 Use the zone that actually contains the record in Cloudflare. Enter it under
-**DNS and publication** above the Zone ID. The automatic suggestion uses
+**DNS & Cloudflare** above the Zone ID. The automatic suggestion uses
 the registrable BIP353 domain, so records under `pay.yourdomain.com` often
 belong to the `yourdomain.com` zone. Custom and compatible saved zones remain
 unchanged. Select Custom if Cloudflare manages a separate subdomain zone.
@@ -837,26 +863,49 @@ BIP353 addresses can resolve BOLT12 Offers, but they do not currently support th
 3. Select **Enable Zaps**, **Enable NIP-05 identity**, or both. If Zaps need an app signer, choose **Create app signer**. Click **Save** to apply the selected settings.
 4. Enter the LNURL Lightning Address in the **Lightning Address** or **Zap address** field of your Nostr client.
 
-The activation uses the address's current wallet and the selected identity's relay settings. A personal `nsec` is only used for the optional encrypted notifications described below. LNURL Zaps require an active LNURL address in Compatibility mode. Use **Privacy settings** in the Lightning Address Manager to open the existing mode settings in Setup.
+The activation uses the address's current wallet and the selected identity's relay settings. Zap receipts do not require your personal private key. LNURL Zaps require an active LNURL address in Compatibility mode. Use **Privacy settings** in the Lightning Address Manager to open the existing mode settings in Setup.
 
 ##### Verify NIP-05 from your Nostr client
 
 The dialog shows the selected Lightning Address alias on your configured **NIP-05 domain**, including when you reuse an identity from another alias. All NIP-05 identities use the global NIP-05 domain in Setup. It can inherit the base domain or use a custom domain for the installation as a whole. Saving **Enable NIP-05 identity** publishes the mapping in BOLT12 Pay. For public verification, route the domain's `/.well-known/nostr.json` over HTTPS to BOLT12 Pay and check the address in your Nostr client's **NIP-05** field.
 
-##### Load or edit the Identity later
+##### Publish or remove an identity proof
 
-The app finds a saved Identity by its alias. First enter the alias — for example `zap` — in **Lightning Address Alias**, then click **Load identity**. BOLT12 Pay will show the saved public key, relays, and whether NIP-05 and Zap support are active. You can then edit the settings and save them again.
+Choose **Sign in with Nostr** in either manager to connect a browser extension
+or a remote signer by QR, deep link or bunker link. Both managers share this
+interactive connection within the admin session. It does not grant admin access.
+On the address card choose **Publish on Nostr**. Select or confirm the matching
+identity and review the public NIP-05 address, which can differ from the
+Lightning address. A matching local signer or a one-time private key is also
+supported. Prefer an external signer to keep your personal key off the server.
 
-Typing the alias before clicking **Load identity** is required. If the field is empty, BOLT12 Pay does not know which saved Identity to open.
+Saving an address alone never publishes a Nostr event. After a public HTTPS
+check and your confirmation, the app updates a replaceable kind 10011 event.
+The nip05 extension to NIP-39 has varying client support. This does not edit
+profile metadata, set lud16 or post a public note. Manage publication relays
+under **Details**. One accepting relay confirms publication there. Other
+relays may be unavailable or out of sync. Recheck an uncertain result before
+trying again. Removal updates the current proof list and cannot erase cached
+copies. Conflicting or insufficient evidence can block changes. The optional
+expert section manages external platform proofs. Check shared identity
+references before removing an identity.
 
 #### 2. Enable encrypted Zap notifications
 
 Notifications are optional and separate from making the Lightning Address zappable. They are sent as encrypted Nostr direct messages. In **Relay Manager → Encrypted Zap notifications**, select external identity relays, integrated and external relays, integrated relay only, or **Disabled**, then save. Disabled stops only these additional direct messages, without deleting keys or changing Zap receipts, NWC or Android Companion. Zaps queued while disabled do not send a direct message after reactivation. Already delivered external messages cannot be recalled.
 
-1. On the `/pay` page, expand **Zap Notifications**.
-2. In **Notification nsec**, enter the private `nsec1...` key of the same Nostr profile in which you entered the Lightning Address above.
-3. Click **Initialize Zap Notifications**. BOLT12 Pay validates and encrypts the notification key and automatically creates the internal app signer if it does not already exist.
-4. Compare the displayed notification `npub` with the public key saved under **Nostr / Identity**. They must match.
+Open **Zap Notifications** in Wallet Manager. Choose the app signer,
+an encrypted personal notification key or a separately authorized NIP-46
+signer. Check the recipient and signer before activation. For remote delivery,
+pair by QR or bunker link and check permissions for public-key lookup,
+NIP-04 encryption and kind 4 signing. The remote signer processes the plaintext.
+Use a trusted signer that supports these operations and can approve them in
+the background. Interactive Nostr sign-in alone never enables this service.
+
+The dedicated connection can resume after restart once the key store is
+available. An unavailable signer can delay or prevent a DM. There is no silent
+switch to another signer. You can remove a saved personal notification key
+separately. Zap receipts and Android push delivery remain independent.
 
 When notification delivery is enabled, BOLT12 Pay sends an encrypted direct
 message to that Nostr profile after a Zap is settled. External delivery uses the
@@ -893,7 +942,7 @@ BOLT12 Pay supports Nostr Wallet Connect (NWC), allowing compatible clients such
 2. Scroll down and expand **NWC / Zap Wallet**.
 3. Click **Unlock NWC** and enter your password.
 4. Enter a descriptive **Connection Name**, e.g. `Amethyst on Android`.
-5. Select **Integrated relay** or **Custom external relay** under **Relay type**.
+5. Choose the wallet for this connection independently of the active Wallet Manager selection. Select **Integrated relay** or **Custom external relay** under **Relay type**.
    New installations prefer the integrated relay; creating the first integrated
    connection activates it if needed. If the relay is disabled and existing
    external connections are saved, the form can prefer external delivery.
@@ -912,13 +961,23 @@ A periodic budget of **0 sats** blocks new outgoing payments and Zaps. Allowed r
 
 ##### Edit an existing connection
 
-Open **Manage NWC connections** (also available from Relay Manager), unlock
-NWC and select **Edit** beside a connection. Change its name, per-invoice limit,
-budget period, budget amount or permissions, then save. The connection identity,
-wallet, relay address and history remain unchanged; no re-pairing is needed.
-New requests use the updated restrictions. Open payment reservations remain
-accounted for. Disabling or revoking a connection removes its integrated relay
-access without affecting other pairs.
+Open **Manage NWC connections**, unlock NWC and select **Edit**. You can
+save permissions, limits, budget, name and a relay change together. Ordinary
+settings edits do not require re-pairing. Switching between integrated and
+external relays preserves the connection keys, backend, spending and history.
+Existing reservations remain counted. After confirming a relay change, update
+the client with the new URI or QR. If activation is pending, check the saved
+state before taking further action. Never repeat an uncertain payment.
+
+After activation, authorized wallet information and balance reads can resume
+early. Payments and other operations remain protected for about a minute.
+A successful relay check does not guarantee client compatibility. Private
+external relays may be usable even when server diagnosis is unavailable.
+
+NWC management locks after 15 minutes of inactivity by default. Choose 1, 5,
+15, 30 or 60 minutes, or manual locking only. The Pay session still expires.
+The previous NWC_SESSION_TTL variable has been retired. The lock protects
+management access while enabled clients continue operating.
 
 Compatible clients can retrieve paginated wallet history and verified public Zap
 metadata for the paired wallet. Zap classification depends on the client and
@@ -940,16 +999,21 @@ and encrypted notifications. Active connections include internal workers.
 
 ##### Configure access for your Nostr client
 
-1. On a fresh installation the relay starts disabled. Choose **Enable integrated
-   relay**, or let the first new integrated NWC connection activate it when a client
-   address is already usable. Use **More tools → Relay Manager**, the Setup
-   navigation, or the homepage shortcut.
+For a suitable public HTTPS base domain, review the shared-domain option in
+Setup. Save the settings and allow the public check to complete. Forward
+WebSocket upgrades on the existing web origin, including the paths under
+`/relay/ws`. Use the generated client URI. Keep administrative routes protected.
+Changing the domain never rewrites existing client URLs automatically.
+
+For a **separate relay endpoint**, use the following steps.
+
+1. Enable the integrated relay in Setup or Relay Manager.
 2. Keep the **Internal runtime address** on loopback (default `127.0.0.1:18475`).
    Web and administration use the separate web service on container port `8081`.
    Point your reverse proxy at the **HTTP service URL (Cloudflare / reverse proxy)**
    shown in Relay Manager, or at the dedicated platform interface below.
 
-   | Platform | Relay proxy target for v0.4.5.1 |
+   | Platform | Relay proxy target for v0.4.6 |
    | --- | --- |
    | **Umbrel** | A proxy on the shared Docker network uses `http://alex-bolt12-pay_web_1:18476` for the Community package or `http://bolt12-pay_web_1:18476` for the official package. Use the proxy target shown in Relay Manager. No additional host port is published. Both packages can run simultaneously without relay port conflicts. See the [Umbrel relay deployment](deploy/wp5e-umbrel-relay.yml). |
    | **StartOS** | Use the separate **Integrated Relay** interface in the service settings. It routes to client port `18476` independently of the Web UI. Use its TLS domain for the WSS address. See the [StartOS interface configuration](deploy/wp5e-startos-interfaces.patch). |
@@ -965,13 +1029,13 @@ and encrypted notifications. Active connections include internal workers.
    `wss://relay.yourdomain.com/`. Both screens share one setting. In Relay
    Manager, click **Check public connection** from the client network. New
    public NWC connections require a successful check and explicit selection
-   of **Use public address for new NWC connections**. Recheck after a URL
-   change or an app restart. Saving an address does not configure DNS or TLS.
+   of **Use public address for new NWC connections**. Opening Setup or Relay Manager can verify a running
+   public relay automatically when confirmation is missing. Saving an address does not configure DNS or TLS.
 5. Create the connection in Wallet Manager and import the complete URI or QR
    code into the client. Existing pairs retain their URLs, credentials, wallet
    bindings, budgets and history, including after an internal runtime port
    change. If the client endpoint itself changes, keep the old routing or
-   deliberately replace the connection. Keep pair-specific paths out of proxy
+   change its relay in **Edit** and update the client. Keep pair-specific paths out of proxy
    access logs, screenshots and telemetry.
 
 The relay can be restarted or disabled from Relay Manager. A manually disabled
@@ -991,7 +1055,7 @@ are excluded from the local view. Disabling it cannot recall copies already
 received by others. External NIP-57 publication continues independently;
 automatic discovery of the optional local receipt endpoint is not included.
 
-For **Encrypted Zap notifications**, configure the optional notification key as
+For **Encrypted Zap notifications**, configure the notification signer as
 above and select one delivery mode in Relay Manager:
 
 | Mode | Additional encrypted direct messages |
@@ -1059,17 +1123,20 @@ On Android, the mobile BOLT12 Pay page offers the signed APK for download. The
 Companion is available in German, English, Spanish, French and Polish and keeps the configured server
 address during normal app updates.
 
-The Companion includes a native QR scanner with zoom controls, pinch-to-zoom,
-torch and tap-to-focus. Its fiat currency can be selected independently of the
+The Companion includes a native QR scanner with zoom controls, pinch-to-zoom
+and tap-to-focus. Its fiat currency can be selected independently of the
 web application. Re-pairing preserves the configured public HTTPS address.
 
 [Download the latest Android Companion release](https://github.com/Alex71btc/lndk-pay/releases/latest/download/bolt12-pay-companion.apk)
 
-SHA256 checksum of signed Companion **1.2.2** (version code 21), bundled with
-BOLT12 Pay v0.4.5.1 (unchanged from v0.4.4):
+Companion **1.2.3** identifies AMP receipts separately. Push amounts use
+whole sats, so sub-sat amounts can appear as zero. Check History for exact
+amounts. Install the signed update over 1.2.2 without uninstalling.
+
+SHA-256 of Companion **1.2.3** (version code 22) bundled with BOLT12 Pay v0.4.6:
 
 ```text
-22f13fd79799ca4c332cc4cb73734d53d801d171d105fb36d25e3cee3d2aa7a6  bolt12-pay-companion.apk
+8d595d4be209dde46f074a71bfa40cec798b7bc0230b51c1898c4347fcff4736  bolt12-pay-companion.apk
 ```
 
 Verify the downloaded file on Linux:
@@ -1193,7 +1260,7 @@ and persistent encryption keys, using your platform's backup mechanism. Keep
 backups private and separate from the server. An app-data backup does not replace
 the backup and recovery procedure for your LND or Phoenixd wallet.
 
-Read the [release notes](CHANGELOG.md#0451) before upgrading. Existing receiving
+Read the [release notes](docs/release-notes-v0.4.6.md) before upgrading. Existing receiving
 addresses, wallet bindings, NWC connections and Companion pairings are retained.
 Database migration snapshots are described under
 [history and fiat](#historical-fiat-values-and-csv). Local privacy cleanup does not
@@ -1209,7 +1276,7 @@ instructions before changing versions.
 - **FastAPI + SQLite** → wallet bindings, transaction history, configuration and payment state
 - **BIP353 / LNURL / BOLT11** → receiving addresses and wallet compatibility
 - **Nostr** → identity, Zaps, encrypted notifications and NWC
-- **Optional integrated Khatru relay** → dedicated client listener, pair-scoped NWC, own Zap receipts and authenticated notification retrieval
+- **Optional integrated Khatru relay** → shared domain or dedicated client listener, pair-scoped NWC, own Zap receipts and authenticated notification retrieval
 - **Web app / Android Companion** → payments, wallet management and notifications
 
 The app manages existing backend wallets. It does not create an independent
