@@ -37,7 +37,7 @@ class PayFormInteractionTests(unittest.TestCase):
     def test_header_navigation_preserves_original_install_controls(self):
 
         shared = (PROJECT_ROOT / "app/assets/header-nav.js").read_text()
-        self.assertIn('/assets/header-nav.js?v=1', self.html)
+        self.assertIn('/assets/header-nav.js?v=2', self.html)
         self.assertIn('/assets/header-nav.css?v=1', self.html)
         self.assertIn('data-header-nav-source="installBtn"', self.html)
         self.assertIn('data-header-nav-source="androidCompanionBtn"', self.html)

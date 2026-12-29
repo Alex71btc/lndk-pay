@@ -94,6 +94,9 @@
     const saveNostrNotifyKeyBtn = document.getElementById(
       "saveNostrNotifyKeyBtn",
     );
+    const removeNostrNotifyKeyBtn = document.getElementById("removeNostrNotifyKeyBtn");
+    const nostrNotifyRemoveHint = document.getElementById("nostrNotifyRemoveHint");
+    let nostrNotifyChanging = false;
     const initializeNostrNotificationsLabel = document.getElementById(
       "initializeNostrNotificationsLabel",
     );
@@ -1936,7 +1939,7 @@
           : "btn.initializing_zap_notifications"
         : nostrNotificationsConfigured
           ? "btn.save_new_notification_nsec"
-          : "btn.initialize_zap_notifications";
+          : "dm_signer.save_key";
 
       if (initializeNostrNotificationsLabel) {
         initializeNostrNotificationsLabel.dataset.i18n = actionKey;
@@ -1983,7 +1986,7 @@
       nostrSecretStoreLocked = Boolean(secretStore.locked);
       nostrServerSignerConfigured = Boolean(data.server_key_configured);
       nostrNotificationsConfigured = Boolean(
-        data.notify_key_configured && data.server_key_configured,
+        data.notify_key_configured,
       );
       if (!nostrServerSignerConfigured) {
         nostrServerSignerVisible = false;
@@ -1995,7 +1998,16 @@
         nostrNotifyNsecInput.disabled = nostrSecretStoreLocked;
       }
       if (saveNostrNotifyKeyBtn) {
-        saveNostrNotifyKeyBtn.disabled = nostrSecretStoreLocked;
+        saveNostrNotifyKeyBtn.disabled = nostrSecretStoreLocked || nostrNotifyChanging;
+      }
+      if (removeNostrNotifyKeyBtn) {
+        removeNostrNotifyKeyBtn.hidden = data.notify_key_removal !== "available";
+        removeNostrNotifyKeyBtn.disabled = nostrNotifyChanging || nostrSecretStoreLocked || !data.notify_pubkey_hex;
+      }
+      if (nostrNotifyRemoveHint) {
+        const reason = data.notify_key_removal;
+        nostrNotifyRemoveHint.hidden = !["environment","legacy","locked"].includes(reason);
+        if (!nostrNotifyRemoveHint.hidden) setUiText(nostrNotifyRemoveHint,"notification_key."+reason);
       }
       if (regenerateNostrServerSignerBtn) {
         regenerateNostrServerSignerBtn.disabled = nostrSecretStoreLocked;
@@ -2031,7 +2043,7 @@
 
       if (nostrNotifyStatus) {
         nostrNotifyStatus.dataset.i18n = nostrNotificationsConfigured
-          ? "label.zap_notifications_ready" : "label.zap_notifications_not_initialized";
+          ? "dm_signer.key_saved" : "dm_signer.no_key";
         nostrNotifyStatus.textContent = t(nostrNotifyStatus.dataset.i18n);
       }
 
@@ -2085,7 +2097,10 @@
       }
 
       const replacingExistingNsec = nostrNotificationsConfigured;
+      if (nostrNotifyChanging) return;
+      nostrNotifyChanging = true;
       if (saveNostrNotifyKeyBtn) saveNostrNotifyKeyBtn.disabled = true;
+      if (removeNostrNotifyKeyBtn) removeNostrNotifyKeyBtn.disabled = true;
       renderNostrNotificationAction(true);
 
       try {
@@ -2101,18 +2116,10 @@
         const data = await readJsonOrThrow(res);
 
         if (nostrNotifyNsecInput) nostrNotifyNsecInput.value = "";
+        document.dispatchEvent?.(new Event("notification-key-updated"));
         nostrServerSignerVisible = false;
         await loadNostrStatus();
-        setStatus(
-          t(
-            data.server_signer_created
-              ? "toast.zap_notifications_initialized_with_signer"
-              : replacingExistingNsec
-                ? "toast.notification_nsec_updated"
-                : "toast.zap_notifications_initialized",
-          ),
-          "ok",
-        );
+        setStatus(t(replacingExistingNsec ? "toast.notification_nsec_updated" : "dm_signer.key_saved"), "ok");
       } catch (error) {
         setStatus(
           errorToMessage(error) ||
@@ -2121,10 +2128,50 @@
           true,
         );
       } finally {
+        nostrNotifyChanging = false;
         if (saveNostrNotifyKeyBtn) {
           saveNostrNotifyKeyBtn.disabled = nostrSecretStoreLocked;
         }
         renderNostrNotificationAction();
+        renderNostrStatus();
+      }
+    }
+
+    async function removeNostrNotifyKey() {
+      const current = nostrStatusCache;
+      if (nostrNotifyChanging || current?.notify_key_removal !== "available" ||
+          !current.notify_pubkey_hex) return;
+      nostrNotifyChanging = true;
+      if (removeNostrNotifyKeyBtn) removeNostrNotifyKeyBtn.disabled = true;
+      if (saveNostrNotifyKeyBtn) saveNostrNotifyKeyBtn.disabled = true;
+      try {
+        if (!await globalThis.Bolt12NostrPublication.confirmAction(t("notification_key.confirm"),t)) return;
+        const response = await fetch("/api/admin/nostr-notify-key/remove",{
+          method:"POST",credentials:"same-origin",cache:"no-store",
+          headers:{"Content-Type":"application/json","X-CSRF-Token":getCookie("csrf_token") || ""},
+          body:JSON.stringify({confirmed:true,pubkey:current.notify_pubkey_hex})
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+          const code = data.detail?.code;
+          const safe = ["environment","legacy","locked","changed","failed","confirm_required"];
+          const safeCode = typeof code === "string" && code.startsWith("notification_key.") &&
+            safe.includes(code.slice("notification_key.".length)) ? code : "notification_key.unknown";
+          throw Object.assign(new Error("notification key removal"),{safeCode});
+        }
+        if (nostrNotifyNsecInput) nostrNotifyNsecInput.value = "";
+        document.dispatchEvent?.(new Event("notification-key-updated"));
+        nostrStatusCache = data.status;
+        renderNostrStatus();
+        setStatus(t(data.access_refreshed ? "notification_key.removed" : "notification_key.refresh_pending"),
+          data.access_refreshed ? "ok" : "warn");
+      } catch (error) {
+        // Do not assume a failed HTTP response means the key was not removed.
+        await loadNostrStatus();
+        setStatus(t(error.safeCode || "notification_key.check_status"), "error", true);
+      } finally {
+        nostrNotifyChanging = false;
+        renderNostrStatus();
       }
     }
 
@@ -2214,7 +2261,290 @@
       }
     }
 
+    // NIP-39 is bound to the saved source profile, not to an unsaved
+    // pubkey/relay draft. No network request is made by ordinary identity save.
+    const nip39 = (() => {
+      const byId = id => document.getElementById(id);
+      const section = byId("nip39Section");
+      if (!section) return null;
+      const view = byId("nip39View"), editor = byId("nip39Editor");
+      const load = byId("nip39Load"), publish = byId("nip39Publish");
+      const result = byId("nip39Result"), platform = byId("nip39Platform");
+      const identity = byId("nip39Identity"), proof = byId("nip39Proof");
+      const cancel = byId("nip39Cancel"), claims = byId("nip39Claims");
+      const supported = new Set(["github", "twitter", "mastodon", "telegram", "bluesky", "discord"]);
+      let snapshot = null, editing = null, epoch = 0, busy = false;
+
+      function status(key, values) {
+        setUiText(result, key, values);
+      }
+      function clearStatus() {
+        delete result.dataset.i18n;
+        delete result.dataset.i18nParams;
+        result.textContent = "";
+      }
+      function resetEditor() {
+        editing = null;
+        platform.value = "";
+        hint();
+        identity.value = "";
+        proof.value = "";
+        cancel.hidden = true;
+        setUiText(publish, "nip39.add");
+      }
+      function invalidate() {
+        epoch++;
+        snapshot = null;
+        view.hidden = true;
+        claims.replaceChildren();
+        byId("nip39LegacyClaims").replaceChildren();
+        byId("nip39ProofText").value = "";
+        byId("nip39Profile").textContent = "";
+        byId("nip39Relays").textContent = "";
+        byId("nip39RelayInput").value = "";
+        byId("nip39SignerDiagnostic").textContent = "";
+        resetEditor();
+        clearStatus();
+      }
+      function setBusy(value) {
+        busy = value;
+        load.disabled = value;
+        editor.disabled = value;
+        byId("nip39RelaySave").disabled = value || !!snapshot?.pending;
+        // Buttons inside the claim list are outside the fieldset.
+        claims.querySelectorAll("button").forEach(button => { button.disabled = value; });
+      }
+      function hint() {
+        const target = byId("nip39PlatformHint");
+        target.hidden = !supported.has(platform.value);
+        if (!target.hidden) setUiText(target, "nip39.format." + platform.value);
+      }
+      function nip05Address(tag) {
+        if (typeof tag[1] === "string" && /^nip05:[a-z0-9.-]+$/i.test(tag[1]) &&
+            typeof tag[2] === "string" && /^[a-z0-9._-]{1,64}$/i.test(tag[2])) {
+          return tag[2] + "@" + tag[1].slice(6);
+        }
+        return "";
+      }
+      function claimLine(tag) {
+        const row = document.createElement("div");
+        row.className = "valueBox";
+        row.style.overflowWrap = "anywhere";
+        // Relay data is never HTML, a navigation target or a fetched URL.
+        const name = document.createElement("div");
+        const address = nip05Address(tag);
+        if (address) name.textContent = address;
+        else if (typeof tag[1] === "string" && supported.has(tag[1].split(":")[0]))
+          name.textContent = tag[1].replace(":", " · ");
+        else setUiText(name, "nip39.other_claim");
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        setUiText(summary, "nip39.address_details");
+        const raw = document.createElement("div");
+        raw.className = "hint mono";
+        raw.textContent = JSON.stringify(tag);
+        details.append(summary, raw);
+        row.append(name, details);
+        return row;
+      }
+      function actionButton(key, handler) {
+        const button = document.createElement("button");
+        button.className = "secondary";
+        button.type = "button";
+        setUiText(button, key);
+        button.addEventListener("click", handler);
+        return button;
+      }
+      function signingLabel(data) {
+        const method = data.session_signer?.method;
+        return t("nostr_connect." + (!method ? "local" : method === "browser" ? "browser" : method === "qr" ? "remote" : "bunker"));
+      }
+      function render(data) {
+        snapshot = data;
+        view.hidden = false;
+        const writable = data.can_sign && data.state === "ready";
+        editor.hidden = !writable;
+        byId("nip39Profile").textContent = data.source + " · " + data.npub + (data.can_sign ? " · " + signingLabel(data) : "");
+        byId("nip39Relays").replaceChildren();
+        byId("nip39RelayInput").value = data.relays.join("\n");
+        setUiText(byId("nip39RelaySummary"), "nip39.relay_count", {total: data.relays.length});
+        byId("nip39RelayDetails").open = data.state !== "ready";
+        byId("nip39SignerDiagnostic").textContent = globalThis.Bolt12NostrPublication.signerDiagnostic(data, t);
+        data.relays.forEach((relay, i) => {
+          const line = document.createElement("div");
+          const name = document.createElement("span");
+          name.textContent = relay;
+          const result = document.createElement("span");
+          const code = data.relay_results?.[i]?.status;
+          if (["relay_ok","relay_unreachable","relay_eose","relay_invalid","relay_conflict","relay_closed","relay_http_503","relay_handshake"].includes(code)) {
+            setUiText(result, "nip39." + code);
+            result.className = "hint";
+          }
+          line.append(name, result);
+          byId("nip39Relays").append(line);
+        });
+        const proofText = "Verifying that I control the following Nostr public key: " + data.npub;
+        byId("nip39ProofText").value = proofText;
+        const state = data.state !== "ready" ? data.state :
+          !data.can_sign ? "no_signer" : data.copy_legacy ? "copy_legacy" :
+          data.partial_first ? "partial_warning" : !data.full_read ? (data.can_remove ? "partial_read" : "remove_unconfirmed") :
+          data.has_event ? "current" : "empty";
+        setUiText(byId("nip39State"), "nip39." + state);
+        claims.replaceChildren();
+        for (const item of data.claims) {
+          const row = claimLine(item.tag);
+          if (writable && (data.can_edit || data.can_remove) && item.editable) {
+            const buttons = document.createElement("div");
+            buttons.className = "row";
+            if (data.can_edit && !item.nip05) buttons.append(actionButton("nip39.edit", () => {
+              if (busy || snapshot !== data) return;
+              editing = item;
+              const separator = item.tag[1].indexOf(":");
+              platform.value = item.tag[1].slice(0, separator);
+              identity.value = item.tag[1].slice(separator + 1);
+              proof.value = item.tag[2];
+              hint();
+              cancel.hidden = false;
+              setUiText(publish, "nip39.update");
+              identity.focus();
+            }));
+            if (data.can_remove) buttons.append(actionButton("nip39.remove", () => mutate("remove", item)));
+            row.append(buttons);
+          }
+          claims.append(row);
+        }
+        const legacy = byId("nip39LegacyClaims");
+        legacy.replaceChildren();
+        for (const tag of data.legacy) legacy.append(claimLine(tag));
+        byId("nip39Legacy").hidden = !data.legacy.length;
+        hint();
+      }
+      async function request(action, body, connection) {
+        const response = await fetch("/api/admin/nip39/" + action, {
+          method: "POST", cache: "no-store", credentials: "same-origin",
+          headers: {"Content-Type": "application/json", "X-CSRF-Token": getCookie("csrf_token") || "",
+            ...(connection ? {"X-Nostr-Connection":connection} : {})},
+          body: JSON.stringify(body),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          const code = data.detail?.code;
+          const allowed = ["invalid", "no_identity", "private_mode", "relay_scope", "profile_conflict", "busy",
+                           "stale", "no_signer", "incomplete", "conflict", "timestamp", "no_relays", "pending", "partial_consent", "evidence_failed", "remove_unconfirmed"];
+          throw new Error(allowed.includes(code?.split(".")[1]) && code.startsWith("nip39.") ? code : "nip39.failed");
+        }
+        return data;
+      }
+      async function reload(keepResult = false) {
+        if (busy) return;
+        const alias = identityAliasInput.value.trim().toLowerCase();
+        if (!keepResult) invalidate();
+        const generation = epoch;
+        if (!alias) { status("nip39.no_identity"); return; }
+        setBusy(true);
+        if (!keepResult) status("nip39.loading");
+        try {
+          const data = await request("read", {alias});
+          if (generation !== epoch) return;
+          render(data);
+          if (!keepResult) clearStatus();
+        } catch (error) {
+          if (generation === epoch) status(String(error.message).startsWith("nip39.") ? error.message : "nip39.failed");
+        } finally { setBusy(false); }
+      }
+      async function mutate(action, item = editing) {
+        if (busy || !snapshot || !snapshot.can_sign || snapshot.state !== "ready" ||
+            (action === "edit" && !snapshot.can_edit) || (action === "remove" && !snapshot.can_remove)) return;
+        const current = snapshot;
+        const body = {alias: current.alias, revision: current.revision, action, confirmed: true};
+        if (item) body.index = item.index;
+        if (action !== "remove") {
+          body.platform = platform.value;
+          body.identity = identity.value.trim();
+          body.proof = proof.value.trim();
+          if (!supported.has(body.platform) || !body.identity || !body.proof) { status("nip39.invalid"); return; }
+        }
+        const change = action === "remove" ? (nip05Address(item.tag) || JSON.stringify(item.tag.slice(1))) :
+          JSON.stringify([body.platform + ":" + body.identity, body.proof]);
+        const before = action === "edit" ? JSON.stringify(item.tag.slice(1)) + "\n→ " : "";
+        const confirmation = signingLabel(current) + "\n" + t("nip39.confirm", {npub: current.npub, profile: current.source,
+          change: before + change, action: t("nip39.action." + action), relays: current.relays.join(", ")})
+          + (current.copy_legacy ? "\n\n" + t("nip39.copy_legacy") : "");
+        const generation = epoch;
+        setBusy(true);
+        try {
+          if (!await globalThis.Bolt12NostrPublication.confirmAction(confirmation, t)) return;
+          if (current.partial_first) {
+            if (!await globalThis.Bolt12NostrPublication.confirmAction(t("nip39.partial_warning"), t)) return;
+            body.partial_confirmed = true;
+          }
+          if (generation !== epoch || snapshot !== current) return;
+        } finally { setBusy(false); }
+        setBusy(true);
+        status("nip39.publishing");
+        let published = false;
+        try {
+          let data;
+          if (current.session_signer) {
+            const {id, method} = current.session_signer;
+            const plan = await request("prepare",body,id);
+            if (generation !== epoch || snapshot !== current) return;
+            const final = {method:"session",connection:id,token:plan.token};
+            if (method === "browser") {
+              if (await window.nostr?.getPublicKey() !== plan.event.pubkey) throw new Error("nip39.signer_mismatch");
+              final.signed = await window.nostr.signEvent(plan.event);
+            }
+            if (generation !== epoch || snapshot !== current) return;
+            data = await request("address/complete", final);
+          } else data = await request("publish", body);
+          if (generation !== epoch) return;
+          invalidate();
+          published = data.status === "published" && data.total === current.relays.length && data.accepted > 0 && data.accepted <= data.total;
+          status(published ? (data.accepted === data.total ? (action === "remove" ? "nip39.address_removed" : "nip39.published") : (action === "remove" ? "nip39.removed_partial" : "nip39.published_partial")) : "nip39.unconfirmed",
+            {accepted: data.accepted, total: data.total});
+        } catch (error) {
+          if (generation !== epoch) return;
+          const message = String(error.message).startsWith("nip39.") ? error.message : "nip39.failed";
+          // A lost response may have reached the relays. Require a new read.
+          invalidate();
+          status(message);
+        } finally { setBusy(false); }
+        if (published) await reload(true);
+      }
+      byId("nip39RelaySave").addEventListener("click", async () => {
+        if (busy || !snapshot || snapshot.pending) return;
+        const current = snapshot, generation = epoch;
+        const relays = byId("nip39RelayInput").value.split(/\s+/).filter(Boolean);
+        setBusy(true);
+        try {
+          if (!await globalThis.Bolt12NostrPublication.confirmAction(t("nip39.relay_scope_confirm"), t)) return;
+          if (generation !== epoch || snapshot !== current) return;
+        } finally { setBusy(false); }
+        setBusy(true);
+        let saved = false;
+        try {
+          await request("relays", {alias:current.alias, previous:current.relays, relays, confirmed:true});
+          saved = true;
+        } catch (error) {
+          if (generation === epoch) { invalidate(); status(error.message); }
+        } finally { setBusy(false); }
+        if (saved && generation === epoch) await reload();
+      });
+      load.addEventListener("click", () => reload());
+      byId("nip39Copy").addEventListener("click", () => {
+        if (snapshot) copyText(byId("nip39ProofText").value, t("nip39.copied"));
+      });
+      platform.addEventListener("change", hint);
+      publish.addEventListener("click", () => mutate(editing ? "edit" : "add"));
+      cancel.addEventListener("click", resetEditor);
+      for (const input of [identityAliasInput, identityPubkeyInput, identityRelaysInput]) {
+        input?.addEventListener("input", invalidate);
+      }
+      return {invalidate};
+    })();
+
     async function loadIdentityConfig(alias = "") {
+      nip39?.invalidate();
       const resolvedAlias = (alias || identityAliasInput.value || "")
         .trim()
         .toLowerCase();
@@ -2274,6 +2604,7 @@
     }
 
     async function saveIdentityConfig() {
+      nip39?.invalidate();
       const alias = identityAliasInput.value.trim().toLowerCase();
       const nostrPubkey = identityPubkeyInput.value.trim();
       const relays = identityRelaysInput.value
@@ -2404,6 +2735,8 @@
       ?.addEventListener("click", async () => {
         await saveNostrNotifyKey();
       });
+
+    removeNostrNotifyKeyBtn?.addEventListener("click", removeNostrNotifyKey);
 
     toggleNostrServerSignerBtn?.addEventListener("click", () => {
       nostrServerSignerVisible = !nostrServerSignerVisible;

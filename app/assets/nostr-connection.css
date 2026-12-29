@@ -1,0 +1,95 @@
+.ncHeaderActions{position:relative;display:flex;align-items:center;justify-content:flex-end;
+  flex-wrap:wrap;gap:6px;margin-left:auto;max-width:100%;min-width:0}
+.pageHeaderTools .ncHeaderActions .langSwitch{margin:0;gap:6px}
+#nostrConnectBar{min-width:0;max-width:100%}
+    #nostrConnectBar [hidden],#nostrConnectDialog [hidden]{display:none!important}
+    #nostrConnectBar button,#nostrConnectDialog button,#nostrConnectDialog a{box-sizing:border-box;font-weight:600;line-height:1.35;font-family:inherit;font-size:14px;cursor:pointer;color:#d9f9ff;background:#122536;border:1px solid #29516a;border-radius:12px;padding:11px 14px;box-shadow:none;white-space:normal;transition:border-color .16s}
+    #nostrConnectBar #nostrConnectOpen{display:flex;align-items:center;text-align:left;gap:7px;padding:2px 10px;height:36px;min-height:36px;font-size:13px;border-radius:10px;line-height:1.13;background:#102430;border-color:#264554;color:#89efff}
+    .ncOstrich{display:block;width:20px;height:20px;background:#67e8f9;mask:url("icons/nostr.svg") center/contain no-repeat}
+    @media(pointer:coarse),(max-width:540px){.pageHeaderTools :is(#nostrConnectOpen,.headerIconAction,select){min-height:44px;min-width:44px}}
+    #nostrConnectIcon{display:grid;place-items:center}
+    #nostrConnectBar small{display:block;color:#a6bccb;font-size:11px;font-weight:500}
+    #nostrConnectAvatar{display:grid;grid-template-columns:repeat(5,1fr);width:20px;height:20px;padding:3px;border-radius:8px;background:#082938;position:relative}
+    #nostrConnectAvatar:after{content:"";position:absolute;bottom:-2px;right:-2px;background:#49e3a2;border:2px solid #0e2232;width:9px;height:9px;border-radius:50%}
+    #nostrConnectMenu{position:absolute;top:calc(100% + 8px);right:0;z-index:60;width:min(290px,calc(100vw - 64px));box-sizing:border-box;background:#101e30;border:1px solid #31516b;border-radius:16px;box-shadow:0 15px 40px #0007;padding:12px}
+    #nostrConnectMenu button{width:100%;text-align:left;margin-top:8px}
+    #nostrConnectIdentity{display:block;color:#96dce5;overflow-wrap:anywhere;font-size:13px;padding:5px}
+    #nostrConnectDialog{box-sizing:border-box;position:fixed;inset:0;margin:auto;max-height:calc(100vh - 28px);max-height:calc(100dvh - 28px);overflow:auto;overscroll-behavior:contain;width:min(454px,calc(100vw - 24px));padding:clamp(18px,5vw,32px);border:1px solid #334b61;border-radius:24px;color:#eff8ff;color-scheme:dark;background:radial-gradient(ellipse at 50% 0,#12334a,transparent 48%),#101a2b;text-align:center;box-shadow:0 28px 90px #0008}
+    #nostrConnectDialog::backdrop{background:#010710cf;backdrop-filter:blur(4px)}
+    #nostrConnectDialog #nostrConnectClose{position:absolute;right:14px;top:14px;padding:0;width:38px;height:38px;font:24px/1 system-ui;border-radius:50%}
+    #nostrConnectDialog .ncLogo{display:grid;place-items:center;width:56px;height:56px;background:#103345;border:1px solid #316779;color:#6be6f8;border-radius:18px;margin:0 auto 15px}
+    #nostrConnectDialog .ncLogo .ncOstrich{width:36px;height:36px}
+    #nostrConnectDialog h2{font-size:23px;margin:0;line-height:1.25}
+    #nostrConnectDialog .hint{color:#afc0d0;font-size:14px;line-height:1.5;margin:10px auto 18px}
+    #nostrConnectDialog .nostrSignerActions{display:grid;gap:10px}
+    #nostrConnectDialog .nostrSignerActions button{display:flex;align-items:center;gap:14px;width:100%;text-align:left;min-height:60px;background:#142437;border-color:#304459;color:#eff7ff}
+    #nostrConnectDialog .nostrSignerActions svg{width:24px;height:24px;color:#74e9ff;flex:none}
+    #nostrConnectDialog .nostrSignerActions button[data-selected=true]{background:#cffafe!important;color:#083344!important}
+    #nostrConnectDialog .nostrSignerActions button[data-selected=true]{transition:none!important}
+    #nostrConnectDialog .nostrSignerActions button:before{display:none}
+    #nostrConnectDialog .nostrSignerActions button:after{content:"›";margin-left:auto;color:#80deef;font-size:20px}
+    #nostrConnectDialog button[aria-pressed=true]:after{content:"✓";color:#095164}
+    #nostrConnectDialog button[aria-pressed=true] svg{color:#095164}
+    #nostrConnectDialog button:disabled{opacity:.68}
+    #nostrConnectDialog button[aria-pressed=true]{opacity:1}
+    #nostrConnectDialog :is(button,a):hover:not(:disabled),#nostrConnectBar button:hover{border-color:#6ae2fb;background:#1a3b50}
+    :is(#nostrConnectBar,#nostrConnectDialog) :focus-visible{outline:2px solid #67e8f9;outline-offset:3px}
+    #nostrConnectDialog :is(input,select){width:100%;box-sizing:border-box;padding:12px;color:#e5f5ff;background:#091522;border:1px solid #34516a;border-radius:10px;margin:10px 0}
+    #nostrConnectStatus,#nostrPublishMethod{font-size:14px;line-height:1.45;color:#8ceafa;overflow-wrap:anywhere;margin:14px auto 0}
+    #nostrConnectDialog[data-stage=error] #nostrConnectStatus{color:#ffbf90}
+    #nostrConnectDialog[data-stage=active] :is(.nostrSignerActions,.ncLogo,h2+.hint,#nostrConnectRelayPanel,#nostrConnectBunkerPanel){display:none}
+    #nostrConnectDialog[data-stage=active] h2{padding:0 32px;font-size:19px}
+    #nostrConnectQr{display:block;width:min(100%,300px);height:auto;margin:10px auto 14px;border:0;border-radius:0;background:white;image-rendering:pixelated}
+    #nostrConnectDialog .managerQrDialogControls{display:flex;gap:7px;flex-wrap:wrap;justify-content:center}
+    #nostrConnectDialog .managerQrDialogControls>*{font-size:13px;padding:9px;text-decoration:none}
+    .ncClock{display:flex;gap:14px;align-items:center;max-width:300px;margin:14px auto 0;font-variant-numeric:tabular-nums}
+    .ncClock progress{flex:1;min-width:0;height:6px;accent-color:#59e3ff}
+    #nostrConnectDialog[data-stage=success] .ncLogo{background:#113a34;color:#56edb0;font-size:32px}
+    #nostrConnectDialog[data-stage=success] :is(.nostrSignerActions,.hint,h2,#nostrConnectRelayPanel,#nostrConnectBunkerPanel,.ncLogo .ncOstrich){display:none}
+    #nostrConnectDialog[data-stage=success] .ncLogo:after{content:"✓"}
+    #nostrConnectDialog .nostrSignerActions button[aria-pressed=true]:after{content:"✓";color:#095164}
+    @media(prefers-reduced-motion:no-preference){#nostrConnectDialog[data-stage=success] .ncLogo{animation:ncPop .45s ease-out} @keyframes ncPop{from{transform:scale(.62);opacity:.2}70%{transform:scale(1.09)}}}
+    @media(max-width:540px){.pageHeaderTools{flex-wrap:wrap;gap:10px}#nostrConnectBar #nostrConnectOpen{font-size:13px;padding:6px 9px;gap:6px}#nostrConnectDialog .nostrSignerActions button{min-height:54px}}
+    @media(max-width:540px){
+      #nostrConnectBar #nostrConnectOpen{width:auto;height:auto;min-height:44px}
+      #nostrConnectBar #nostrConnectName{display:block;max-width:112px;overflow-wrap:anywhere;line-height:1.15}
+      #nostrConnectBar #nostrConnectArrow{display:none}
+      #nostrConnectBar #nostrConnectMethod{max-width:112px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      #nostrConnectAvatar:not([hidden])+span #nostrConnectName{white-space:nowrap;font-size:12px}
+      #nostrConnectBar #nostrConnectAvatar{flex:none}
+      .pageHeaderTools .langSwitch{width:auto}
+    }
+
+.pageHeaderTools:has(#nostrConnectBar){flex-wrap:wrap}
+button.ncContext{display:inline-flex!important;align-items:center;gap:7px;max-width:100%;width:auto;min-height:36px;padding:5px 9px;background:transparent;color:#79eaff;border:1px solid #335169;border-radius:10px;font-size:13px;margin:12px 0 4px;overflow-wrap:anywhere}
+.ncContext svg{flex:none;color:#67e8f9}
+.ncContext[data-connected=true]::after{content:"";width:7px;height:7px;border-radius:50%;background:#48df9f}
+#dmSignerPanel .row{flex-wrap:wrap}
+#dmSignerPanel [hidden]{display:none!important}
+#dmSignerPanel input,#dmSignerPanel select{max-width:100%}
+@media(pointer:coarse){button.ncContext{min-height:44px}}
+.pageHeaderTools:has(#nostrConnectBar) .pill{margin:0}
+#dmSignerPanel label[for="dmSignerMode"]{font-weight:650;color:#def7ff;font-size:16px;margin-top:0}
+#dmSignerPanel button{overflow-wrap:anywhere;line-height:1.35;white-space:normal;height:auto}
+#dmSignerPanel .hint.mono{word-break:break-all}
+#dmSignerPanel #removeNostrNotifyKeyBtn{margin-top:12px}
+#dmSignerPanel #saveNostrNotifyKeyBtn{background:#75edff;color:#062131}
+@media(max-width:540px){
+  .pageHeaderTools .ncHeaderActions .langSwitch{display:contents}
+  #nostrConnectBar{flex:0 1 auto}
+}
+@media(min-width:380px) and (max-width:540px){
+  .pageHeaderTools .ncHeaderActions .langSwitch{display:flex;flex:none}
+  .ncHeaderActions{flex-wrap:nowrap}
+  #nostrConnectBar #nostrConnectOpen{max-width:100%;padding-inline:6px;gap:4px}
+  #nostrConnectAvatar+span{min-width:0}
+  #nostrConnectBar :is(#nostrConnectName,#nostrConnectMethod){max-width:100%;overflow:hidden;text-overflow:ellipsis}
+}
+/* Reserve space for the connected profile alongside the title. */
+@media(min-width:761px) and (max-width:1100px){
+  .managerPage>.pageHeaderTools:has(.ncHeaderActions){position:relative;inset:auto;margin-bottom:8px}
+  .managerPage>.pageHeaderTools:has(.ncHeaderActions)+.managerHero .managerHeadingRow{padding-right:0}
+}
+@media(min-width:1101px){
+  .managerPage>.pageHeaderTools:has(.ncHeaderActions)+.managerHero .managerHeadingRow{padding-right:410px}
+}

@@ -68,7 +68,7 @@ tab.window = tab;
 for (const code of scripts) vm.runInContext(code, tab);
 for (const fn of ready) fn();
 
-assert.deepEqual(requests.map(r => r.url), ["/api/setup/status"]);
+assert.deepEqual(requests.map(r => r.url), ["/api/admin/nip39/connection/status?offer=1","/api/setup/status"]);
 const selects = doc.querySelectorAll("[data-i18n-language]");
 assert.equal(selects.length, 2);
 assert.equal(selects[0].children.length, 5);
@@ -83,7 +83,7 @@ tab.renderQrForValue(offer, "offer");
 tab.setStatus("alias.created", "ok", true, {name: "<example>"});
 byId("verifyAliasDnsBtn").handlers.click(); // Button remains disabled while the request is pending.
 const pending = requests.length;
-assert.equal(pending, 2);
+assert.equal(pending, 3);
 for (const [code, label] of Object.entries({
   en: "Save setup", de: "Setup speichern", es: "Guardar configuración",
   fr: "Enregistrer la configuration", pl: "Zapisz konfigurację",
@@ -137,7 +137,7 @@ for (const [code, label] of Object.entries({
   for (const key of ["relay.setup_title", "relay.setup_ready", "relay.setup_unavailable",
     "relay.setup_stopped", "relay.setup_unknown", "relay.setup_public_draft",
     "relay.setup_public_verified", "relay.public_check_failed", "relay.starting", "relay.restarting", "relay.stopping",
-    "manager.status_advanced", "manager.status_identity", "manager.status_identity_off",
+    "manager.status_advanced", "manager.dot_nostr","manager.nostr_yes","manager.nostr_unknown","manager.status_identity", "manager.status_identity_off",
     "manager.status_nip05", "manager.status_nip05_off", "manager.status_zap_configured",
     "zap.activation.draft_pending", "zap.activation.nip05_disable_draft"]) {
     assert.ok(tab.__t(key) && tab.__t(key) !== key, key + " translated: " + code);

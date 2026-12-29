@@ -76,6 +76,9 @@ def load_config():
 # Dedicated evidence, independent of the legacy local "published" flag and
 # Cloudflare publication metadata. Ordinary config writers do not own it.
 PUBLIC_ALIAS_DNS_CHECKS = "public_bip353_alias_checks"
+# Explicit NIP-39 transactions own these fields. Generic setup saves must
+# neither forget a signed head nor restore a superseded relay scope.
+NIP39_FIELDS = ("nip39_publication_relays", "nip39_publication_evidence")
 
 
 def bip353_base_domain(cfg):
@@ -284,6 +287,11 @@ def save_config(cfg, *, expected_lnd_revision=_UNCHANGED, expected_config=None,
             cfg[PUBLIC_ALIAS_DNS_CHECKS] = previous[PUBLIC_ALIAS_DNS_CHECKS]
         else:
             cfg.pop(PUBLIC_ALIAS_DNS_CHECKS, None)
+        for field in NIP39_FIELDS:
+            if field in previous:
+                cfg[field] = copy.deepcopy(previous[field])
+            else:
+                cfg.pop(field, None)
         _prune_alias_dns_checks(cfg)
         cfg = _remember_initial_backend_setup(cfg)
         _write_config(cfg)

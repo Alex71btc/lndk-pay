@@ -8,9 +8,12 @@
       ["manager.dot_zaps", !available && ["on", "legacy"].includes(state.zap) ? "manager.status_zap_configured" : "zap.activation.state_" + state.zap,
         state.zap === "waiting" ? "warning" : available && ["on", "legacy"].includes(state.zap) ? "positive" : "neutral"]
     ];
+    items.push(["manager.dot_nostr",state.nostr_published ? "manager.nostr_yes" : "manager.nostr_unknown",
+      state.nostr_published ? "positive" : "neutral"]);
     container.replaceChildren(...items.map(([key, explanation, tone]) => {
       const item = document.createElement("span");
       item.className = "managerStatus";
+      if(key==="manager.dot_nostr")item.dataset.nostrStatus="";
       item.dataset.tone = tone;
       setLabel(item, key);
       item.dataset.i18nTitle = explanation;

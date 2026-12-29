@@ -3,7 +3,8 @@
 
   for (const root of document.querySelectorAll('[data-header-nav]')) {
     const panel = root.querySelector('.headerNavPanel');
-    const toggle = root.querySelector('[aria-controls]');
+    const toggle = panel?.id && Array.from(root.querySelectorAll('button[aria-controls]'))
+      .find(button => button.getAttribute('aria-controls') === panel.id);
     const divider = root.querySelector('[data-header-nav-divider]');
     if (!toggle || !panel) continue;
 

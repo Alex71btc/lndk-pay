@@ -728,5 +728,8 @@
   "bip353.public.error": "Public DNS not verifiable ({detail})",
   "bip353.public.last_verified": "Last successful public DNS check: {date}. This is not a live availability guarantee.",
   "bip353.public.unknown_owner": "DNSSEC-valid TXT record found; local offer ownership is not confirmed.",
-  "bip353.public.no_address": "No standard BIP353 address to check."
+  "bip353.public.no_address": "No standard BIP353 address to check.",
+  "manager.dot_nostr": "Nostr",
+  "manager.nostr_yes": "Published on Nostr (last confirmed)",
+  "manager.nostr_unknown": "Publication on Nostr not confirmed"
 }

@@ -24,7 +24,7 @@ class PageScripts(HTMLParser):
         if tag == "script":
             source = attrs.get("src", "")
             self.in_script = not source
-            if source.startswith(("/assets/i18n/", "/assets/qr-dialog.js", "/assets/shared-offer-tools.js")):
+            if source.startswith(("/assets/i18n/", "/assets/qr-dialog.js", "/assets/shared-offer-tools.js", "/assets/nostr-connection.js")):
                 asset_path = source.split("?", 1)[0].removeprefix("/assets/")
                 self.scripts.append((self.assets / asset_path).read_text(encoding="utf-8"))
         else:

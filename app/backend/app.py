@@ -55,7 +55,7 @@ from backend import companion_push, lightning_backends, privacy_cleanup, nwc_bud
 from backend import config as backend_config
 from backend import shared_relay, relay_diagnostics, amp_payments, amp_invoices, amp_incoming
 from backend.config import RELAY_OWN_RECEIPTS_KEY
-from backend import zap_notifications
+from backend import zap_notifications, nip39, nip46_signer
 from backend import ui_password, lnurl_egress, setup_config, cloudflare_zone
 from backend.bitcoin_wallet import MAX_MONEY
 from backend.local_nwc_relay import (
@@ -552,6 +552,7 @@ def _get_nostr_admin_status() -> dict[str, Any]:
         "notify_pubkey_hex": notify_pubkey_hex,
         "notify_npub": _hex_pubkey_to_npub(notify_pubkey_hex) if notify_pubkey_hex else "",
         "notify_nsec_masked": _mask_secret(notify_nsec),
+        "notify_key_removal": _notify_key_removal_availability(bool(notify_nsec)),
         "secret_store": _nostr_secret_store_public_status(),
     }
 
@@ -633,6 +634,7 @@ CONFIG_JSON_PATH = Path(os.getenv("CONFIG_JSON_PATH", str(APP_DATA_DIR / "config
 SECRETS_JSON_PATH = Path(os.getenv("SECRETS_JSON_PATH", str(CONFIG_DIR / "secrets.json")))
 DB_PATH = APP_DATA_DIR / "bolt12pay.db"
 NOSTR_SECRET_FIELDS = (
+    "nostr_notification_signer",
     "nostr_server_privkey",
     "nostr_notify_nsec",
     companion_push.VAPID_PRIVATE_KEY_FIELD,
@@ -2672,6 +2674,1033 @@ async def save_identity_config(payload: IdentityConfigPayload, request: Starlett
 
     return {"alias": alias, **entry, "saved": True}
 
+
+def _nip39_error(code, status=409):
+    raise HTTPException(status, detail={"code": f"nip39.{code}"}, headers=_no_store_headers())
+
+
+def _nip39_context(alias, cfg=None):
+    alias = alias.strip().lower()
+    if not LNURL_USERNAME_RE.fullmatch(alias):
+        _nip39_error("invalid", 422)
+    cfg = load_config() if cfg is None else cfg
+    if not isinstance(cfg.get("identity_map", {}), dict) or not isinstance(NOSTR_NAME_MAP, dict):
+        _nip39_error("profile_conflict")
+    identities = _get_identity_map(cfg)
+    source, key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    if any(name in identities and not isinstance(identities[name], dict) for name in (alias, source)):
+        _nip39_error("profile_conflict")
+    pubkey = _zap_public_key(key)
+    if not pubkey:
+        _nip39_error("no_identity", 404)
+    if zap_notifications.private_mode(cfg):
+        _nip39_error("private_mode")
+
+    # Explicit public proof scope is independent of payment and receipt relays.
+    try:
+        relays = nip39.publication_relays(cfg.get(nip39.RELAY_KEY, nip39.DEFAULT_RELAYS))
+    except ValueError:
+        _nip39_error("relay_scope")
+    return {"alias": alias, "source": source, "pubkey": pubkey, "relays": relays}
+
+
+def _nip39_local_signer(pubkey):
+    # Same existing authorized sources/priority as before. Report only
+    # categorical results, never a private key, fingerprint or key material.
+    key = ""
+    diagnosis = {"store_locked": NOSTR_SECRET_STORE_KEY is None}
+    for role, env, field in (
+        ("notification", "NOSTR_NOTIFY_NSEC", "nostr_notify_nsec"),
+        ("app", "NOSTR_SERVER_PRIVKEY", "nostr_server_privkey"),
+    ):
+        try:
+            raw = str(_get_secret(env, field, default="") or "").strip()
+            private = _normalize_nostr_private_key(raw)
+            derived = _derive_pubkey_from_privkey_hex(private) if private else ""
+            diagnosis[role] = ("missing" if not raw else "invalid" if not derived else
+                               "match" if derived == pubkey else "other")
+            if derived and derived == pubkey and not key:
+                key = private
+        except (ValueError, RuntimeError):
+            diagnosis[role] = "invalid"
+    return key, diagnosis
+
+
+def _nip39_signing_key(pubkey):
+    return _nip39_local_signer(pubkey)[0]
+
+
+def _nip39_evidence(cfg, pubkey):
+    records = cfg.get(nip39.EVIDENCE_KEY, {})
+    if not isinstance(records, dict):
+        _nip39_error("evidence_failed")
+    try:
+        return nip39.validated_evidence(records.get(pubkey, {}), pubkey)
+    except (ValueError, TypeError):
+        _nip39_error("evidence_failed")
+
+
+def _nip39_store(context, previous, current):
+    if previous == current:
+        return
+    def mutate(raw):
+        cfg = backend_config._deep_merge(backend_config.DEFAULT_CONFIG, raw)
+        if context != (_nip39_address_context(context["address"], cfg) if "address" in context
+                       else _nip39_context(context["alias"], cfg)):
+            _nip39_error("stale")
+        if _nip39_evidence(cfg, context["pubkey"]) != previous:
+            _nip39_error("stale")
+        raw.setdefault(nip39.EVIDENCE_KEY, {})[context["pubkey"]] = current
+        return True
+    try:
+        mutate_runtime_config(mutate)
+    except (OSError, ValueError):
+        _nip39_error("evidence_failed", 503)
+
+
+@app.post("/api/admin/nip39/relays")
+async def api_admin_nip39_relays(payload: nip39.RelaySelection, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    if not payload.confirmed:
+        _nip39_error("invalid", 422)
+    try:
+        relays = nip39.publication_relays(payload.relays)
+        previous = nip39.publication_relays(payload.previous)
+    except ValueError:
+        _nip39_error("relay_scope", 422)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy", 429)
+    async with nip39.operation_lock:
+        def mutate(raw):
+            context = _nip39_context(payload.alias, raw)
+            if context["relays"] != previous:
+                _nip39_error("stale")
+            records = raw.get(nip39.EVIDENCE_KEY, {})
+            if not isinstance(records, dict):
+                _nip39_error("evidence_failed")
+            # Scope is shared; an unresolved intent on any identity may still
+            # require readback at its original destinations.
+            if any(not isinstance(record, dict) or record.get("pending") and
+                   record.get("pending_relays") != relays for record in records.values()):
+                _nip39_error("pending")
+            raw[nip39.RELAY_KEY] = relays
+            return relays != previous
+        try:
+            mutate_runtime_config(mutate)
+        except (OSError, ValueError):
+            _nip39_error("evidence_failed", 503)
+    return JSONResponse({"relays": relays}, headers=_no_store_headers())
+
+
+async def _nip39_snapshot(context, request):
+    prior = _nip39_evidence(load_config(), context["pubkey"])
+    diagnostics = [{"status": "relay_unreachable"} for _ in context["relays"]]
+    replies = await asyncio.gather(*(nip39.read_relay(relay, context["pubkey"], diagnostic)
+                                     for relay, diagnostic in zip(context["relays"], diagnostics)))
+    legacy = []
+    if not prior and not any(row and nip39.KIND in row for row in replies) and not any(
+            item.get("_events") for item in diagnostics):
+        legacy_diagnostics = [{} for _ in context["relays"]]
+        legacy = await asyncio.gather(*(nip39.read_relay(relay, context["pubkey"], diagnostic, kind=0)
+                                         for relay, diagnostic in zip(context["relays"], legacy_diagnostics)))
+        # Retain legacy claims observed before an incomplete read, and block
+        # on invalid or conflicting evidence from either subscription.
+        for index, diag in enumerate(legacy_diagnostics):
+            if diagnostics[index]["status"] == "relay_ok" and diag.get("status") != "relay_ok":
+                diagnostics[index]["status"] = diag.get("status", "relay_unreachable")
+            elif diag.get("status") in ("relay_invalid", "relay_conflict"):
+                diagnostics[index]["status"] = diag["status"]
+            if legacy[index] is None and diag.get("_events"):
+                diagnostics[index]["legacy_partial"] = diag["_events"]
+    require_pay_auth(request)
+    if context != (_nip39_address_context(context["address"]) if "address" in context
+                   else _nip39_context(context["alias"])):
+        _nip39_error("stale")
+    view, event, tags, updated = nip39.snapshot(context, replies, prior, diagnostics, legacy)
+    _nip39_store(context, prior, updated)
+    view["relay_results"] = [{"status": item["status"]} for item in diagnostics]
+    return view, event, tags, updated
+
+
+def _nip39_check_change(view, payload):
+    if view["state"] != "ready":
+        _nip39_error(view["state"])
+    if payload.action == "remove" and not view["can_remove"]:
+        _nip39_error("remove_unconfirmed")
+    if payload.action == "edit" and not view["can_edit"]:
+        _nip39_error("incomplete")
+    if view["partial_first"] and not payload.partial_confirmed:
+        _nip39_error("partial_consent")
+    if view["revision"] != payload.revision:
+        _nip39_error("stale")
+
+
+@app.post("/api/admin/nip39/read")
+async def api_admin_nip39_read(payload: nip39.Read, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy", 429)
+    async with nip39.operation_lock:
+        context = _nip39_context(payload.alias)
+        view, _, _, _ = await _nip39_snapshot(context, request)
+        require_pay_auth(request)
+        if context != _nip39_context(payload.alias):
+            _nip39_error("stale")
+        key, diagnostic = _nip39_local_signer(context["pubkey"])
+        central = _nip39_central_current(request)
+        connected = (central and central["state"] == "connected" and central["pubkey"] == context["pubkey"])
+        return JSONResponse({**context, **view, "npub": _hex_pubkey_to_npub(context["pubkey"]),
+                             "can_sign": bool(key or connected), "signer_diagnostic": diagnostic,
+                             "session_signer": {"method":central["method"],"id":central["id"]} if connected else None},
+                            headers=_no_store_headers())
+
+
+@app.post("/api/admin/nip39/publish")
+async def api_admin_nip39_publish(payload: nip39.Change, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    if payload.confirmed is not True:
+        _nip39_error("invalid", 422)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy", 429)
+    async with nip39.operation_lock:
+        context = _nip39_context(payload.alias)
+        if not _nip39_signing_key(context["pubkey"]):
+            _nip39_error("no_signer")
+        view, event, tags, evidence = await _nip39_snapshot(context, request)
+        _nip39_check_change(view, payload)
+        if context != _nip39_context(payload.alias):
+            _nip39_error("stale")
+        require_pay_auth(request)
+        key = _nip39_signing_key(context["pubkey"])
+        if not key:
+            _nip39_error("no_signer")
+        return await _nip39_send(context, event, tags, payload, key, evidence)
+
+
+def _nip39_address_context(address, cfg=None):
+    cfg = load_config() if cfg is None else cfg
+    if zap_notifications.private_mode(cfg):
+        _nip39_error("private_mode")
+    try:
+        actual, alias, _ = _zap_activation_target(cfg, address)
+    except HTTPException:
+        _nip39_error("address_unavailable")
+    context = _nip39_context(alias, cfg)
+    # Use the exact name-specific public resolver, not the global signer or
+    # inferred Lightning address. A differing NIP-05 domain is legitimate.
+    domain = _global_nip05_domain(cfg)
+    try:
+        tag = nip39.nip05_tag(domain, alias)
+    except ValueError:
+        _nip39_error("nip05_unconfigured")
+    actual_pubkey = _nostr_well_known_data(cfg, alias)["names"].get(alias)
+    if not actual_pubkey:
+        _nip39_error("nip05_unconfigured")
+    if actual_pubkey != context["pubkey"]:
+        _nip39_error("nip05_mismatch")
+    return {**context, "address": actual, "nip05_address": f"{alias}@{domain}", "address_tag": tag}
+
+
+# Onboarding is a separate, explicitly authorized local identity operation.
+# Never infer a new public key from the global app/notification signer.
+def _nip39_onboard_state(address, cfg):
+    if zap_notifications.private_mode(cfg):
+        _nip39_error("private_mode")
+    try:
+        actual, alias, _ = _zap_activation_target(cfg, address)
+    except HTTPException:
+        _nip39_error("address_unavailable")
+    identities = cfg.get("identity_map", {})
+    if not isinstance(identities, dict) or not isinstance(NOSTR_NAME_MAP, dict):
+        _nip39_error("profile_conflict")
+    entry = identities.get(alias, {})
+    if not isinstance(entry, dict):
+        _nip39_error("profile_conflict")
+    source, raw_key = zap_notifications.identity_recipient(identities, NOSTR_NAME_MAP, alias)
+    key = _zap_public_key(raw_key)
+    if (raw_key and not key or entry.get("zap_identity_alias") and not key
+            or any(not isinstance(item, dict) for item in identities.values())):
+        _nip39_error("profile_conflict")
+    if not key and (alias in NOSTR_NAME_MAP or any(
+            item.get("zap_identity_alias") == alias for item in identities.values())):
+        _nip39_error("profile_conflict")
+    domain = _global_nip05_domain(cfg)
+    new_domain = not domain
+    if new_domain:
+        # A domain is shared across all names. Only initialize an unused
+        # NIP-05 domain, never implicitly move other configured identities.
+        if any(item.get("nip05_enabled") for name, item in identities.items() if name != alias):
+            _nip39_error("onboard_domain_shared")
+        domain = actual.rsplit("@", 1)[1]
+    try:
+        address_tag = nip39.nip05_tag(domain, alias)
+        relays = nip39.publication_relays(cfg.get(nip39.RELAY_KEY, nip39.DEFAULT_RELAYS))
+    except ValueError:
+        _nip39_error("onboard_domain" if not nip39._domain(domain) else "relay_scope")
+    published_key = _nostr_well_known_data(cfg, alias)["names"].get(alias)
+    if published_key and published_key != key:
+        _nip39_error("nip05_mismatch")
+    if key and published_key and not new_domain:
+        _nip39_error("stale")
+    choices = {} if key else _zap_activation_identities(cfg)
+    choices = {name: {"npub": value["npub"]} for name, value in choices.items()}
+    state = {"state":"onboarding", "address":actual, "alias":alias,
+             "source":source, "pubkey":key, "npub":_hex_pubkey_to_npub(key) if key else "",
+             "nip05_address":f"{alias}@{domain}", "new_domain":new_domain,
+             "address_tag":address_tag, "choices":choices, "relays":relays,
+             "can_sign":bool(key and _nip39_signing_key(key))}
+    state["revision"] = nip39._fingerprint([_setup_revision(cfg), state])
+    return state
+
+
+def _nip39_onboard_candidate(cfg, state, pubkey, chosen=""):
+    """Build only the reviewed alias association; preserve other recipients."""
+    alias = state["alias"]
+    identities = _get_identity_map(cfg)
+    entry = dict(identities.get(alias, {}))
+    if state["pubkey"]:
+        if pubkey != state["pubkey"] or chosen:
+            _nip39_error("signer_mismatch")
+    else:
+        if set(entry) - _IDENTITY_FIELDS or entry.get("nostr_pubkey") or entry.get("zap_identity_alias"):
+            _nip39_error("profile_conflict")
+        matches = [name for name, item in state["choices"].items()
+                   if _zap_public_key(item["npub"]) == pubkey]
+        if chosen:
+            if chosen not in matches:
+                _nip39_error("signer_mismatch")
+        elif len(matches) == 1:
+            chosen = matches[0]
+        elif len(matches) > 1:
+            _nip39_error("onboard_choose_existing")
+        if chosen:
+            entry["zap_identity_alias"] = chosen
+        else:
+            entry["nostr_pubkey"] = pubkey
+        # New NIP-05 association never opts into Zaps or generates an app key.
+        entry.update(zap_managed=True, zap_enabled=False)
+    entry["nip05_enabled"] = True
+    if not entry.get("nostr_pubkey"):
+        entry["nip05_use_zap_identity"] = True
+    else:
+        entry.pop("nip05_use_zap_identity", None)
+    updated = copy.deepcopy(cfg)
+    if state["new_domain"]:
+        # Explicit preview only; the base and other domain choices stay intact.
+        updated["nip05_domain"] = state["nip05_address"].rsplit("@",1)[1]
+        policy = updated.get("setup_domains")
+        if isinstance(policy, dict) and policy.get("sources", {}).get("nip05_domain") == "inherited":
+            policy["sources"]["nip05_domain"] = "custom"
+    _put_identity_entry(updated, alias, entry)
+    before, after = _nostr_well_known_data(cfg), _nostr_well_known_data(updated)
+    if (any(after["names"].get(name) != value for name,value in before["names"].items() if name != alias)
+            or any(after.get("relays", {}).get(key) != value for key,value in before.get("relays", {}).items())
+            or _nip39_address_context(state["address"], updated)["pubkey"] != pubkey):
+        _nip39_error("profile_conflict")
+    return updated, chosen
+
+
+# Bounded in-memory proposals and one-use remote connection capabilities.
+# They are session/address bound and expire even when no further request comes.
+_NIP39_ONBOARD_TTL = 240
+_nip39_onboard_records = {}
+
+
+def _nip39_onboard_drop(token):
+    record = _nip39_onboard_records.pop(token, None)
+    if record and record.get("timer"):
+        record["timer"].cancel()
+    return record
+
+
+def _nip39_onboard_keep(token, record):
+    record["expires"] = time.monotonic() + _NIP39_ONBOARD_TTL
+    record["timer"] = asyncio.get_running_loop().call_later(_NIP39_ONBOARD_TTL, _nip39_onboard_drop, token)
+    _nip39_onboard_records[token] = record
+
+
+def _nip39_onboard_get(token, request, address, phase):
+    record = _nip39_onboard_records.get(token)
+    if (not record or record["session"] != _nip39_plan_session(request)
+            or record["address"] != address or record["phase"] != phase
+            or record["expires"] <= time.monotonic()):
+        _nip39_error("signer_expired")
+    return record
+
+
+@app.post("/api/admin/nip39/address/onboard-preview")
+async def api_admin_nip39_onboard_preview(payload: nip39.OnboardPreview, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    cfg = load_config()
+    state = _nip39_onboard_state(payload.address, cfg)
+    if state["revision"] != payload.revision:
+        _nip39_error("stale")
+    if (bool(payload.bunker) != (payload.method == "bunker")
+            or bool(payload.nsec) != (payload.method == "nsec")
+            or bool(payload.pubkey) != (payload.method == "browser")
+            or bool(payload.connection) != (payload.method == "session")
+            or (payload.method == "existing" and not payload.identity_alias and not state["pubkey"])):
+        _nip39_error("invalid", 422)
+    if payload.method in ("bunker", "nsec") and not _nip39_secret_transport(request):
+        _nip39_error("signer_https", 403)
+    session = _nip39_plan_session(request)
+    for token, old in list(_nip39_onboard_records.items()):
+        if old["session"] == session and old["address"] == state["address"]:
+            _nip39_onboard_drop(token)
+    if len(_nip39_onboard_records) >= _NIP39_MAX_PLANS:
+        _nip39_error("busy", 429)
+    connection = None
+    if payload.method == "bunker":
+        if _nip39_remote_sign_lock.locked():
+            _nip39_error("busy", 429)
+        async with _nip39_remote_sign_lock:
+            try:
+                connection = await nip46_signer.discover_bunker(payload.bunker)
+            except nip46_signer.SignerError as error:
+                _nip39_error(str(error))
+            finally:
+                payload.bunker = ""
+        pubkey = connection["pubkey"]
+    elif payload.method == "nsec":
+        key = _normalize_nostr_private_key(payload.nsec) if payload.nsec.lower().startswith("nsec1") else ""
+        pubkey = _derive_pubkey_from_privkey_hex(key) if key else ""
+        key = ""
+        payload.nsec = ""
+    elif payload.method == "browser":
+        pubkey = _zap_public_key(payload.pubkey)
+    elif payload.method == "session":
+        pubkey = _nip39_central_require(request,payload.connection)["pubkey"]
+    else:
+        pubkey = state["pubkey"] or _zap_public_key(state["choices"].get(payload.identity_alias, {}).get("npub"))
+    require_pay_auth(request)
+    _assert_no_pending_privacy_cleanup()
+    cfg = load_config()
+    if state != _nip39_onboard_state(payload.address, cfg):
+        _nip39_error("stale")
+    if not _zap_public_key(pubkey):
+        _nip39_error("signer_invalid", 422)
+    _, chosen = _nip39_onboard_candidate(cfg, state, pubkey, payload.identity_alias)
+    # No store or relay publication before the explicit confirmation.
+    if len(_nip39_onboard_records) >= _NIP39_MAX_PLANS:
+        _nip39_error("busy", 429)
+    token = secrets.token_hex(32)
+    _nip39_onboard_keep(token, {"session":session, "address":state["address"],
+        "phase":"preview", "state":state, "pubkey":pubkey, "chosen":chosen, "connection":connection,
+        "central":payload.connection})
+    return JSONResponse({"status":"onboard_preview", "token":token, "npub":_hex_pubkey_to_npub(pubkey),
+        "pubkey":pubkey, "nip05_address":state["nip05_address"], "identity_alias":chosen,
+        "new_domain":state["new_domain"]}, headers=_no_store_headers())
+
+
+@app.post("/api/admin/nip39/address/onboard-confirm")
+async def api_admin_nip39_onboard_confirm(payload: nip39.OnboardConfirm, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    if not payload.confirmed:
+        _nip39_error("invalid",422)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy",429)
+    async with nip39.operation_lock:
+        record = _nip39_onboard_get(payload.token, request, payload.address, "preview")
+        _nip39_onboard_drop(payload.token)
+        if record.get("central"):
+            _nip39_central_require(request,record["central"],record["pubkey"])
+        cfg = load_config()
+        state = _nip39_onboard_state(payload.address, cfg)
+        if state != record["state"]:
+            _nip39_error("stale")
+        updated, _ = _nip39_onboard_candidate(cfg,state,record["pubkey"],record["chosen"])
+        try:
+            save_config(updated,expected_config=cfg,strict_setup=True)
+        except HTTPException as error:
+            if error.status_code == 409:
+                _nip39_error("stale")
+            raise
+        # Zaps and relay access policy remain unchanged. The next normal read
+        # checks the *public* NIP-05 endpoint before a publication is enabled.
+        if record["connection"] is not None:
+            record["phase"] = "connected"
+            _nip39_onboard_keep(payload.token,record)
+        return JSONResponse({"status":"identity_saved", "pubkey":record["pubkey"],
+            "connection":payload.token if record["connection"] is not None else ""}, headers=_no_store_headers())
+
+
+@app.post("/api/admin/nip39/address/onboard-cancel")
+async def api_admin_nip39_onboard_cancel(payload: nip39.OnboardCancel, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    record = _nip39_onboard_records.get(payload.token)
+    if record and record["session"] == _nip39_plan_session(request) and record["address"] == payload.address:
+        _nip39_onboard_drop(payload.token)
+    return JSONResponse({"status":"cancelled"},headers=_no_store_headers())
+
+
+def _nip39_address_view(context, view, event):
+    exact = [tag for tag in nip39.identity_tags(event)
+             if nip39.nip05_claim(tag) == context["address_tag"]]
+    key, diagnostic = _nip39_local_signer(context["pubkey"])
+    return {**context, **view,
+            "npub": _hex_pubkey_to_npub(context["pubkey"]),
+            "can_sign": bool(key), "signer_diagnostic": diagnostic,
+            "claim_count": len(exact)}
+
+
+@app.post("/api/admin/nip39/address/read")
+async def api_admin_nip39_address_read(payload: nip39.AddressRead, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy", 429)
+    async with nip39.operation_lock:
+        try:
+            context = _nip39_address_context(payload.address)
+        except HTTPException as error:
+            if isinstance(error.detail, dict) and error.detail.get("code") in ("nip39.no_identity","nip39.nip05_unconfigured"):
+                return JSONResponse(_nip39_onboard_state(payload.address,load_config()),headers=_no_store_headers())
+            raise
+        # Verification may fail even when the local configuration is correct.
+        proof = await nip39.verify_nip05(context["address_tag"], context["pubkey"])
+        view, event, _, _ = await _nip39_snapshot(context, request)
+        require_pay_auth(request)
+        if context != _nip39_address_context(payload.address):
+            _nip39_error("stale")
+        return JSONResponse({**_nip39_address_view(context, view, event), "proof_status": proof},
+                            headers=_no_store_headers())
+
+
+async def _nip39_address_preflight(payload, request):
+    context = _nip39_address_context(payload.address)
+    if payload.action == "add":
+        proof = await nip39.verify_nip05(context["address_tag"], context["pubkey"])
+        if proof != "verified":
+            _nip39_error(proof)
+    view, event, tags, evidence = await _nip39_snapshot(context, request)
+    _nip39_check_change(view, payload)
+    require_pay_auth(request)
+    if context != _nip39_address_context(payload.address):
+        _nip39_error("stale")
+    count = sum(nip39.nip05_claim(tag) == context["address_tag"] for tag in nip39.identity_tags(event))
+    if payload.action == "remove" and count != 1:
+        _nip39_error("ambiguous_claim")
+    return context, event, tags, evidence, count
+
+
+def _nip39_unchanged(context):
+    return JSONResponse({"status": "unchanged", "accepted": 0, "total": len(context["relays"])},
+                        headers=_no_store_headers())
+
+
+@app.post("/api/admin/nip39/address/publish")
+async def api_admin_nip39_address_publish(payload: nip39.AddressChange, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    if payload.confirmed is not True:
+        _nip39_error("invalid", 422)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy", 429)
+    async with nip39.operation_lock:
+        if not _nip39_signing_key(_nip39_address_context(payload.address)["pubkey"]):
+            _nip39_error("no_signer")
+        context, event, tags, evidence, count = await _nip39_address_preflight(payload, request)
+        key = _nip39_signing_key(context["pubkey"])
+        if not key:
+            _nip39_error("no_signer")
+        if payload.action == "add" and count:
+            return _nip39_unchanged(context)
+        return await _nip39_send(context, event, tags, payload, key, evidence, address_tag=context["address_tag"])
+
+
+# Short-lived, one-use plans bind an exact unsigned event to the current
+# authenticated Pay session and authorized address operation. No private keys
+# or bunker credentials are stored in these plans, including across restart.
+_NIP39_PLAN_TTL = 180
+_NIP39_MAX_PLANS = 24
+_nip39_plans = {}
+_nip39_remote_sign_lock = asyncio.Lock()
+
+
+def _nip39_plan_session(request):
+    return hashlib.sha256((_get_pay_session_token(request) or "").encode()).hexdigest()
+
+
+# Central signer connections are separate from administration credentials.
+# Only the Pay session can access its bounded, volatile signer capability.
+from collections import deque as _diagnostic_queue
+_NIP39_CENTRAL_TTL = 1800
+
+def _pair_phase(record, phase):
+    if phase not in ("auth_challenge","notice","invalid_response","invalid_id","unmatched"):
+        record["phase"] = phase
+    record["trace"].append([int(1000*(time.monotonic()-record["began"])),phase])
+    if phase in ("confirming","failed","connected"):
+        record.pop("offer",None)
+
+_nip39_central = {}
+
+
+class NostrConnectionStart(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    method: Literal["browser", "qr", "bunker"]
+    pubkey: str = Field(default="", max_length=64)
+    bunker: str = Field(default="", max_length=2048, repr=False)
+    relay: str = Field(default=nip46_signer.PAIR_RELAYS[0], max_length=128)
+
+
+class NostrConnectionEnd(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    connection: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
+
+
+def _nip39_central_drop(session, record=None):
+    current = _nip39_central.get(session)
+    if current is None or (record is not None and current is not record):
+        return
+    _nip39_central.pop(session, None)
+    if current.get("timer"):
+        current["timer"].cancel()
+    for name in ("task","sign_task"):
+        task = current.get(name)
+        if task and not task.done():
+            task.cancel()
+
+
+def _nip39_central_invalidate_pay(token):
+    # Session eviction/logout can run on a worker thread. Cancel in the
+    # owning event loop, and only the record that was actually revoked.
+    if not token:
+        return
+    session = hashlib.sha256(token.encode()).hexdigest()
+    for slot in (session, "notification:"+session):
+        record = _nip39_central.get(slot)
+        if record:
+            try:
+                record["loop"].call_soon_threadsafe(_nip39_central_drop, slot, record)
+            except RuntimeError:
+                pass
+
+
+def _pair_slot(request):
+    return ("notification:" if request.query_params.get("scope")=="notification" else "") + _nip39_plan_session(request)
+
+
+def _nip39_central_current(request, notification=False):
+    require_pay_auth(request)
+    session = ("notification:" if notification else "") + _nip39_plan_session(request)
+    record = _nip39_central.get(session)
+    if record and record["expires"] <= time.monotonic():
+        _nip39_central_drop(session,record)
+        return None
+    return record
+
+
+def _nip39_central_require(request, connection, pubkey=None):
+    _assert_no_pending_privacy_cleanup()
+    record = _nip39_central_current(request)
+    if not record or record["id"] != connection or record["state"] != "connected":
+        _nip39_error("signer_expired")
+    if pubkey is not None and record["pubkey"] != pubkey:
+        _nip39_error("signer_mismatch")
+    return record
+
+
+def _nip39_central_view(record, *, resume=False):
+    if not record:
+        return {"state":"disconnected"}
+    view = {"state":record["state"], "connection":record["id"], "method":record["method"],
+            "remaining":max(0,int(record["expires"]-time.monotonic()))}
+    if record["state"] == "pairing":
+        view.update(phase=record["phase"],pair_remaining=max(0, int(record["deadline"]-time.monotonic()+0.999)))
+        if resume and record["phase"]=="ready" and record.get("offer"):
+            view.update(record["offer"])
+    if record["state"] == "connected":
+        view.update(pubkey=record["pubkey"], npub=_hex_pubkey_to_npub(record["pubkey"]))
+    elif record["state"] == "failed":
+        view["error"] = record["error"]
+    return view
+
+
+@app.post("/api/admin/nip39/connection/status")
+async def api_admin_nip39_connection_status(request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    record = _nip39_central_current(request, request.query_params.get("scope")=="notification")
+    view = _nip39_central_view(record, resume=request.query_params.get("offer")=="1")
+    if record:
+        record["polls"] += 1
+        view["diagnosis"] = {"phases":list(record["trace"]), "polls":record["polls"]}
+    return JSONResponse(view,headers=_no_store_headers())
+
+
+@app.post("/api/admin/nip39/connection/end")
+async def api_admin_nip39_connection_end(payload: NostrConnectionEnd, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    record = _nip39_central_current(request, request.query_params.get("scope")=="notification")
+    if record and record["id"] == payload.connection:
+        _nip39_central_drop(_pair_slot(request),record)
+    return JSONResponse(_nip39_central_view(_nip39_central_current(request, request.query_params.get("scope")=="notification")),headers=_no_store_headers())
+
+
+@app.post("/api/admin/nip39/connection/start")
+async def api_admin_nip39_connection_start(payload: NostrConnectionStart, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    if zap_notifications.private_mode(load_config()):
+        _nip39_error("private_mode")
+    if bool(payload.pubkey) != (payload.method == "browser") or bool(payload.bunker) != (payload.method == "bunker"):
+        _nip39_error("invalid",422)
+    if payload.method != "browser" and not _nip39_secret_transport(request):
+        _nip39_error("signer_https",403)
+    session = _pair_slot(request)
+    notification = session.startswith("notification:")
+    if notification and (payload.method == "browser" or NOSTR_SECRET_STORE_KEY is None):
+        _nip39_error("signer_invalid",422)
+    # Validate inputs before replacing a previous connection.
+    offer = None
+    if payload.method == "browser":
+        if not nip39.HEX64.fullmatch(payload.pubkey) or not _zap_public_key(payload.pubkey):
+            _nip39_error("signer_invalid",422)
+    elif payload.method == "qr":
+        try:
+            selected = nip46_signer.PAIR_RELAYS[0] if payload.relay == "auto" else payload.relay
+            offer = nip46_signer.pairing_offer(selected, **({"notification":True} if notification else {}))
+        except nip46_signer.SignerError as error:
+            _nip39_error(str(error),422)
+    else:
+        try:
+            nip46_signer.parse_bunker(payload.bunker,allow_no_secret=True)
+        except (ValueError,TypeError):
+            _nip39_error("signer_link_invalid",422)
+    if session not in _nip39_central and len(_nip39_central) >= _NIP39_MAX_PLANS:
+        _nip39_error("busy",429)
+    # Cap live remote handshakes separately from established connections.
+    if payload.method != "browser" and sum(
+            item["state"] == "pairing" for key,item in _nip39_central.items() if key != session) >= 4:
+        _nip39_error("busy",429)
+    _nip39_central_drop(session)
+    loop = asyncio.get_running_loop()
+    with _UI_SESSION_LOCK:
+        meta = PAY_SESSIONS.get(_get_pay_session_token(request))
+        if not meta:
+            raise HTTPException(401,"Authentication required")
+        lifetime = min(_NIP39_CENTRAL_TTL, max(0,meta["expires_at"]-time.time()))
+    if lifetime <= 0:
+        raise HTTPException(401,"Authentication required")
+    record = {"id":secrets.token_hex(32), "state":"connected" if payload.method == "browser" else "pairing",
+              "method":payload.method, "expires":time.monotonic()+lifetime, "loop":loop}
+    record.update(began=time.monotonic(),trace=_diagnostic_queue(maxlen=32),polls=0,
+                  deadline=min(record["expires"],time.monotonic()+nip46_signer.PAIR_SECONDS))
+    _pair_phase(record,record["state"])
+    _nip39_central[session] = record
+    record["timer"] = loop.call_later(lifetime,_nip39_central_drop,session,record)
+    if payload.method == "browser":
+        # NIP-07 public key is a selected identity, not proof of admin auth.
+        # The exact event must still be signed by it and checked server-side.
+        record["pubkey"] = payload.pubkey
+        return JSONResponse(_nip39_central_view(record),headers=_no_store_headers())
+    def progress(phase):
+        _pair_phase(record,phase)
+    if offer:
+        client, secret, uri = offer
+        qr = _public_receiving_qr_data(uri)
+        record["offer"]={"uri":uri,"qr":qr}
+        def alternate():
+            # No offer was ever released. Use an unrelated key and secret,
+            # and advertise only the relay that confirms the new subscription.
+            relay = nip46_signer.PAIR_RELAYS[1]
+            new_client, new_secret, link = nip46_signer.pairing_offer(relay,notification=notification)
+            record["offer"] = {"uri":link,"qr":_public_receiving_qr_data(link)}
+            return new_client, new_secret, relay
+
+        async def handshake():
+            if payload.relay == "auto":
+                return await nip46_signer.await_pairing(client,secret,selected,progress,alternate=alternate)
+            return await nip46_signer.await_pairing(client,secret,selected,progress)
+    else:
+        # Capture only the one-use link for this bounded task.
+        bunker = payload.bunker
+        payload.bunker = ""
+        async def handshake():
+            return await nip46_signer.discover_bunker(bunker,allow_no_secret=True,progress=progress, **({"notification":True} if notification else {}))
+
+    async def finish():
+        try:
+            connection = await handshake()
+            if _nip39_central.get(session) is record and record["expires"] > time.monotonic():
+                progress("connected")
+                record.update(state="connected", pubkey=connection["pubkey"], remote=connection)
+        except nip46_signer.SignerError as error:
+            if _nip39_central.get(session) is record:
+                progress("failed")
+                record.update(state="failed",error=str(error))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if _nip39_central.get(session) is record:
+                progress("failed")
+                record.update(state="failed",error="signer_unavailable")
+        finally:
+            # Drop task closure (and its one-use credential) once it finishes.
+            record.pop("task",None)
+    record["task"] = loop.create_task(finish())
+    return JSONResponse(_nip39_central_view(record),headers=_no_store_headers())
+
+
+def _nip39_prune_plans():
+    now = time.monotonic()
+    for token, plan in list(_nip39_plans.items()):
+        if plan["expires"] <= now:
+            _nip39_plans.pop(token, None)
+
+
+def _nip39_unsigned(context, event, tags, payload, *, created_at=None):
+    try:
+        return {**nip39.change_event(event, tags, payload, address_tag=context.get("address_tag"),
+                                    created_at=created_at), "pubkey": context["pubkey"]}
+    except ValueError:
+        _nip39_error("invalid", 422)
+    except RuntimeError:
+        _nip39_error("timestamp")
+
+
+@app.post("/api/admin/nip39/address/prepare")
+async def api_admin_nip39_address_prepare(payload: nip39.AddressChange, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    if not payload.confirmed:
+        _nip39_error("invalid", 422)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy", 429)
+    async with nip39.operation_lock:
+        context, event, tags, evidence, count = await _nip39_address_preflight(payload, request)
+        if payload.action == "add" and count:
+            return _nip39_unchanged(context)
+        unsigned = _nip39_unsigned(context, event, tags, payload)
+        _nip39_prune_plans()
+        session = _nip39_plan_session(request)
+        for old_token, old in list(_nip39_plans.items()):
+            if old["session"] == session and getattr(old["payload"],"address",None) == payload.address:
+                _nip39_plans.pop(old_token)
+        if len(_nip39_plans) >= _NIP39_MAX_PLANS:
+            _nip39_error("busy", 429)
+        token = secrets.token_hex(32)
+        _nip39_plans[token] = {"session":_nip39_plan_session(request), "expires":time.monotonic()+_NIP39_PLAN_TTL,
+                               "context":context, "payload":payload, "unsigned":unsigned}
+        return JSONResponse({"status":"prepared", "token":token, "event":unsigned}, headers=_no_store_headers())
+
+
+def _nip39_secret_transport(request):
+    # Native HTTPS or the existing configured-HTTPS cookie floor together
+    # with a browser's same-origin HTTPS Origin (TLS may terminate upstream).
+    # Never trust a free-form X-Forwarded-Proto header or permit a LAN HTTP
+    # browser to submit a personal key. The frontend also checks its scheme.
+    origin = request.headers.getlist("origin")
+    host = request.headers.getlist("host")
+    return (len(origin) == len(host) == 1 and origin[0] == "https://" + host[0]
+            and (request.scope.get("scheme") == "https" or _secure_ui_cookies(request)))
+
+
+async def _expert_preflight(payload, request, connection):
+    context = _nip39_context(payload.alias)
+    _nip39_central_require(request,connection,context["pubkey"])
+    view, event, tags, evidence = await _nip39_snapshot(context, request)
+    _nip39_check_change(view, payload)
+    _nip39_central_require(request,connection,context["pubkey"])
+    if context != _nip39_context(payload.alias):
+        _nip39_error("stale")
+    return context, event, tags, evidence, 0
+
+
+@app.post("/api/admin/nip39/prepare")
+async def prepare_expert(payload: nip39.Change, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    connection = request.headers.get("X-Nostr-Connection")
+    if not payload.confirmed:
+        _nip39_error("invalid",422)
+    if nip39.operation_lock.locked():
+        _nip39_error("busy",429)
+    async with nip39.operation_lock:
+        context, event, tags, _, _ = await _expert_preflight(payload, request, connection)
+        unsigned = _nip39_unsigned(context, event, tags, payload)
+        _nip39_prune_plans()
+        if len(_nip39_plans) >= _NIP39_MAX_PLANS:
+            _nip39_error("busy",429)
+        token = secrets.token_hex(32)
+        _nip39_plans[token] = {"session":_nip39_plan_session(request), "expires":time.monotonic()+_NIP39_PLAN_TTL,
+                               "context":context, "payload":payload, "unsigned":unsigned, "expert":connection}
+        return JSONResponse({"token":token, "event":unsigned},headers=_no_store_headers())
+
+
+async def _nip39_recheck_plan(plan, request):
+    if plan.get("expert"):
+        context, event, tags, evidence, count = await _expert_preflight(plan["payload"],request,plan["expert"])
+    else:
+        context, event, tags, evidence, count = await _nip39_address_preflight(plan["payload"], request)
+    if (context != plan["context"] or
+            (plan["payload"].action == "add" and count) or
+            nip39.event_digest(_nip39_unsigned(context, event, tags, plan["payload"],
+                            created_at=plan["unsigned"]["created_at"])) != nip39.event_digest(plan["unsigned"])):
+        _nip39_error("stale")
+    if time.monotonic() >= plan["expires"]:
+        _nip39_error("signer_expired")
+    if _nip39_evidence(load_config(), context["pubkey"]) != evidence:
+        _nip39_error("stale")
+    return context, evidence
+
+
+def _nip39_exact_signed(signed, unsigned):
+    try:
+        result = nip39.validate_event(signed, unsigned["pubkey"])
+        if result["id"] != nip39.event_digest(unsigned):
+            raise ValueError("unexpected signed event")
+        return result
+    except (ValueError, TypeError, KeyError, RecursionError):
+        _nip39_error("signer_invalid", 422)
+
+
+@app.post("/api/admin/nip39/address/complete")
+async def api_admin_nip39_address_complete(payload: nip39.ExternalComplete, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    candidates = (payload.signed is not None, bool(payload.nsec), bool(payload.bunker), bool(payload.connection))
+    central = None
+    if payload.method == "session":
+        if not payload.connection or payload.nsec or payload.bunker:
+            _nip39_error("invalid",422)
+        central = _nip39_central_require(request,payload.connection)
+        if (payload.signed is not None) != (central["method"] == "browser"):
+            _nip39_error("invalid",422)
+    elif candidates != tuple(payload.method == m for m in ("browser", "nsec", "bunker", "connected")):
+        _nip39_error("invalid", 422)
+    if payload.method != "browser" and not (central and central["method"] == "browser") and not _nip39_secret_transport(request):
+        _nip39_error("signer_https", 403)
+    _nip39_prune_plans()
+    plan = _nip39_plans.get(payload.token)
+    if not plan or plan["session"] != _nip39_plan_session(request):
+        _nip39_error("signer_expired")
+    # Consume before any await. No automatic replay, even after errors.
+    _nip39_plans.pop(payload.token)
+    unsigned = plan["unsigned"]
+    if plan.get("expert") and (not central or payload.connection != plan["expert"]):
+        _nip39_error("signer_mismatch")
+    if central:
+        _nip39_central_require(request,payload.connection,unsigned["pubkey"])
+    if payload.method == "browser" or (central and central["method"] == "browser"):
+        signed = _nip39_exact_signed(payload.signed, unsigned)
+    elif payload.method == "nsec":
+        if nip39.operation_lock.locked():
+            _nip39_error("busy", 429)
+        async with nip39.operation_lock:
+            context, evidence = await _nip39_recheck_plan(plan, request)
+            key = _normalize_nostr_private_key(payload.nsec) if payload.nsec.lower().startswith("nsec1") else ""
+            if not key or _derive_pubkey_from_privkey_hex(key) != context["pubkey"]:
+                _nip39_error("signer_mismatch", 422)
+            try:
+                signed = _sign_nostr_event_with_privkey(unsigned, key)
+            finally:
+                # Best effort reference removal; Python strings cannot be securely zeroized.
+                key = ""
+                payload.nsec = ""
+            signed = _nip39_exact_signed(signed, unsigned)
+            return await _nip39_publish_signed(context, evidence, signed)
+    else:
+        if _nip39_remote_sign_lock.locked() or nip39.operation_lock.locked():
+            _nip39_error("busy", 429)
+        async with _nip39_remote_sign_lock:
+            async with nip39.operation_lock:
+                await _nip39_recheck_plan(plan, request)
+            try:
+                if central:
+                    _nip39_central_require(request,payload.connection,unsigned["pubkey"])
+                    task = asyncio.create_task(nip46_signer.sign_connected(central["remote"],unsigned,reusable=True))
+                    central["sign_task"] = task
+                    try:
+                        signed = await task
+                    except asyncio.CancelledError:
+                        # Disconnect/expiry revokes the capability and closes
+                        # its RPC socket. An already sent request cannot be
+                        # recalled, but its result must never be published.
+                        if _nip39_central.get(_nip39_plan_session(request)) is not central:
+                            _nip39_error("signer_expired")
+                        raise
+                    finally:
+                        central.pop("sign_task",None)
+                elif payload.method == "connected":
+                    record = _nip39_onboard_get(payload.connection,request,plan["context"]["address"],"connected")
+                    if record["pubkey"] != unsigned["pubkey"]:
+                        _nip39_error("signer_mismatch")
+                    _nip39_onboard_drop(payload.connection)
+                    signed = await nip46_signer.sign_connected(record["connection"],unsigned)
+                else:
+                    signed = await nip46_signer.sign_bunker(payload.bunker, unsigned)
+            except nip46_signer.SignerError as error:
+                _nip39_error(str(error))
+            finally:
+                payload.bunker = ""
+            signed = _nip39_exact_signed(signed, unsigned)
+
+    # After an external signature/approval, re-read; no lock held during
+    # approval. No changed alias, head, scope, proof or unsafe quorum may pass.
+    if nip39.operation_lock.locked():
+        _nip39_error("busy", 429)
+    async with nip39.operation_lock:
+        context, evidence = await _nip39_recheck_plan(plan, request)
+        if central:
+            _nip39_central_require(request,payload.connection,unsigned["pubkey"])
+        return await _nip39_publish_signed(context, evidence, signed)
+
+
+async def _nip39_send(context, event, tags, payload, key, evidence, *, address_tag=None):
+    if _nip39_evidence(load_config(), context["pubkey"]) != evidence:
+        _nip39_error("stale")
+    try:
+        unsigned = nip39.change_event(event, tags, payload, address_tag=address_tag)
+        signed = _sign_nostr_event_with_privkey(unsigned, key)
+        if signed["pubkey"] != context["pubkey"]:
+            _nip39_error("stale")
+        signed = nip39.validate_event(signed, context["pubkey"])
+    except ValueError:
+        _nip39_error("invalid", 422)
+    except RuntimeError:
+        _nip39_error("timestamp")
+    return await _nip39_publish_signed(context, evidence, signed)
+
+
+async def _nip39_publish_signed(context, evidence, signed):
+    # Same ACK protocol as receipts, with the public DNS-pinned connection
+    # and a separate bounded interactive batch. No automatic retry.
+    async def send(relay):
+        try:
+            result = await asyncio.wait_for(_publish_nostr_event_to_relay(relay, signed), 8)
+            return result.get("accepted") is True
+        except Exception:
+            return False
+    prior = evidence
+    pending = {**prior, "pending": signed, "pending_relays": context["relays"]}
+    # Durable intent precedes all network writes. Lost ACKs and process
+    # interruption cannot authorize a different replacement event.
+    _nip39_store(context, prior, pending)
+    results = await asyncio.gather(*(send(relay) for relay in context["relays"]))
+    accepted = sum(results)
+    if accepted:
+        confirmed = {**pending, "head": signed, "head_confirmed": True}
+        confirmed.pop("pending", None)
+        confirmed.pop("pending_relays", None)
+        confirmed["acks"] = {"event_id": signed["id"], "accepted": [relay for relay, ok in zip(context["relays"], results) if ok],
+                              "total": len(results), "relays": context["relays"]}
+        _nip39_store(context, pending, confirmed)
+    return JSONResponse({"status": "published" if accepted else "unconfirmed",
+                         "accepted": accepted, "total": len(results),
+                         "relay_results": [{"status": "relay_ack" if ok else "relay_no_ack"} for ok in results]},
+                        headers=_no_store_headers())
 
 async def _refresh_nostr_identity_access():
     cfg = load_config()
@@ -5950,6 +6979,10 @@ async def lnurl_callback(
                 relay_cfg = load_config()
                 if relay_cfg.get(RELAY_OWN_RECEIPTS_KEY) is True:
                     pending_item["local_receipt_signer"] = receipt_signer
+                try:
+                    pending_item["notification_revision"] = _notification_profile()["revision"]
+                except Exception:
+                    pending_item["notification_revision"] = "unavailable"
                 delivery = zap_notifications.policy(relay_cfg)
                 # External is the implicit plan of old jobs; all other modes,
                 # including disabled, must survive settlement and restart.
@@ -7060,6 +8093,21 @@ def _zap_activation_status(cfg, alias, signer):
     return "on" if _managed_zap_entry(cfg, alias) is not None else "legacy"
 
 
+def _manager_nostr_published(cfg, alias, pubkey):
+    """Last verified evidence only. Never fetch relays while listing addresses."""
+    try:
+        if not pubkey or zap_notifications.private_mode(cfg):
+            return False
+        evidence = _nip39_evidence(cfg, pubkey)
+        if not evidence.get("head_confirmed") or evidence.get("pending") or "conflict_at" in evidence:
+            return False
+        tag = nip39.nip05_tag(_global_nip05_domain(cfg), alias)
+        return any(nip39.nip05_claim(item) == tag
+                   for item in nip39.identity_tags(evidence["head"]))
+    except (HTTPException, ValueError, TypeError, KeyError):
+        return False
+
+
 def _manager_identity_status(cfg, alias, signer):
     """Authenticated, display-only projection; no public verification or mutation."""
     identities = _get_identity_map(cfg)
@@ -7075,6 +8123,8 @@ def _manager_identity_status(cfg, alias, signer):
     nip05 = bool(entry.get("nip05_enabled") and _global_nip05_domain(cfg)
                  and _zap_public_key(nip05_key))
     return {"associated": associated, "nip05_configured": nip05,
+            "nostr_published": bool(nip05 and _zap_public_key(nip05_key) == _zap_public_key(key)
+                                    and _manager_nostr_published(cfg, alias, _zap_public_key(key))),
             "zap": _zap_activation_status(cfg, alias, signer) if isinstance(NOSTR_NAME_MAP, dict) else "off"}
 
 
@@ -7280,7 +8330,17 @@ async def _remove_zap_identity(payload):
         state = _zap_removal_state(cfg, alias)
         if not state["allowed"]:
             raise HTTPException(409, detail={"code": "zap.activation." + (state["reason"] or "remove_unavailable")})
+        _, removed_key = zap_notifications.identity_recipient(_get_identity_map(cfg), NOSTR_NAME_MAP, alias)
+        removed_pubkey = _zap_public_key(removed_key)
         raw["identity_map"][alias] = dict(_REMOVED_IDENTITY)
+        remaining = _get_identity_map(raw)
+        if removed_pubkey and not any(
+            _zap_public_key(zap_notifications.identity_recipient(remaining, NOSTR_NAME_MAP, name)[1]) == removed_pubkey
+            for name in set(remaining) | set(NOSTR_NAME_MAP)
+        ):
+            records = raw.get(nip39.EVIDENCE_KEY)
+            if isinstance(records, dict):
+                records.pop(removed_pubkey, None)
         return True
 
     # Check admission and pending queue while both guards are held. Neither
@@ -7962,8 +9022,10 @@ def _setup_saved_response(cfg, *, authenticated=True, **status):
 
 @app.exception_handler(RequestValidationError)
 async def _setup_validation_errors(request, exc):
+    if request.url.path.startswith(("/api/admin/nip39/", "/api/admin/notification-signer/")):
+        return JSONResponse({"detail": {"code": "nip39.invalid"}}, status_code=422, headers=_no_store_headers())
     if request.url.path in {"/api/setup/config", "/api/setup/password", "/api/setup/cloudflare-token", "/api/identity-config/zap",
-                             "/api/setup/previous-bip353-record/delete", "/api/admin/relay/address",
+                             "/api/setup/previous-bip353-record/delete", "/api/admin/nostr-notify-key/remove", "/api/admin/relay/address",
                              "/api/admin/relay/probe/confirm"}:
         # FastAPI normally includes the invalid raw input in validation errors.
         return JSONResponse({"detail": "Invalid setup settings"}, status_code=422, headers=_no_store_headers())
@@ -9326,7 +10388,9 @@ def create_alias(payload: AliasCreateRequest, request: StarletteRequest):
 
     name = _normalize_alias_name(payload.name)
     if payload.kind == "lnurl":
-        if name in {".", ".."} or name in _PUBLIC_ALIAS_RESERVED_NAMES:
+        if name in _PUBLIC_ALIAS_RESERVED_NAMES:
+            raise HTTPException(400, detail={"code":"alias.reserved_name"})
+        if name in {".", ".."}:
             raise HTTPException(400, "Invalid Lightning address name")
         if privacy_mode_enabled() or not _lnurl_registration_configured():
             raise HTTPException(409, detail={"code": "receive.alias_https_required"})
@@ -10018,7 +11082,7 @@ async def public_index_page(request: StarletteRequest):
 <script src="/assets/i18n/landing.js?v={escape(APP_VERSION)}&amp;rev=8"></script>
 <script src="/assets/csrf-fetch.js"></script>
 <link rel="stylesheet" href="/assets/header-nav.css?v=2">
-<script defer src="/assets/header-nav.js?v=1"></script>
+<script defer src="/assets/header-nav.js?v=2"></script>
 <script>window.Bolt12I18n.use("landing");</script>
 
   <meta charset="UTF-8" />
@@ -10476,6 +11540,8 @@ def _revoke_ui_sessions(password_hash: str, *, matching: bool) -> None:
             for token, meta in list(sessions.items()):
                 if (meta.get("password_hash") == password_hash) == matching:
                     sessions.pop(token, None)
+                    if sessions is PAY_SESSIONS:
+                        _nip39_central_invalidate_pay(token)
 
 
 def _remove_ui_session(sessions: dict[str, dict], token: str | None) -> None:
@@ -10483,6 +11549,7 @@ def _remove_ui_session(sessions: dict[str, dict], token: str | None) -> None:
         with _UI_SESSION_LOCK:
             sessions.pop(token, None)
             if sessions is PAY_SESSIONS:
+                _nip39_central_invalidate_pay(token)
                 for child, meta in list(NWC_SESSIONS.items()):
                     if meta.get("pay_session_token") == token:
                         NWC_SESSIONS.pop(child, None)
@@ -12443,6 +13510,202 @@ def _normalize_nostr_private_key(raw: str) -> str:
     return ""
 
 
+_NOTIFICATION_FIELD = "nostr_notification_signer"
+_notification_jobs = {}
+
+
+def _notification_profile():
+    raw = _load_secret_store_raw()
+    if _NOTIFICATION_FIELD + "_encrypted" not in raw:
+        return {"mode": "legacy", "revision": "legacy"}
+    if NOSTR_SECRET_STORE_KEY is None:
+        raise ValueError("Locked")
+    return json.loads(_logical_secrets_from_raw(raw, NOSTR_SECRET_STORE_KEY)[_NOTIFICATION_FIELD])
+
+
+def _notification_identity(profile):
+    mode = profile["mode"]
+    if mode == "remote":
+        return profile["pubkey"], ""
+    if mode == "legacy":
+        key = _notification_signing_privkey_hex()
+    elif mode == "app":
+        key = _get_secret("NOSTR_SERVER_PRIVKEY", "nostr_server_privkey", default="")
+    elif mode == "personal":
+        key = _get_secret("NOSTR_NOTIFY_NSEC", "nostr_notify_nsec", default="")
+    else:
+        return "", ""
+    key = _normalize_nostr_private_key(key) if key else ""
+    pub = _derive_pubkey_from_privkey_hex(key) if key else ""
+    if profile.get("pubkey", pub) != pub:
+        return "", ""
+    return pub, key
+
+
+def _notification_view():
+    profile = _notification_profile()
+    pub, _ = _notification_identity(profile)
+    options = {name: _notification_identity({"mode":name})[0] for name in ("app","personal")}
+    mode = profile["mode"]
+    if mode == "legacy":
+        mode = "personal" if options["personal"] else "app" if pub else "off"
+    return {"mode": mode if pub else "off", "pubkey": pub, "options": options, "revision": profile["revision"],
+            "npub": _hex_pubkey_to_npub(pub) if pub else ""}
+
+
+class NotificationSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mode: Literal["remote", "personal", "app", "off", "test"]
+    revision: str = Field(max_length=64)
+    pubkey: str = Field(max_length=64)
+    connection: str = Field(default="", max_length=64, repr=False)
+    confirmed: StrictBool
+
+
+@app.post("/api/admin/notification-signer/status")
+async def notification_status(request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    try:
+        return JSONResponse(_notification_view(), headers=_no_store_headers())
+    except Exception:
+        _nip39_error("signer_unavailable",503)
+
+
+_notification_probe_lock = asyncio.Lock()
+
+
+@app.post("/api/admin/notification-signer/select")
+async def notification_select(payload: NotificationSelection, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    if not payload.confirmed or not _nip39_secret_transport(request):
+        _nip39_error("signer_https",403)
+    candidate = {"mode":payload.mode,"revision":secrets.token_hex(32)}
+    record = None
+
+    def check(_signing=False):
+        require_pay_auth(request)
+        _assert_no_pending_privacy_cleanup()
+        if NOSTR_SECRET_STORE_KEY is None or _notification_profile()["revision"] != payload.revision:
+            _nip39_error("stale")
+        if payload.mode in ("remote","test") and zap_notifications.private_mode(load_config()):
+            _nip39_error("private_mode")
+        if record and record is not _nip39_central_current(request, True):
+            _nip39_error("signer_expired")
+        pub, _ = _notification_identity(candidate)
+        if pub != payload.pubkey or (not pub and payload.mode != "off"):
+            _nip39_error("signer_mismatch")
+
+    if payload.mode == "remote":
+        record = _nip39_central_current(request, True)
+        if not record or record["state"] != "connected" or record["id"] != payload.connection:
+            _nip39_error("signer_expired")
+        remote = record["remote"]
+        session = remote["session"]
+        candidate.update(pubkey=remote["pubkey"], remote=session.remote,
+                         client=session.private.secret.hex(), relay=remote["relay"])
+    elif payload.mode == "test":
+        candidate = _notification_profile()
+        if candidate["mode"] != "remote":
+            _nip39_error("signer_invalid")
+    check()
+    if candidate["mode"] == "remote":
+        if _notification_probe_lock.locked():
+            _nip39_error("busy",429)
+        async with _notification_probe_lock:
+            # Explicitly approved capability check. No real recipient and no publication.
+            target = coincurve.PrivateKey().public_key_xonly.format().hex()
+            try:
+                await nip46_signer.notification_event(candidate, target, "BOLT12 Pay capability check", check)
+            except nip46_signer.SignerError as exc:
+                _nip39_error(str(exc))
+            check()
+            if payload.mode == "test":
+                return JSONResponse(_notification_view(), headers=_no_store_headers())
+    async with NOSTR_SECRET_STORE_LOCK:
+        check()
+        if payload.mode in ("personal","app"):
+            candidate["pubkey"] = payload.pubkey
+        raw = _load_secret_store_raw()
+        if not isinstance(raw.get("_encryption"), dict):
+            _nip39_error("signer_unavailable",503)
+        _logical_secrets_from_raw(raw, NOSTR_SECRET_STORE_KEY)
+        raw[_NOTIFICATION_FIELD+"_encrypted"] = _encrypt_nostr_secret(
+            json.dumps(candidate), NOSTR_SECRET_STORE_KEY, _NOTIFICATION_FIELD)
+        _write_secret_store_raw(raw)
+        # Also invalidate other outstanding notification pairings. A stale
+        # proposal must not become eligible after a change in a different tab.
+        for slot in list(_nip39_central):
+            if slot.startswith("notification:"):
+                _nip39_central_drop(slot)
+        for task in list(_notification_jobs.values()):
+            task.cancel()
+    try:
+        refreshed = await _refresh_nostr_identity_access()
+    except Exception:
+        refreshed = False
+    return JSONResponse({**_notification_view(),"access_refreshed":bool(refreshed)}, headers=_no_store_headers())
+
+
+def _notification_allowed(item, profile, cfg):
+    if item.get("notification_revision", "legacy") != profile["revision"]:
+        return False
+    if profile["mode"] == "legacy":
+        return True
+    planned = item.get("notification_delivery") or {}
+    if planned.get("epoch") and planned["epoch"] != zap_notifications.policy(cfg).get("epoch"):
+        return False
+    recipients = zap_notifications.recipient_map(cfg, NOSTR_NAME_MAP)
+    return (profile["mode"] != "off" and not zap_notifications.private_mode(cfg)
+            and zap_notifications.recipient_matches(item, recipients)
+            and (zap_notifications.eligible_for_local(item, cfg, recipients)
+                 or zap_notifications.external_allowed(item, zap_notifications.policy(cfg))))
+
+
+async def _prepare_remote_dm(payment_hash, item):
+    # Independently scheduled after the normal worker's durable merge.
+    expected = copy.deepcopy(item)
+
+    def commit(**fields):
+        updated = {**expected, **fields}
+        if not _merge_pending_zap_updates({payment_hash:updated}, {payment_hash:expected}):
+            raise ValueError("Stale notification")
+        expected.update(fields)
+
+    def authorize(signing):
+        _assert_no_pending_privacy_cleanup()
+        cfg = load_config()
+        if (cfg.get("pending_zaps",{}).get(payment_hash) != expected or
+                not _notification_allowed(expected, _notification_profile(), cfg)):
+            raise ValueError("Revoked notification")
+        if signing:
+            # A crash or lost response from this point must not trigger a new signature.
+            commit(dm_sign_pending=True)
+
+    try:
+        profile = _notification_profile()
+        if (item.get("dm_event") or item.get("dm_sign_pending") or item.get("dm_attempts",0) >= 5
+                or profile["mode"] != "remote" or profile["revision"] != item["notification_revision"]):
+            return
+        authorize(False)
+        commit(dm_attempts=item.get("dm_attempts",0)+1)
+        event = await nip46_signer.notification_event(
+            profile, item["recipient_pubkey_hex"], _build_zap_dm_message(item), authorize)
+        authorize(False)
+        commit(dm_event=event, dm_sign_pending=False, dm_prepare=False)
+        NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.pop(payment_hash,None)
+        NOSTR_ZAP_WAKE_EVENT.set()
+    except Exception:
+        # Keep the delay relative to failure, even if the signer was slow.
+        # No remote error text, keys, link or message enters the queue or log.
+        NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC[payment_hash] = time.monotonic() + min(
+            300, 10 * 2 ** min(5, expected.get("dm_attempts",1)-1))
+    finally:
+        _notification_jobs.pop(payment_hash,None)
+
+
 def _notification_signing_privkey_hex() -> str:
     notify_nsec = str(
         _get_secret("NOSTR_NOTIFY_NSEC", "nostr_notify_nsec", default="")
@@ -12613,7 +13876,7 @@ async def _publish_nostr_event_to_relay(relay_url, event):
     notice = ""
 
     try:
-        if event.get("kind") == 9735:
+        if event.get("kind") in (9735, nip39.KIND):
             connection = await connect_public_zap_relay(
                 relay_url,
                 open_timeout=NOSTR_RELAY_OPEN_TIMEOUT,
@@ -13996,8 +15259,7 @@ def _own_zap_notification_view():
         cfg = load_config()
         if zap_notifications.policy(cfg)["mode"] not in zap_notifications.LOCAL_MODES or zap_notifications.private_mode(cfg):
             return None
-        key = _notification_signing_privkey_hex()
-        signer = coincurve.PrivateKey(bytes.fromhex(key)).public_key_xonly.format().hex() if key else ""
+        signer, _ = _notification_identity(_notification_profile())
         return zap_notifications.projection(cfg, signer, NOSTR_NAME_MAP)
     except (OSError, ValueError, TypeError, RuntimeError):
         return None
@@ -14254,7 +15516,24 @@ async def _deliver_zap_notification(item, invoice, checkpoint):
     dm = item.get("dm_event")
     dirty = False
     recipient = item["recipient_pubkey_hex"]
-    key = _notification_signing_privkey_hex() if local or not dm else ""
+    profile = _notification_profile()
+    if not _notification_allowed(item, profile, cfg):
+        item.update(notification_skipped=True, dm_error="Signer authorization changed", dm_prepare=False)
+        return
+    signer, key = _notification_identity(profile)
+    if profile["mode"] != "legacy" and (not signer or
+            (dm and not zap_notifications.event_matches(dm, recipient, signer))):
+        item.update(notification_skipped=True, dm_error="Signer unavailable or changed", dm_prepare=False)
+        return
+    if not dm and profile["mode"] == "remote":
+        if item.get("dm_sign_pending") or item.get("dm_attempts",0) >= 5:
+            item.update(notification_skipped=True, dm_error="Remote signing unconfirmed", dm_prepare=False)
+            return
+        if not zap_notifications.verified_settlement(item, invoice):
+            raise ValueError("Unverified notification")
+        item.pop("dm_error", None)
+        item["dm_prepare"] = True
+        return
     if not dm:
         if not key:
             raise ValueError("Notification signer unavailable")
@@ -14263,7 +15542,6 @@ async def _deliver_zap_notification(item, invoice, checkpoint):
         dirty = True
 
     if local and not item.get("dm_local_staged"):
-        signer = coincurve.PrivateKey(bytes.fromhex(key)).public_key_xonly.format().hex() if key else ""
         if zap_notifications.event_matches(dm, recipient, signer) and zap_notifications.verified_settlement(item, invoice):
             item["dm_local_staged"] = True
             dirty = True
@@ -14294,6 +15572,7 @@ async def _deliver_zap_notification(item, invoice, checkpoint):
 
 
 async def _process_pending_zaps_once():
+    remote_ready = set()
     pending = _maintain_pending_zaps(_get_pending_zaps())
     for payment_hash in list(NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC):
         if payment_hash not in pending or _zap_is_terminal(pending[payment_hash]):
@@ -14309,7 +15588,7 @@ async def _process_pending_zaps_once():
     for payment_hash, original_item in ordered:
         if processed >= _ZAP_WORKER_MAX_ITEMS or time.monotonic() >= deadline:
             break
-        if not isinstance(original_item, dict) or _zap_is_terminal(original_item):
+        if payment_hash in _notification_jobs or not isinstance(original_item, dict) or _zap_is_terminal(original_item):
             continue
         if (original_item.get('backend_id', lightning_backends.LND_ID) == lightning_backends.LND_ID
                 and not lightning_backends.lnd_enabled(load_config())):
@@ -14335,6 +15614,8 @@ async def _process_pending_zaps_once():
                 )
                 continue
 
+            if item.get("dm_prepare") and not item.get("dm_error"):
+                remote_ready.add(payment_hash)
             if _zap_is_terminal(item):
                 NOSTR_ZAP_NEXT_ATTEMPT_MONOTONIC.pop(payment_hash, None)
             else:
@@ -14361,6 +15642,15 @@ async def _process_pending_zaps_once():
             )
 
     _merge_pending_zap_updates(updates, originals)
+    for digest, queued in updates.items():
+        if (digest in remote_ready and not queued.get("notification_skipped")
+                and not queued.get("dm_event") and digest not in _notification_jobs
+                and len(_notification_jobs) < 3):
+            task = asyncio.create_task(_prepare_remote_dm(digest, queued))
+            _notification_jobs[digest] = task
+            # A task cancelled before its coroutine starts never runs finally.
+            task.add_done_callback(lambda done, key=digest: _notification_jobs.pop(key,None)
+                                   if _notification_jobs.get(key) is done else None)
     if any(update.get("local_receipt_verified") or update.get("dm_local_staged") for update in updates.values()):
         if (relay := getattr(app.state, "local_nwc_relay", None)) and relay.enabled and relay.receipt_url():
             await relay.refresh_access()
@@ -16672,6 +17962,59 @@ async def api_admin_nostr_notify_key(request: StarletteRequest):
         "server_signer_created": server_signer_created,
         "status": _get_nostr_admin_status(),
     }
+
+
+def _notify_key_removal_availability(configured):
+    if str(os.getenv("NOSTR_NOTIFY_NSEC") or "").strip():
+        return "environment"
+    if NOSTR_SECRET_STORE_KEY is None:
+        return "locked"
+    if load_config().get("nostr_notify_nsec"):
+        return "legacy"
+    return "available" if configured else "missing"
+
+
+class NotifyKeyRemoval(setup_config.SetupInput):
+    confirmed: StrictBool
+    pubkey: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/admin/nostr-notify-key/remove")
+async def api_admin_nostr_notify_key_remove(payload: NotifyKeyRemoval, request: StarletteRequest):
+    require_pay_auth(request)
+    _require_csrf(request)
+    _assert_no_pending_privacy_cleanup()
+    if not payload.confirmed:
+        raise HTTPException(422, detail={"code":"notification_key.confirm_required"})
+    async with NOSTR_SECRET_STORE_LOCK:
+        require_pay_auth(request)
+        _assert_no_pending_privacy_cleanup()
+        availability = _notify_key_removal_availability(True)
+        if availability != "available":
+            raise HTTPException(409,detail={"code":"notification_key."+availability},headers=_no_store_headers())
+        try:
+            raw = _load_secret_store_raw()
+            key = NOSTR_SECRET_STORE_KEY
+            # Strict verification; never reconstruct the store from a
+            # fail-open logical projection. Leave all other byte values intact.
+            logical = _logical_secrets_from_raw(raw, key)
+            if raw.get("nostr_notify_nsec"):
+                raise HTTPException(409,detail={"code":"notification_key.legacy"})
+            current = logical.get("nostr_notify_nsec")
+            if not current or _derive_pubkey_from_privkey_hex(_normalize_nostr_private_key(current)) != payload.pubkey:
+                raise HTTPException(409,detail={"code":"notification_key.changed"})
+            raw.pop("nostr_notify_nsec_encrypted")
+            _write_secret_store_raw(raw)
+        except (NostrSecretStoreKeyError, OSError, ValueError, KeyError):
+            raise HTTPException(503,detail={"code":"notification_key.failed"},headers=_no_store_headers()) from None
+    # The existing fallback to the app notification signer and access policy
+    # remains unchanged. Never roll back or re-save another private key.
+    try:
+        refreshed = await _refresh_nostr_identity_access()
+    except Exception:
+        refreshed = False
+    return JSONResponse({"ok":True,"access_refreshed":bool(refreshed),
+        "status":_get_nostr_admin_status()},headers=_no_store_headers())
 
 
 @app.post("/api/admin/nostr-server-key/generate")

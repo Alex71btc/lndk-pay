@@ -39,7 +39,7 @@ tags.forEach(element);
 const byId = id => elements.find(el => el.attrs.id === id);
 const ready = [];
 const document = {
-  documentElement: element(), readyState: "loading", getElementById: byId,
+  cookie:"", documentElement: element(), readyState: "loading", getElementById: byId,
   querySelector() { return null; },
   querySelectorAll(selector) {
     const attr = selector.match(/^\[(data-[\w-]+)\]$/);
@@ -67,7 +67,7 @@ const tab = vm.createContext({
 tab.window = tab;
 for (const js of scripts) vm.runInContext(js, tab);
 ready[0](); // Apply static translations through the shared DOMContentLoaded listener.
-assert.deepEqual(requests, ["/api/setup/config"]);
+assert.deepEqual(requests, ["/api/setup/config","/api/admin/nip39/connection/status?offer=1"]);
 const target = "alice@example.test";
 byId("payOfferInput").value = target;
 byId("payAmountInput").value = "123";
@@ -87,7 +87,7 @@ for (const code of ["en", "de", "es", "fr", "pl"]) {
   assert.equal(byId("payAmountInput").value, "123");
   assert.equal(byId("payerNoteInput").value, "keep <private> & exact");
   assert.equal(byId("txHistoryList").children.at(-1).textContent, tab.__t("history.no_transactions"));
-  assert.deepEqual(requests, ["/api/setup/config"], "Language selection performed a network request");
+  assert.deepEqual(requests, ["/api/setup/config","/api/admin/nip39/connection/status?offer=1"], "Language selection performed a network request");
   const amountError = tab.errorToMessage({detail: 'ERROR (INVALID_AMOUNT): Invalid amount: 21000 is less than offer amount 23000'});
   assert.equal(amountError, tab.__t('payment_error.offer_amount_too_low', {
     amount: tab.formatSats(21), minimum: tab.formatSats(23),

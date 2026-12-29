@@ -65,7 +65,7 @@ class PublicPageI18nTests(unittest.IsolatedAsyncioTestCase):
             expected[1] += "&rev=8"
             expected.extend([
                 "/assets/csrf-fetch.js",
-                "/assets/header-nav.js?v=1",
+                "/assets/header-nav.js?v=2",
             ])
         elif 'class="statusBar"' in html:
             expected[1] += "&rev=2"

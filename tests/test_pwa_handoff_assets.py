@@ -84,9 +84,9 @@ vm.runInNewContext(SOURCE, context);
   await activation;
   assert.deepEqual(deleted, ['bolt12-pay-v2']);
   assert.equal(claimed, true);
-  for (const request of ['/pay', '/assets/shared-tools.js?rev=19',
+  for (const request of ['/pay', '/assets/i18n/console.js?v=0.4.5&rev=45', '/assets/nostr-connection.css?rev=2', '/assets/zap-activation.js?rev=15', '/assets/shared-tools.js?rev=27', '/assets/nostr-publication.js?rev=8', '/assets/nostr-connection.js?rev=4', '/assets/notification-signer.js?rev=2',
                          '/assets/shared-tool-cards.css?v=wp69-offer-icons&rev=1',
-                         '/assets/i18n/pay.js?v=0.4.5&rev=99', '/assets/wallet.js?v=63']) {
+                         '/assets/i18n/pay.js?v=0.4.5&rev=109', '/assets/wallet.js?v=63']) {
     let response;
     listeners.fetch({request, respondWith(promise) { response = promise; }});
     assert.equal(await response, `network:${request}`);
@@ -135,6 +135,12 @@ vm.runInNewContext(SOURCE, context);
 
         required = {
             "/assets/shared-tools.js": {ADMIN / "index.html", PUBLIC / "index.html"},
+            "/assets/nostr-publication.js": {PUBLIC / "index.html", ADMIN / "index.html"},
+            "/assets/notification-signer.js": {PUBLIC / "index.html", ADMIN / "index.html"},
+            "/assets/nostr-connection.js": {PUBLIC / "index.html", ADMIN / "index.html"},
+            "/assets/nostr-connection.css": {PUBLIC / "index.html", ADMIN / "index.html"},
+            "/assets/i18n/console.js": {PUBLIC / "index.html"},
+            "/assets/zap-activation.js": {PUBLIC / "index.html"},
             "/assets/shared-tool-cards.css": {ADMIN / "index.html", PUBLIC / "index.html"},
             "/assets/i18n/pay.js": {ADMIN / "index.html", PUBLIC / "index.html", ADMIN / "relay.html"},
         }

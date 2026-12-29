@@ -32,7 +32,7 @@
     </script>
     <meta name="theme-color" content="#0f172a" />
     <script src="/assets/i18n/runtime.js?v=0.4.5&amp;rev=2"></script>
-    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=99"></script>
+    <script src="/assets/i18n/pay.js?v=0.4.5&amp;rev=109"></script>
     <script>window.Bolt12I18n.use("pay");</script>
     <link rel="manifest" href="/pay.webmanifest" />
     <script
@@ -64,7 +64,8 @@
     <script src="/assets/qr-dialog.js?rev=2"></script>
     <script src="/assets/relay-access.js?rev=3"></script>
     <script src="/assets/relay-diagnostics.js?rev=2"></script>
-    <script src="/assets/shared-tools.js?rev=19"></script>
+    <script src="/assets/nostr-publication.js?rev=8"></script>
+    <script src="/assets/shared-tools.js?rev=27"></script>
     <script src="/assets/shared-offer-tools.js?rev=5"></script>
     <script defer src="/assets/dnssec-notice.js?rev=1"></script>
     <title data-i18n="title.app_wallet">Wallet Manager</title>
@@ -1367,10 +1368,39 @@
 
 <link rel="stylesheet" href="/assets/header-nav.css?v=1">
 <link rel="stylesheet" href="/assets/shared-tool-cards.css?v=wp69-offer-icons&amp;rev=1">
-<script defer src="/assets/header-nav.js?v=1"></script>
+<script defer src="/assets/header-nav.js?v=2"></script>
   <link rel="stylesheet" href="/assets/buttons.css?rev=2">
   <link rel="stylesheet" href="/assets/manager-header.css?v=wp5a3-icons2&amp;rev=4">
   <link rel="stylesheet" href="/assets/relay-diagnostics.css?rev=1">
+<style>
+    #nip39ConfirmDialog { color:var(--text,#e2e8f0); background:var(--card,#111827);
+      border:1px solid var(--border,#334155); border-radius:16px; padding:20px;
+      position:fixed; inset:12px; margin:auto; width:min(440px,calc(100vw - 24px));
+      height:fit-content; max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px);
+      box-sizing:border-box; overflow:auto; overscroll-behavior:contain; }
+    #nip39ConfirmDialog::backdrop { background:rgba(0,0,0,.68); }
+    #nip39ConfirmText { white-space:pre-wrap; overflow-wrap:anywhere; }
+    #nip39ConfirmDialog .nip39ConfirmControls { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; }
+    #nip39ConfirmDialog button { white-space:normal; max-width:100%; overflow-wrap:anywhere; }
+    #nip39ConfirmAccept { background:#67e8f9; color:#0b1220; border-color:#67e8f9; }
+    #nip39RelayInput, #nostrPublishRelayInput { color-scheme:dark; background:#0c1826;
+      color:#e2e8f0; border:1px solid var(--border,#334155); border-radius:8px;
+      font:inherit; width:100%; box-sizing:border-box; resize:vertical; padding:8px; }
+</style>
+<script defer src="/assets/notification-signer.js?rev=2"></script>
+<style>
+    #dmSignerPanel{border:1px solid #28485b;border-radius:14px;padding:14px;background:#0d1926;color:#e3f5ff;color-scheme:dark}
+    #dmSignerPanel select,#dmSignerPanel input{display:block;width:100%;min-width:0;box-sizing:border-box;background:#101f2e;color:#e3f5ff;border:1px solid #385970;border-radius:10px;padding:10px;margin:6px 0 10px}
+    #dmSignerPanel label{display:block;margin-top:8px}
+    #dmSignerPanel button{max-width:100%;min-height:44px;white-space:normal;height:auto}
+    #dmSignerPanel .row{display:flex;gap:8px}
+    #dmSignerApply{background:#75edff;color:#062131}
+    #dmSignerPanel :is(button,input,select,a):focus-visible{outline:2px solid #72ebff;outline-offset:3px}
+    #zapNotificationsSection a{color:#77efff}
+    #dmSignerPanel [hidden]{display:none!important}
+  </style>
+<link rel="stylesheet" href="/assets/nostr-connection.css?rev=2">
+<script src="/assets/nostr-connection.js?rev=4"></script>
 </head>
   <body>
 
@@ -1383,12 +1413,27 @@
       <div class="titleBlock">
         <div class="pageHeaderTools" data-header-nav>
           <div class="pill">BOLT12 Pay Server</div>
+    <div class="ncHeaderActions">
+    <div id="nostrConnectBar" data-i18n-scope="pay">
+      <button type="button" id="nostrConnectOpen" aria-expanded="false" aria-controls="nostrConnectMenu">
+        <span id="nostrConnectIcon"><i class="ncOstrich" aria-hidden="true"></i></span><span id="nostrConnectAvatar" hidden></span>
+        <span><span id="nostrConnectName" data-i18n="nostr_connect.sign_in"></span><small id="nostrConnectMethod" hidden></small></span>
+        <span id="nostrConnectArrow" aria-hidden="true">⌄</span>
+      </button>
+      <div id="nostrConnectMenu" hidden>
+        <p class="hint" data-i18n="dm_signer.scope"></p>
+        <span id="nostrConnectIdentity" class="mono" hidden></span>
+        <button type="button" id="nostrConnectChange" data-i18n="nostr_connect.change"></button>
+        <button type="button" id="nostrConnectDisconnect" data-i18n="nostr_connect.disconnect" hidden></button>
+      </div>
+    </div>
           <div class="langSwitch">
           <button class="secondary headerIconAction" id="headerNavToggle" type="button" aria-expanded="false" aria-controls="headerNavPanel" data-i18n-title="nav.menu" data-i18n-aria-label="nav.menu" title="Navigation" aria-label="Navigation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
           <button class="secondary headerIconAction" id="qrActionsBtn" type="button" aria-haspopup="dialog" aria-label="QR" title="QR"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><path d="M15 15h3v3h3v3h-6v-3M21 12v1M12 12h1M12 21h1"/></svg></button>
           <button class="secondary headerIconAction headerLogout" id="logoutBtn" type="button" data-i18n-title="nav.logout" data-i18n-aria-label="nav.logout" title="Logout" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17l5-5-5-5M15 12H3M13 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg></button>
           <select data-i18n-language data-i18n-aria-label="nav.language" aria-label="Language"></select>
           </div>
+    </div>
           <nav id="headerNavPanel" class="headerNavPanel" data-i18n-aria-label="nav.menu" aria-label="Navigation" hidden>
             <a href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span data-i18n="nav.home"></span></a>
             <a href="/app"><img src="/assets/icons/lightning-address.svg?rev=2" alt="" aria-hidden="true"><span data-i18n="nav.console"></span></a>
@@ -2170,6 +2215,13 @@
         </span>
       </span>
      </summary>
+        <button type="button" class="ncContext" data-nostr-context>
+          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5M3 12h12m-5-5 5 5-5 5"/>
+          </svg>
+          <span data-i18n="nostr_connect.sign_in"></span>
+        </button>
 
         <label class="label" for="identityAliasInput"
           ><span data-i18n="label.identity_alias"
@@ -2197,6 +2249,8 @@
           data-i18n-placeholder="ph.nostr_pubkey"
           placeholder="hex... oder npub1..."
         />
+          <button type="button" class="secondary" id="useSessionPubkey" data-i18n-scope="pay" data-i18n="nostr_connect.use_connected"></button>
+          <div class="hint" id="sessionPubkeyHint" role="status" style="overflow-wrap:anywhere"></div>
 
         <label class="label" for="identityRelaysInput" style="margin-top: 14px"
           ><span data-i18n="label.relays"
@@ -2262,6 +2316,59 @@
           placeholder="Hier erscheint die Identity-Konfiguration..."
           data-i18n-title="hint.tap_copy" title="Zum Kopieren antippen"
         ></textarea>
+        <details id="nip39Section" style="margin-top:14px">
+          <summary class="label" style="cursor:pointer;color:#67e8f9" data-i18n="nip39.title">Expert settings – external identities</summary>
+          <div class="hint" data-i18n="nip39.scope_hint"></div>
+          <div class="row">
+            <button type="button" class="secondary" id="nip39Load" data-i18n="nip39.load"></button>
+          </div>
+          <div id="nip39Result" role="status" aria-live="polite" style="overflow-wrap:anywhere"></div>
+          <div id="nip39View" hidden>
+            <div class="hint" id="nip39Profile" style="overflow-wrap:anywhere"></div>
+            <details id="nip39RelayDetails">
+              <summary class="label" id="nip39RelaySummary" data-i18n="nip39.relay_scope_label"></summary>
+              <div id="nip39Relays" class="mono" style="overflow-wrap:anywhere"></div>
+              <div id="nip39SignerDiagnostic" class="hint"></div>
+              <label for="nip39RelayInput" class="hint" data-i18n="nip39.relay_scope_edit"></label>
+              <textarea id="nip39RelayInput" rows="4" spellcheck="false" style="width:100%;box-sizing:border-box"></textarea>
+              <button id="nip39RelaySave" type="button" class="secondary" data-i18n="nip39.relay_scope_save"></button>
+            </details>
+            <div class="hint" data-i18n="nip39.unverified_hint"></div>
+            <div class="hint" id="nip39State"></div>
+            <div id="nip39Claims"></div>
+            <details id="nip39Legacy" hidden>
+              <summary class="label" data-i18n="nip39.legacy"></summary>
+              <div class="hint" data-i18n="nip39.legacy_hint"></div>
+              <div id="nip39LegacyClaims"></div>
+            </details>
+            <label class="label" for="nip39ProofText" data-i18n="nip39.verification_text"></label>
+            <textarea id="nip39ProofText" readonly rows="3" class="mono" style="min-height:0"></textarea>
+            <div class="row">
+              <button type="button" class="secondary" id="nip39Copy" data-i18n="nip39.copy"></button>
+            </div>
+            <fieldset id="nip39Editor" hidden style="border:0;padding:0;margin:0;min-width:0">
+              <label class="label" for="nip39Platform" data-i18n="nip39.platform"></label>
+              <select id="nip39Platform">
+                <option value="" data-i18n="nip39.choose_platform"></option>
+                <option value="github">GitHub</option>
+                <option value="twitter">X / Twitter</option>
+                <option value="mastodon">Mastodon</option>
+                <option value="telegram">Telegram</option>
+                <option value="bluesky">Bluesky</option>
+                <option value="discord">Discord</option>
+              </select>
+              <label class="label" for="nip39Identity" data-i18n="nip39.identity"></label>
+              <input id="nip39Identity" maxlength="256" type="text" autocomplete="off" spellcheck="false">
+              <label class="label" for="nip39Proof" data-i18n="nip39.proof"></label>
+              <input id="nip39Proof" maxlength="1024" type="text" autocomplete="off" spellcheck="false">
+              <div id="nip39PlatformHint" class="hint"></div>
+              <div class="row">
+                <button type="button" id="nip39Publish" data-i18n="nip39.add"></button>
+                <button type="button" class="secondary" id="nip39Cancel" hidden data-i18n="nip39.cancel"></button>
+              </div>
+            </fieldset>
+          </div>
+        </details>
       </details>
       <!-- /wallet-tool:identity -->
 
@@ -2332,36 +2439,15 @@
           <span data-i18n="title.notification_keys">Zap-Benachrichtigungen</span>
         </span>
       </summary>
-
-        <p><a href="/relay" data-i18n="relay.shared_manage"></a></p>
-        <p class="hint" data-i18n="relay.notification_client_hint"></p>
-        <details>
-          <summary data-i18n="relay.notification_advanced"></summary>
-        <div class="hint" data-i18n="hint.notification_initialize">
-          Beim Initialisieren prüft und speichert BOLT12 Pay deinen
-          Notification-nsec. Falls noch kein interner App-Signierer existiert,
-          wird das benötigte Schlüsselpaar automatisch im Hintergrund erzeugt.
-          Der private Signer-nsec wird aus Sicherheitsgründen nie angezeigt.
-        </div>
-
-        <div
-          id="nostrSecretStoreStatus"
-          class="valueBox"
-          style="margin-top: 12px"
-          aria-live="polite"
-        >
-          …
-        </div>
-        <button
-          id="resetNostrSecretStoreBtn"
-          class="danger"
-          type="button"
-          style="margin-top: 10px"
-          hidden
-        >
-          <span data-i18n="btn.reset_nostr_keys">Verschlüsselte Nostr-Schlüssel zurücksetzen</span>
-        </button>
-
+        <div id="dmSignerPanel" style="overflow-wrap:anywhere;margin:16px 0">
+          <label class="label" for="dmSignerMode" data-i18n="dm_signer.title"></label>
+          <p id="dmSignerCurrent" class="hint"></p>
+          <select id="dmSignerMode">
+            <option value="app" data-i18n="dm_signer.app"></option>
+            <option value="personal" data-i18n="dm_signer.personal"></option>
+            <option value="remote" data-i18n="dm_signer.remote"></option>
+          </select>
+          <div id="dmSignerPersonal" hidden>
         <form method="dialog" id="nostrNotifyCredential" autocomplete="off">
         <label class="label" for="nostrNotifyNsecInput" style="margin-top: 18px"
           ><span data-i18n="label.notification_nsec"
@@ -2370,7 +2456,7 @@
         >
         <input
           id="nostrNotifyNsecInput"
-          type="text"
+          type="password"
           style="-webkit-text-security:disc"
           disabled
           data-i18n-placeholder="ph.notification_nsec"
@@ -2406,14 +2492,80 @@
           „Neuen Notification-nsec speichern“ wählen.
         </div>
 
+        <p id="nostrNotifyRemoveHint" class="hint" hidden></p>
         <div class="row" style="margin-top: 12px">
           <button id="saveNostrNotifyKeyBtn" type="button">
             <span
               id="initializeNostrNotificationsLabel"
-              data-i18n="btn.initialize_zap_notifications"
+              data-i18n="dm_signer.save_key"
               >Zap-Benachrichtigungen initialisieren</span
             >
           </button>
+
+        </div>
+        <div class="hint" style="margin-top: 12px" data-i18n="hint.notification_profile_match">
+          Verwende den nsec desselben Nostr-Profils, in dem du deine
+          Zap-fähige Lightning Address eingetragen hast. Der nach dem
+          Initialisieren angezeigte npub muss zur gespeicherten Identity passen.
+        </div>
+        <div class="hint" style="margin-top: 8px" data-i18n="hint.notification_nsec_security">
+          Dein nsec erlaubt die vollständige Kontrolle über deine
+          Nostr-Identität. Speichere ihn nur auf einem vertrauenswürdigen Node
+          und gib ihn niemals weiter.
+        </div>
+          </div>
+          <div id="dmSignerRemote" hidden>
+            <button type="button" class="secondary" id="dmSignerReplace" hidden data-i18n="dm_signer.replace"></button>
+            <div id="dmSignerSetup">
+            <p class="hint" data-i18n="dm_signer.notice"></p>
+            <p id="dmSignerSuggestion" class="hint"></p>
+            <label for="dmSignerRelay" data-i18n="nostr_connect.relay"></label>
+            <select id="dmSignerRelay"><option value="auto" data-i18n="dm_signer.auto"></option><option value="wss://relay.nsec.app">relay.nsec.app</option><option value="wss://relay.nip46.com">relay.nip46.com</option></select>
+            <button type="button" class="secondary" id="dmSignerStart" data-i18n="nostr_connect.qr_start"></button>
+            <div id="dmSignerOffer" hidden>
+              <img id="dmSignerQr" style="display:block;width:min(100%,310px);border-radius:0;margin:12px auto;background:white" alt="QR">
+              <a id="dmSignerLink" rel="noreferrer" data-i18n="nostr_connect.open_signer"></a> ·
+              <a id="dmSignerPrimal" rel="noreferrer" data-i18n="nostr_connect.open_primal"></a>
+            </div>
+            <label class="label" for="dmSignerInput" data-i18n="nostr_connect.bunker"></label>
+            <input id="dmSignerInput" type="password" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="bunker://…">
+            <button type="button" class="secondary" id="dmSignerBunker" data-i18n="nostr_connect.bunker_method"></button>
+            </div>
+          </div>
+          <div id="dmSignerSelected" class="hint"></div>
+          <p role="status" id="dmSignerState"></p>
+          <div class="row" style="flex-wrap:wrap">
+            <button type="button" id="dmSignerApply" disabled data-i18n="dm_signer.apply"></button>
+            <button type="button" id="dmSignerCancel" class="secondary" hidden data-i18n="dm_signer.cancel"></button>
+            <button type="button" id="dmSignerTest" class="secondary" hidden data-i18n="dm_signer.test"></button>
+            <button type="button" id="dmSignerDisconnect" class="secondary" hidden data-i18n="dm_signer.disconnect"></button>
+          </div>
+          <button id="removeNostrNotifyKeyBtn" type="button" class="danger" hidden
+            data-i18n="notification_key.remove"></button>
+        </div>
+        <p class="hint" data-i18n="relay.notification_client_hint"></p>
+        <p><a href="/relay" data-i18n="relay.shared_manage"></a></p>
+        <details>
+          <summary data-i18n="dm_signer.store"></summary>
+        <div
+          id="nostrSecretStoreStatus"
+          class="valueBox"
+          style="margin-top: 12px"
+          aria-live="polite"
+        >
+          …
+        </div>
+        <button
+          id="resetNostrSecretStoreBtn"
+          class="danger"
+          type="button"
+          style="margin-top: 10px"
+          hidden
+        >
+          <span data-i18n="btn.reset_nostr_keys">Verschlüsselte Nostr-Schlüssel zurücksetzen</span>
+        </button>
+
+        <div class="row">
           <button
             id="toggleNostrServerSignerBtn"
             class="secondary"
@@ -2475,16 +2627,6 @@
           </div>
         </div>
 
-        <div class="hint" style="margin-top: 12px" data-i18n="hint.notification_profile_match">
-          Verwende den nsec desselben Nostr-Profils, in dem du deine
-          Zap-fähige Lightning Address eingetragen hast. Der nach dem
-          Initialisieren angezeigte npub muss zur gespeicherten Identity passen.
-        </div>
-        <div class="hint" style="margin-top: 8px" data-i18n="hint.notification_nsec_security">
-          Dein nsec erlaubt die vollständige Kontrolle über deine
-          Nostr-Identität. Speichere ihn nur auf einem vertrauenswürdigen Node
-          und gib ihn niemals weiter.
-        </div>
         </details>
       </details>
       <!-- /wallet-tool:zap -->
@@ -9118,5 +9260,51 @@
       });
     </script>
 
-  </body>
+
+  <dialog id="nip39ConfirmDialog" aria-labelledby="nip39ConfirmTitle" aria-describedby="nip39ConfirmText">
+    <h2 id="nip39ConfirmTitle"></h2>
+    <p id="nip39ConfirmText"></p>
+    <div class="nip39ConfirmControls">
+      <button id="nip39ConfirmCancel" type="button" class="secondary" autofocus></button>
+      <button id="nip39ConfirmAccept" type="button"></button>
+    </div>
+  </dialog>
+  <dialog id="nostrConnectDialog" aria-labelledby="nostrConnectTitle" data-i18n-scope="pay">
+    <button id="nostrConnectClose" type="button" autofocus data-i18n-aria-label="btn.close" aria-label="Close">×</button>
+    <div class="ncLogo"><i class="ncOstrich" aria-hidden="true"></i></div>
+    <h2 class="managerHeading" id="nostrConnectTitle" data-i18n="nostr_connect.sign_in"></h2>
+    <p class="hint" data-i18n="nostr_connect.explain"></p>
+    <div class="nostrSignerActions">
+      <button id="nostrConnectBrowser" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v13H3z M9 21h6m-3-4v4M3 8h18"/></svg><span data-i18n="nostr_connect.browser"></span></button>
+      <button id="nostrConnectQrMethod" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h12v20H6z M10 18h4 M9 6h2v2H9z M14 6h1v2h-1z M9 11h2v2H9z M14 11v2h1"/></svg><span data-i18n="nostr_connect.phone"></span></button>
+      <button id="nostrConnectBunkerMethod" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14l4-4M9 8l3-3a5 5 0 0 1 7 7l-3 3M15 16l-3 3a5 5 0 0 1-7-7l3-3"/></svg><span data-i18n="nostr_connect.bunker"></span></button>
+    </div>
+    <p id="nostrConnectStatus" role="status" aria-live="polite"></p>
+    <div id="nostrConnectRelayPanel">
+      <label for="nostrConnectRelay" class="hint" data-i18n="nostr_connect.relay"></label>
+      <select id="nostrConnectRelay"><option value="auto" data-i18n="dm_signer.auto"></option><option value="wss://relay.nsec.app">relay.nsec.app</option><option value="wss://relay.nip46.com">relay.nip46.com</option></select>
+      <button type="button" id="nostrConnectQrStart" hidden class="secondary" data-i18n="nostr_connect.qr_start"></button>
+    </div>
+    <div id="nostrConnectBunkerPanel" hidden>
+      <label for="nostrConnectBunkerInput" class="hint" data-i18n="nip39.bunker_label"></label>
+      <input id="nostrConnectBunkerInput" type="password" maxlength="2048" autocomplete="off" spellcheck="false" autocapitalize="off">
+      <button id="nostrConnectBunkerSubmit" type="button" data-i18n="nip39.connect_signer"></button>
+    </div>
+    <div id="nostrConnectPairing" hidden>
+      <div class="ncClock"><progress id="nostrConnectProgress" max="300" value="300"></progress><time id="nostrConnectTime">05:00</time></div>
+      <img id="nostrConnectQr" width="300" height="300" alt="" data-i18n-alt="nostr_connect.qr_method">
+      <div class="managerQrDialogControls">
+        <a id="nostrConnectLink" class="btn secondary" rel="noreferrer" data-i18n="nostr_connect.open_signer"></a>
+        <a id="nostrConnectPrimalLink" class="btn secondary" rel="noreferrer" data-i18n="nostr_connect.open_primal"></a>
+        <button id="nostrConnectCopy" type="button" class="secondary" data-i18n="nostr_connect.copy"></button>
+      </div>
+      <p class="hint" data-i18n="nostr_connect.scan_hint"></p>
+    </div>
+
+
+  </dialog>
+<script>
+  const nostrConnection = Bolt12NostrConnection.connect({getCookie, t:(key,values)=>window.Bolt12I18n.t(key,values,"pay")});
+</script>
+</body>
 </html>

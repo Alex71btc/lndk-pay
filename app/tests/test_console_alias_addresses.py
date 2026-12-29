@@ -27,6 +27,7 @@ const setLabel=(element,key,params)=>{element.key=key;element.params=params;};
 const setValueOrLabel=(element,value)=>{element.textContent=value;};
 const shortenMiddle=x=>x;
 const getCookie=()=> 'csrf-fixture';
+const nostrPublication={bind(button,address,badges){assert(badges);button.boundAddress=address;}};
 const aliasPublicUrl=name=>'https://startos.example.com/alias/'+name;
 const copyAliasAddress=address=>copied.push(address);
 const showAliasAddressQr=(name,address,protocol='lnurl_address')=>qr.push([address,protocol]);
@@ -35,7 +36,7 @@ const renderWalletBadge=(element,wallet)=>{element.wallet=wallet;};
 renderAliasList([{name:'alice',address:'alice@startos.example.com',
   bip353_address:'alice@example.com',lnurl_address:'alice@startos.example.com',
   backend_id:'lnd-default',
-  identity_status:{associated:true,nip05_configured:true,zap:'off'},published:true,publication_state:'published',dns_mode:'cloudflare',dns_name:'alice.user._bitcoin-payment.example.com',description:'Combined'},
+  identity_status:{associated:true,nip05_configured:true,nostr_published:true,zap:'off'},published:true,publication_state:'published',dns_mode:'cloudflare',dns_name:'alice.user._bitcoin-payment.example.com',description:'Combined'},
  {name:'bob',address:'bob@startos.example.com',bip353_address:null,
   lnurl_address:'bob@startos.example.com',backend_id:'phoenixd-example',identity_status:{associated:true,nip05_configured:false,zap:'on'},published:false,description:'<img src=x onerror=alert(1)>'},
  {name:'shared',bip353_address:'shared@example.com',lnurl_address:'shared@example.com',published:true,publication_state:'prepared',dns_mode:'none',last_offer:'lno1abc',expected_dns_name:'shared.user._bitcoin-payment.example.com',dns_txt_name:'shared.user._bitcoin-payment.example.com',dns_txt_content:'bitcoin:?lno=lno1abc'},
@@ -55,8 +56,8 @@ assert.equal(shared.querySelector('.aliasStatus').key,'list.bip353_prepared');
 assert.equal(shared.querySelector('.aliasStatus').dataset.tone,'warning');
 assert.equal(shared.querySelector('.aliasLnurlStatus').key,'manager.dot_lnurl');
 assert.equal(shared.querySelector('.aliasLnurlStatus').dataset.tone,'positive');
-assert.deepEqual(combined.querySelector('.aliasIdentityStates').children.map(x=>x.dataset.i18nTitle), ['manager.status_identity','manager.status_nip05','zap.activation.state_off']);
-assert.deepEqual(standalone.querySelector('.aliasIdentityStates').children.map(x=>x.dataset.i18nTitle), ['manager.status_identity','manager.status_nip05_off','zap.activation.state_on']);
+assert.deepEqual(combined.querySelector('.aliasIdentityStates').children.map(x=>x.dataset.i18nTitle), ['manager.status_identity','manager.status_nip05','zap.activation.state_off','manager.nostr_yes']);
+assert.deepEqual(standalone.querySelector('.aliasIdentityStates').children.map(x=>x.dataset.i18nTitle), ['manager.status_identity','manager.status_nip05_off','zap.activation.state_on','manager.nostr_unknown']);
 assert.equal(combined.querySelector('.aliasIdentityStates').children[1].dataset.tone, 'positive');
 assert.equal(paused.querySelector('[data-row="bip353"]').hidden,true);
 assert.equal(paused.querySelector('.aliasStatus').key,'list.bip353_published');

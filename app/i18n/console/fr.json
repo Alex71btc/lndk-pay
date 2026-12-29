@@ -728,5 +728,8 @@
   "bip353.public.error": "DNS public invérifiable ({detail})",
   "bip353.public.last_verified": "Dernière vérification publique du DNS réussie : {date}. Elle ne garantit pas la disponibilité actuelle.",
   "bip353.public.unknown_owner": "TXT valide avec DNSSEC ; propriété locale de l’offre non confirmée.",
-  "bip353.public.no_address": "Aucune adresse BIP353 standard à vérifier."
+  "bip353.public.no_address": "Aucune adresse BIP353 standard à vérifier.",
+  "manager.dot_nostr": "Nostr",
+  "manager.nostr_yes": "Publié sur Nostr (dernière confirmation)",
+  "manager.nostr_unknown": "Publication sur Nostr non confirmée"
 }

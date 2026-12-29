@@ -5,6 +5,7 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -636,14 +637,14 @@ class RemoveIdentityTransactionTests(unittest.IsolatedAsyncioTestCase):
         original = self.file.read_bytes()
         cfg["identity_map"]["tip"]["zap_enabled"] = False
         self.assertEqual(owner._manager_identity_status(cfg, "tip", ""), {
-            "associated": True, "nip05_configured": True, "zap": "off"})
+            "nostr_published": False, "associated": True, "nip05_configured": True, "zap": "off"})
         cfg["identity_map"]["tip"]["zap_enabled"] = True
         cfg["identity_map"]["tip"]["nip05_enabled"] = False
         self.assertEqual(owner._manager_identity_status(cfg, "tip", SIGNER), {
-            "associated": True, "nip05_configured": False, "zap": "on"})
+            "nostr_published": False, "associated": True, "nip05_configured": False, "zap": "on"})
         self.assertEqual(owner._manager_identity_status(cfg, "tip", "")["zap"], "waiting")
         self.assertEqual(owner._manager_identity_status(cfg, "unknown", SIGNER), {
-            "associated": False, "nip05_configured": False, "zap": "off"})
+            "nostr_published": False, "associated": False, "nip05_configured": False, "zap": "off"})
         self.assertEqual(self.file.read_bytes(), original)
 
     def payload(self, alias):
@@ -855,6 +856,27 @@ class RemoveIdentityTransactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.nwc_file.read_bytes(), b"synthetic NWC identity URI permissions budget")
         self.assertEqual(self.history_file.read_bytes(), b"synthetic payment history")
         await self.refused(self.payload("legacy"), "remove_unavailable")
+
+    async def test_nip39_evidence_retained_for_shared_pubkey_and_removed_with_last_identity(self):
+        # Public signed evidence is per key, not per address or backend.
+        def signed(pubkey, secret):
+            return owner._sign_nostr_event_with_privkey({
+                "kind":10011, "created_at":int(time.time())-1, "content":"",
+                "tags":[["i","github:fixture","abcdef"]]}, secret)
+        first = signed(PROFILE,"31"*32)
+        other = signed(NEW_PROFILE,"32"*32)
+        self.assertEqual(first["pubkey"],PROFILE)
+        self.assertEqual(other["pubkey"],NEW_PROFILE)
+        records = {PROFILE:{"head":first,"head_confirmed":True},
+                   NEW_PROFILE:{"head":other,"head_confirmed":True}}
+        config.mutate_runtime_config(lambda raw: raw.update({owner.nip39.EVIDENCE_KEY:records}) or True)
+        with patch.object(owner,"_refresh_nostr_identity_access",AsyncMock(return_value=True)):
+            await owner._remove_zap_identity(self.payload("tip"))
+            self.assertEqual(config.load_config()[owner.nip39.EVIDENCE_KEY],records)
+            await owner._remove_zap_identity(self.payload("legacy"))
+        self.assertEqual(config.load_config()[owner.nip39.EVIDENCE_KEY],{NEW_PROFILE:records[NEW_PROFILE]})
+        self.assertEqual(self.nwc_file.read_bytes(),b"synthetic NWC identity URI permissions budget")
+        self.assertEqual(self.history_file.read_bytes(),b"synthetic payment history")
 
     async def test_lock_guard_and_new_pending_queue_job_after_preview(self):
         payload = self.payload("tip")
